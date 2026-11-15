@@ -473,6 +473,11 @@ const services: Services = {
     if (!r.ok) throw new Error(r.statusText)
     return r.text()
   },
+  async getLDraw(part) {
+    const r = await fetch(`${base}/api/v1/ldraw/${encodeURIComponent(part)}`)
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message ?? r.statusText)
+    return r.json()
+  },
 }
 
 function download(name: string, blob: Blob): string {

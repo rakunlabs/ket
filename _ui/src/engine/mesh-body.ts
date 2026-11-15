@@ -45,6 +45,11 @@ export class MeshBody {
 
   constructor(readonly m: Manifold) {}
 
+  /** A box centered on X and Y, from z=0 to size[2]. */
+  static box(size: V3): MeshBody {
+    return new MeshBody(manifoldLib().Manifold.cube(size, false).translate([-size[0] / 2, -size[1] / 2, 0]))
+  }
+
   /** A copy that shares geometry (manifold transforms are lazy). */
   clone(): MeshBody {
     return new MeshBody(this.m.translate([0, 0, 0]))
@@ -168,6 +173,11 @@ export class MeshBody {
   /** Rotates by angle degrees about an axis through center; consumes this. */
   rotateAbout(angle: number, center: V3, axis: V3): MeshBody {
     return this.transformed(mul(translation(center), mul(rotationMatrix(axis, angle), translation([-center[0], -center[1], -center[2]]))))
+  }
+
+  /** Applies a row-major 3×3 rotation and a translation; consumes this. */
+  pose(r: number[], t: V3): MeshBody {
+    return this.transformed([r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, t[0], t[1], t[2], 1])
   }
 
   translate(t: V3): MeshBody {
@@ -557,6 +567,31 @@ export function meshFromTriangles(vertices: ArrayLike<number>, triangles: ArrayL
 /** Bodies that do not overlap as one body, as they are (no boolean); consumes them. */
 export function composeBodies(list: MeshBody[]): MeshBody {
   const out = manifoldLib().Manifold.compose(list.map((b) => b.m))
+  for (const b of list) b.delete()
+  return new MeshBody(out)
+}
+
+/** The convex hull of points (x, y, z flat), or undefined when they span no volume. */
+export function hullOf(points: Float32Array): MeshBody | undefined {
+  if (points.length < 12) return undefined
+  const pts: V3[] = []
+  for (let i = 0; i < points.length; i += 3) pts.push([points[i], points[i + 1], points[i + 2]])
+  const m = manifoldLib().Manifold.hull(pts)
+  if (m.volume() < 1e-6) {
+    m.delete()
+    return undefined
+  }
+  return new MeshBody(m)
+}
+
+/** A cylinder along +Z from z=0 to h; consumes nothing. */
+export function meshCylinder(r: number, h: number, segments = 24): MeshBody {
+  return new MeshBody(manifoldLib().Manifold.cylinder(h, r, r, segments))
+}
+
+/** Union of bodies (overlapping or not); consumes them. */
+export function unionBodies(list: MeshBody[]): MeshBody {
+  const out = manifoldLib().Manifold.union(list.map((b) => b.m))
   for (const b of list) b.delete()
   return new MeshBody(out)
 }

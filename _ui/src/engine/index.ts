@@ -16,6 +16,7 @@ import './drawing-commands'
 import './problems'
 import './project-file'
 import './blocks'
+import './brick-commands'
 
 export { GUIDE } from './guide'
 export * from './registry'

@@ -66,6 +66,7 @@ export type WorkerRequest =
   | { id: number; type: 'simulate'; seconds: number; samples: number }
   | { id: number; type: 'sweep'; opts: SweepOptions }
   | { id: number; type: 'mechanisms' }
+  | { id: number; type: 'bricks' }
   | { id: number; type: 'views'; names: string[]; views: string[] }
   | { id: number; type: 'profile'; source: ProfileSource }
   | { id: number; type: 'autoroute'; opts: AutorouteOptions }
@@ -166,6 +167,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'mechanisms':
         result = k.mechanismReport()
+        break
+      case 'bricks':
+        result = k.brickReport()
         break
       case 'views':
         result = k.views(req.names, req.views)

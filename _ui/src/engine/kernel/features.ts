@@ -11,6 +11,7 @@ import { MeshBody, paintAll } from '../mesh-body'
 import type { Kernel } from '../kernel'
 import { PLANE_AXES, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
 import { makeDraft, makeHole, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
+import { makeBrick, makeBrickInterface } from './bricks'
 import { place, vec } from './placement'
 import { AXES, finderOf, selectElements } from './selectors'
 import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, safeDistance, sub3, volumeOf } from './shapes'
@@ -26,6 +27,8 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
     if (isMesh(src)) return src.place(vec(f.rotate, p, `${f.name}.rotate`), vec(f.translate, p, `${f.name}.translate`))
     return place(src, f, p, f.name)
   }
+  if (f.type === 'brick') return makeBrick(k.bricks.get(f.name), f.name)
+  if (f.type === 'brick_interface') return makeBrickInterface(k, f)
   // A feature over a triangle-mesh body works on meshes (B-rep inputs are tessellated for it).
   if (inputsOf(f).some((i) => k.isMeshBody(i))) return k.makeMesh(f, warnings)
   if (f.type === 'solids') return k.pickSolids(f)

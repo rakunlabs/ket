@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import { type Doc, type Feature, dependsOn, findFeature, inputsOf, normalizeDoc, refsOf, sketchesOf, withConfiguration } from './doc'
 import { namesIn, num } from './expr'
+import { pruneLDrawFiles } from './ldraw-files'
 import { define, applyOp } from './registry'
 import { checkDef, common, expr, featureName, featureRef, ident, placement, plane, profile, selector, vec2, vec3 } from './schema'
 
@@ -818,6 +819,8 @@ define({
         if (m && typeof m.with === 'string') g[k] = { ...m, with: ren(m.with) }
       }
       if (typeof g.drive === 'string') g.drive = ren(g.drive)
+      const at = g.attach as { to?: string } | undefined
+      if (at && typeof at.to === 'string') g.attach = { ...at, to: ren(at.to) }
       return g as unknown as Feature
     })
     // Sketches on a face of it follow the new name.
@@ -866,6 +869,7 @@ define({
     const droppedSketches = next.sketches.filter((s) => s.on && drop.has(s.on.feature)).map((s) => s.name)
     next.sketches = next.sketches.filter((s) => !droppedSketches.includes(s.name))
     next.features = next.features.filter((f) => !drop.has(f.name))
+    pruneLDrawFiles(next)
     const refs = (c: Record<string, unknown>) => ['a', 'b', 'inner', 'outer', 'target'].some((k) => drop.has(c[k] as string))
     const droppedChecks = next.checks.filter((c) => refs(c as never)).map((c) => c.name)
     next.checks = next.checks.filter((c) => !refs(c as never))

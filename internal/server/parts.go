@@ -92,6 +92,17 @@ func (s *Server) getAsset(c *ada.Context) error {
 	return c.SendBlob(bytes.NewReader(data))
 }
 
+// getLDraw serves an LDraw part with all its subfiles (official library only).
+func (s *Server) getLDraw(c *ada.Context) error {
+	b, err := s.Parts.LDraw(c.Request.Context(), c.Request.PathValue("part"))
+	if err != nil {
+		return ada.WrapHTTPError(http.StatusBadGateway, err)
+	}
+	c.SetHeader("Cache-Control", "private, max-age=86400")
+
+	return c.SendJSON(b)
+}
+
 func (s *Server) getModel(c *ada.Context) error {
 	obj, err := s.Parts.Model(c.Request.Context(), c.Request.PathValue("uuid"))
 	if err != nil {

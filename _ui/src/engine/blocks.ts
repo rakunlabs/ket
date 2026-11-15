@@ -40,7 +40,7 @@ function renameExpr(e: unknown, map: Map<string, string>): unknown {
 const NOT_EXPR = new Set([
   'name', 'type', 'kind', 'op', 'plane', 'axis', 'side', 'anchor', 'align', 'valign', 'mode', 'preset', 'face', 'faces', 'edges', 'selector', 'select',
   'id', 'a', 'b', 'line', 'point', 'on', 'of', 'about', 'center', 'start', 'end', 'with', 'body', 'target', 'source', 'hook', 'drive', 'tools', 'sketch', 'material', 'inner', 'outer',
-  'text', 'note', 'description', 'url', 'image', 'font', 'color', 'background', 'ref', 'net', 'layer', 'lcsc', 'mpn', 'package', 'footprint', 'pins', 'pin_names', 'model',
+  'text', 'note', 'description', 'url', 'image', 'font', 'color', 'background', 'ref', 'net', 'layer', 'lcsc', 'mpn', 'package', 'footprint', 'pins', 'pin_names', 'model', 'part',
 ])
 
 /** Walks a JSON value, renaming parameter names in the strings that are expressions. */
@@ -124,6 +124,9 @@ export function insertBlock(doc: Doc, block: Doc, prefix: string, offset: [numbe
     if (Array.isArray(g.sections)) g.sections = (g.sections as { sketch?: string }[]).map((s) => (s.sketch ? { ...s, sketch: sketches.get(s.sketch) ?? s.sketch } : s))
     if (typeof g.material === 'string') g.material = materials.get(g.material) ?? g.material
     if (Array.isArray(g.pulleys)) g.pulleys = (g.pulleys as { body?: string }[]).map((x) => (x.body ? { ...x, body: feats.get(x.body) ?? x.body } : x))
+    const at = g.attach as { to?: string; at?: string; with?: string } | undefined
+    const orig = (f as { attach?: { to: string; at: string; with?: string } }).attach
+    if (at && orig) g.attach = { ...at, to: feats.get(orig.to) ?? orig.to, at: orig.at, ...(orig.with ? { with: orig.with } : {}) }
     next.features.push(g as unknown as Feature)
   }
   // Move the block's final bodies by the offset: each is built as before under
@@ -165,6 +168,8 @@ export function insertBlock(doc: Doc, block: Doc, prefix: string, offset: [numbe
     for (const k of ['bodies', 'targets']) if (Array.isArray(g[k])) g[k] = (g[k] as string[]).map(body)
     return g as unknown as (typeof next.checks)[number]
   }))
+  // LDraw part files the block's bricks use (library files are the same everywhere: the design's copy wins).
+  if (block.ldraw) next.ldraw = { files: { ...block.ldraw.files, ...(next.ldraw?.files ?? {}) } }
   if (block.materials?.length) next.materials = [...(next.materials ?? []), ...block.materials.map((m) => ({ ...m, name: materials.get(m.name)! }))]
   if (block.decals?.length)
     next.decals = [

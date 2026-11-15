@@ -256,6 +256,36 @@ it changes, so every dimension can be an expression over parameters.
   its own body (checks, explode, joints, STEP product) and follows the
   source. pattern instead when the copies should be one merged body.
 
+## LEGO-compatible bricks (LDraw)
+- Real parts from the official LDraw library: find_bricks (by words,
+  category, or part: "<number>" for its size and connectors), add_brick by
+  part number and color. Units: a stud is 8 mm, a brick 9.6 mm tall, a
+  plate 3.2 mm; Technic holes 8 mm apart.
+- Build by attaching, not by computing positions: attach: { to, at } puts a
+  connector of the new part ("antistud 0", "pin 0", "axle 0", "pin_hole 0";
+  default: the first that fits) onto a connector of an earlier brick
+  ("stud 5", "pin_hole 3", "axle 0"). attach.offset slides along the axis
+  (a wheel out on its axle), attach.angle turns about it (a beam on a pin).
+  brick_connectors shows free connectors with world positions.
+- Bricks: antistuds onto studs. Technic: pins into pin holes (a beam goes
+  onto a pin with its pin_hole), axles through holes; wheels and gears onto
+  axles (cross holes lock them to the axle). A pin does not fit a cross
+  hole: use an axle pin (43093) or an axle.
+- Something that turns: an axle in round holes (pin_hole) of the frame with
+  wheels or gears locked on it; a beam on a single pin. Two joints on
+  different lines hold a part rigid.
+- get_bricks after building: the parts list (part, color, count), the
+  joints, what turns about which axis, and parts not attached to anything.
+  Fix every floating part. no_overlap checks between bricks catch parts
+  pushed into each other.
+- Mixed models: brick_interface puts studs, anti-stud pockets, pin holes or
+  axle holes on a printed part (target), so bricks attach to it; give
+  printed holes 0.2 mm clearance and say a test print is needed.
+- export_ldraw writes the .ldr for BrickLink Studio, LDCad or LeoCAD
+  (instructions, ordering). Say that the parts list is from the model,
+  clutch and buildability are not verified, and LEGO® is a trademark of
+  the LEGO Group, which does not endorse Ket.
+
 ## Rules of thumb
 - Save editable source with export_project (.ket); open it in another empty
   project with import_project. Prepared footprints/routes travel with it,

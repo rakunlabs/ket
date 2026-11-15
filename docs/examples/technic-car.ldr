@@ -1,0 +1,40 @@
+0 Technic car from LDraw parts: a Technic beam frame, two axles turning in round h
+0 Name: Technic_car_from_LDraw_parts_a_Technic_beam_frame_two_axles_turning_in_round_h.ldr
+0 Author: Ket
+0 // Parts by number from The LDraw Parts Library (ldraw.org), CC BY 4.0
+0 BFC CERTIFY CCW
+
+0 // frame_l
+1 0 0 0 -50 0 0 1 1 0 0 0 1 0 40490.dat
+0 // frame_r
+1 0 0 0 50 0 0 1 1 0 0 0 1 0 40490.dat
+0 // axle_front
+1 71 -80 0 0 0 0 -1 0 1 0 1 0 0 3737.dat
+0 // axle_rear
+1 71 80 0 0 0 0 -1 0 1 0 1 0 0 3737.dat
+0 // wheel_fl
+1 15 -80 0 -95 1 0 0 0 -1 0 0 0 -1 56145c01.dat
+0 // wheel_fr
+1 15 -80 0 95 1 0 0 0 1 0 0 0 1 56145c01.dat
+0 // wheel_rl
+1 15 80 0 -95 1 0 0 0 -1 0 0 0 -1 56145c01.dat
+0 // wheel_rr
+1 15 80 0 95 1 0 0 0 1 0 0 0 1 56145c01.dat
+0 // frame_l_pin3
+1 0 -20 0 -40 0 0 -1 0 1 0 1 0 0 2780.dat
+0 // frame_l_pin5
+1 0 20 0 -40 0 0 -1 0 1 0 1 0 0 2780.dat
+0 // frame_l_deck
+1 4 0 -10 -30 1 0 0 0 1 0 0 0 1 3894.dat
+0 // frame_r_pin3
+1 0 -20 0 40 0 0 1 0 1 0 -1 0 0 2780.dat
+0 // frame_r_pin5
+1 0 20 0 40 0 0 1 0 1 0 -1 0 0 2780.dat
+0 // frame_r_deck
+1 4 0 -10 30 1 0 0 0 1 0 0 0 1 3894.dat
+0 // deck
+1 72 0 -18 0 1 0 0 0 1 0 0 0 1 3032.dat
+0 // seat
+1 14 40 -42 0 0 0 -1 0 1 0 1 0 0 3001.dat
+0 // hood
+1 14 10 -42 0 0 0 1 0 1 0 -1 0 0 3039.dat

@@ -35,6 +35,8 @@ const modelURL = "https://modules.easyeda.com/3dmodel/%s"
 type Service struct {
 	store *store.Store
 	http  *http.Client
+	// ldrawBase overrides the LDraw library sources (tests).
+	ldrawBase []string
 }
 
 func New(st *store.Store) *Service {

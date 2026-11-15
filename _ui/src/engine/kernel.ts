@@ -22,7 +22,7 @@ import { type MotionPlan, motionPlan } from './motion'
 import { type Mechanisms, mechanismReport, mechanismStates } from './mechanisms'
 import { autorouteBoard } from './pcb/autoroute'
 import { type ResolvedBoard, resolveBoard } from './pcb/board'
-import type { AutorouteOptions, AutorouteResult, ProfileSource, SweepOptions } from './registry'
+import type { AutorouteOptions, AutorouteResult, BrickReport, ProfileSource, SweepOptions } from './registry'
 import { type View, boxOf, pathsToLines } from './drawing'
 import { drc, ratsnest } from './pcb/drc'
 import { type ZoneFill, fillZones } from './pcb/zones'
@@ -36,6 +36,9 @@ import { runCheck } from './kernel/checks'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
 import { simulateMotion, sweepMotion } from './kernel/motion-run'
+import { type Placed, placeBricks } from './bricks'
+import { brickBox, brickDisplay } from './kernel/bricks'
+import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
@@ -336,6 +339,7 @@ export class Kernel {
     for (const name of [...this.solved.keys()]) if (!doc.sketches.some((s) => s.name === name)) this.solved.delete(name)
     this.gears = doc.features.some((f) => f.type === 'gear') ? gearStates(doc, this.params) : new Map()
     this.mechanisms = mechanismStates(doc, this.params)
+    this.bricks = doc.features.some((f) => f.type === 'brick' || f.type === 'brick_interface') ? placeBricks(doc, this.params) : new Map()
 
     const keys = new Map<string, string>()
     const seen = new Set<string>()
@@ -373,7 +377,10 @@ export class Kernel {
         const gk = gs instanceof GearError ? gs.message : gs ? [gs.center, gs.frame, gs.rotation, gs.travel, gs.helix, gs.rp] : undefined
         // A geneva wheel is built from its drive's fields.
         const mk = f.type === 'geneva' && f.part === 'wheel' ? doc.features.find((x) => x.name === f.drive) : undefined
-        key = JSON.stringify([f, this.usedParams(f), sk, gk, mk]) + '|' + inputs.map((i) => keys.get(i)).join('|')
+        // A brick is built from its solved place (which follows what it is attached to).
+        const bp = f.type === 'brick' ? this.bricks.get(f.name) : undefined
+        const bk = bp instanceof Error ? bp.message : bp ? [bp.part?.part, bp.pose] : undefined
+        key = JSON.stringify([f, this.usedParams(f), sk, gk, mk, bk]) + '|' + inputs.filter((i) => f.type !== 'brick').map((i) => keys.get(i)).join('|')
       } catch (e) {
         key = String(Math.random())
       }
@@ -394,6 +401,8 @@ export class Kernel {
         const warnings: string[] = []
         shape = this.make(f, warnings)
         status = this.describe(f, shape, warnings)
+        const placed = f.type === 'brick' ? this.bricks.get(f.name) : undefined
+        if (placed && !(placed instanceof Error)) status.bbox = brickBox(placed)
         const ms = Date.now() - t0
         // Slow features are worth knowing about (fillets on big bodies, imports).
         if (ms >= 300) status.ms = ms
@@ -583,8 +592,20 @@ export class Kernel {
   /** Cams, geneva drives and belts of the last build. */
   mechanisms: Mechanisms = { cams: new Map(), genevas: new Map(), belts: new Map() }
 
+  /** Brick placements of the last build (bricks and brick_interface connectors). */
+  bricks = new Map<string, Placed | Error>()
+
   mechanismReport(): Record<string, unknown>[] {
     return mechanismReport(this.mechanisms)
+  }
+
+  /** Placed bricks and brick_interface connectors of the last build. */
+  brickReport(): BrickReport[] {
+    return [...this.bricks].map(([name, p]) =>
+      p instanceof Error
+        ? { name, error: p.message }
+        : { name, ...(p.part ? { part: p.part.part, title: p.part.title } : {}), pose: p.pose, connectors: p.connectors, ...(this.cache.get(name)?.status.bbox ? { bbox: this.cache.get(name)!.status.bbox } : {}) },
+    )
   }
 
   /** Routes the board of the last build with the built-in autorouter. */
@@ -949,7 +970,7 @@ export class Kernel {
       st.volume = round(s.volume(), 3)
       st.solids = s.solids()
       st.triangles = s.triangles
-      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'solids' && f.type !== 'instance' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
+      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
       if (st.volume <= 0) warnings.push('the result has no volume')
       if (warnings.length) st.warnings = warnings
       return st
@@ -968,7 +989,7 @@ export class Kernel {
     } catch {
       // A shape without a bounding box is still valid (empty intersect).
     }
-    if ((st.solids ?? 1) > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'solids' && f.type !== 'instance' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
+    if ((st.solids ?? 1) > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
     if (st.volume !== undefined && st.volume <= 0) warnings.push('the result has no volume')
     if (warnings.length) st.warnings = warnings
     return st
@@ -1048,6 +1069,11 @@ export class Kernel {
       const key = c.key + '#' + name + '#' + palette
       live.add(key)
       let m = this.meshCache.get(key)
+      const brick = c.status.type === 'brick' ? this.bricks.get(name) : undefined
+      if (!m && brick && !(brick instanceof Error) && brick.part) {
+        m = { name, key, ...brickDisplay(brick, key) }
+        this.meshCache.set(key, m)
+      }
       if (!m && isMesh(c.shape)) {
         const d = displayMesh(c.shape, 30, this.paintColors(name))
         m = { name, key, vertices: d.vertices, normals: d.normals, triangles: d.triangles, edges: d.edges, edgeGroups: new Uint32Array(0), faceGroups: new Uint32Array([0, d.triangles.length / 3]), ...(d.colors ? { colors: d.colors } : {}) }
@@ -1086,7 +1112,8 @@ export class Kernel {
         this.meshCache.set(key, m)
       }
       const f = this.doc?.features.find((x) => x.name === name)
-      const color = f?.color ?? (name === BOARD && this.doc?.pcb ? boardStyle(this.doc.pcb).maskColor : name.startsWith(PART_PREFIX) ? '#30343b' : m.colors ? this.filamentOf(name) : undefined)
+      const brickColor = f?.type === 'brick' ? (codeColor(f.ldraw_color)?.hex ?? '#969696') : undefined
+      const color = f?.color ?? brickColor ?? (name === BOARD && this.doc?.pcb ? boardStyle(this.doc.pcb).maskColor : name.startsWith(PART_PREFIX) ? '#30343b' : m.colors ? this.filamentOf(name) : undefined)
       const material = f?.material ? this.doc?.materials?.find((x) => x.name === f.material) : undefined
       const decals = this.resolvedDecals(name)
       const explode = this.doc ? explodeOffset(this.doc, this.params, name) : undefined

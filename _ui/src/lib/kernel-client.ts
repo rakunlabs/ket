@@ -4,7 +4,7 @@
 import type { Doc, Selector } from '../engine/doc'
 import type { BuildResult, CheckResult, EdgeInfo, FaceInfo, MeshData, SketchFrame, SketchLines } from '../engine/kernel'
 import type { View } from '../engine/drawing'
-import type { AutorouteOptions, AutorouteResult, KernelAPI, ProfileSource, SweepOptions } from '../engine/registry'
+import type { AutorouteOptions, AutorouteResult, BrickReport, KernelAPI, ProfileSource, SweepOptions } from '../engine/registry'
 import type { MotionPlan } from '../engine/motion'
 import type { SolvedSketch } from '../engine/sketch'
 import type { BoardState } from '../engine/pcb/state'
@@ -148,6 +148,7 @@ export class KernelClient {
       simulate: (seconds: number, samples: number) => query<Record<string, unknown>>({ type: 'simulate', seconds, samples }),
       sweep: (opts: SweepOptions) => query<Record<string, unknown>>({ type: 'sweep', opts }),
       mechanisms: () => query<Record<string, unknown>[]>({ type: 'mechanisms' }),
+      bricks: () => query<BrickReport[]>({ type: 'bricks' }),
       autoroute: (opts: AutorouteOptions) => query<AutorouteResult>({ type: 'autoroute', opts }),
       views: (names: string[], views: string[]) => query<View[]>({ type: 'views', names, views }),
       profile: (source: ProfileSource) => query<{ loops: [number, number][][]; frame?: SketchFrame }>({ type: 'profile', source }),

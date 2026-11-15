@@ -199,6 +199,7 @@ func (s *Server) routes(api *ada.Mux) {
 	api.GET("/parts/search", s.searchParts, read)
 	api.GET("/parts/{lcsc}", s.getPart, read)
 	api.GET("/models/{uuid}", s.getModel, read)
+	api.GET("/ldraw/{part}", s.getLDraw, read)
 	api.GET("/assets", s.getAsset, read)
 	api.GET("/projects/{id}/uploads", s.listUploads, read)
 	api.DELETE("/projects/{id}/uploads/{upload}", s.deleteUpload, write)

@@ -338,6 +338,55 @@ export type Feature =
       font?: FontName
     } & Transform)
 
+  | (FeatureBase & {
+      /** A part of the official LDraw library (a LEGO-compatible brick, beam, pin, axle, wheel...), placed free or attached to another brick's connector. */
+      type: 'brick'
+      /** LDraw part number, e.g. "3001" (Brick 2 x 4), "32524" (Technic Beam 7). */
+      part: string
+      /** LDraw color code (doc colors: brick-colors.ts). */
+      ldraw_color: number
+      attach?: BrickAttach
+    } & Transform)
+  | (FeatureBase & {
+      /**
+       * LEGO-compatible connectors on a printed part: studs on a face, or
+       * anti-stud pockets, Technic pin holes or axle holes into it. With
+       * target, the part is changed (studs added, holes cut); without, the
+       * studs or hole tools are a body of their own. Bricks attach to them.
+       */
+      type: 'brick_interface'
+      kind: 'studs' | 'antistuds' | 'pin_holes' | 'axle_holes'
+      /** Centers on the part's surface, mm: a stud's base, a hole's opening. */
+      at: Vec3E[]
+      /** The way out of the surface (default Z: studs up, holes opening upward). */
+      axis?: 'X' | 'Y' | 'Z' | '-X' | '-Y' | '-Z'
+      /** Holes: depth into the part, mm (default 8, one module). */
+      depth?: Expr
+      /** Extra diameter for printed fits, mm (default 0.2 for holes and pockets, 0 for studs). */
+      clearance?: Expr
+      target?: string
+    })
+
+/**
+ * Where a brick goes: one of its connectors (with) onto a connector of
+ * another brick (to, at). Connectors are named "<kind> <index>" as
+ * brick_connectors lists them: "stud 0", "pin_hole 3", "axle 0".
+ */
+export interface BrickAttach {
+  to: string
+  at: string
+  /** The connector of this brick (default: the first that fits at). */
+  with?: string
+  /** Holes: the face to enter from, "+" (toward dir) or "-" (default "+"). */
+  side?: '+' | '-'
+  /** Along the connection axis, mm: slide an axle or a wheel along, push a pin in or out. */
+  offset?: Expr
+  /** Turn about the connection axis, degrees. */
+  angle?: Expr
+  /** Axles and holes: turn the part end for end on the axis (a wheel with its hub facing the other way). */
+  flip?: boolean
+}
+
 export type FeatureType = Feature['type']
 
 /**
@@ -374,6 +423,8 @@ export interface Doc {
   configurations?: Configuration[]
   /** The configuration the design is built with; none = the base parameters. */
   configuration?: string
+  /** LDraw library files the brick features use, by library path ("parts/3001.dat", "p/stud.dat"); fetched once when a part is added. */
+  ldraw?: { files: Record<string, string> }
   meta: { description?: string }
 }
 
@@ -861,12 +912,22 @@ export function refsOf(f: Feature): string[] {
   if (f.type === 'solids') return [f.source]
   if (f.type === 'instance') return [f.of]
   if (f.type === 'snap_fit' && f.part === 'window' && f.hook) return [f.hook]
+  if (f.type === 'brick' && f.attach) return [f.attach.to]
   return []
 }
 
 /** Features a feature needs built before it: what it consumes and what it reads without consuming. */
 export function dependsOn(f: Feature, doc?: Doc): string[] {
-  const own = f.type === 'solids' ? [...inputsOf(f), f.source] : f.type === 'instance' ? [f.of] : f.type === 'snap_fit' && f.part === 'window' && f.hook ? [f.hook] : inputsOf(f)
+  const own =
+    f.type === 'solids'
+      ? [...inputsOf(f), f.source]
+      : f.type === 'instance'
+        ? [f.of]
+        : f.type === 'snap_fit' && f.part === 'window' && f.hook
+          ? [f.hook]
+          : f.type === 'brick' && f.attach
+            ? [f.attach.to]
+            : inputsOf(f)
   // A sketch on a face needs the feature that face belongs to.
   const faces = doc ? sketchesOf(f).flatMap((n) => doc.sketches.find((s) => s.name === n)?.on?.feature ?? []) : []
   return faces.length ? [...new Set([...own, ...faces])] : own
@@ -887,6 +948,8 @@ export function inputsOf(f: Feature): string[] {
     case 'insert_boss':
     case 'draft':
       return [f.target]
+    case 'brick_interface':
+      return f.target ? [f.target] : []
     default:
       return []
   }

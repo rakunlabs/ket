@@ -12,6 +12,7 @@ import type { View } from './drawing'
 import type { BuildResult, CheckResult, EdgeInfo, FaceInfo, Kernel, MeshData, SketchFrame } from './kernel'
 import type { MotionPlan } from './motion'
 import type { BoardState } from './pcb/state'
+import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
 
@@ -48,12 +49,26 @@ export interface KernelAPI {
   sweep(opts: SweepOptions): Promise<Record<string, unknown>>
   /** Solved cams, geneva drives and belts. */
   mechanisms(): Promise<Record<string, unknown>[]>
+  /** Placed bricks: part, pose and world connectors (or the error that stopped one). */
+  bricks(): Promise<BrickReport[]>
   /** Routes the board with the built-in autorouter (in the kernel worker). */
   autoroute(opts: AutorouteOptions): Promise<AutorouteResult>
   /** Hidden-line views of bodies (front, top, right, ..., iso) as polylines in mm. */
   views(names: string[], views: string[]): Promise<View[]>
   /** A flat 2D outline (a sketch, or a face of a body) as closed polylines in its own (u, v), mm. */
   profile(source: ProfileSource): Promise<{ loops: [number, number][][]; frame?: SketchFrame }>
+}
+
+/** A placed brick as the bricks query answers it. */
+export interface BrickReport {
+  name: string
+  part?: string
+  title?: string
+  /** Row-major rotation and translation (mm). */
+  pose?: { r: number[]; t: [number, number, number] }
+  connectors?: Connector[]
+  bbox?: [[number, number, number], [number, number, number]]
+  error?: string
 }
 
 /** What export_dxf takes the outline from. */
@@ -110,6 +125,7 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     simulate: async (s, n) => (await build(), kernel.simulate(doc, s, n)),
     sweep: async (o) => (await build(), kernel.sweep(doc, o)),
     mechanisms: async () => (await build(), kernel.mechanismReport()),
+    bricks: async () => (await build(), kernel.brickReport()),
     autoroute: async (o) => (await build(), kernel.autoroute(doc, o)),
     views: async (n, v) => (await build(), kernel.views(n, v)),
     profile: async (s) => (await build(), kernel.profile(s)),
@@ -161,6 +177,8 @@ export interface Services {
   getPart(lcsc: string): Promise<unknown>
   /** EasyEDA OBJ text of a 3D model. */
   getModel?(uuid: string): Promise<string>
+  /** An official LDraw part with all its subfiles (LEGO-compatible bricks). */
+  getLDraw?(part: string): Promise<{ part: string; main: string; files: Record<string, string> }>
   /** Price and stock for quantities (LCSC → pieces); refreshed daily. */
   offers?(parts: Record<string, number>): Promise<Offer[]>
 }
