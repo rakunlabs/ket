@@ -212,6 +212,8 @@ export type Feature =
       length: Expr
       /** Extra radial gap for printed threads, default 0.15 for internal, 0 for external. */
       clearance?: Expr
+      /** 45° lead-in at both ends, mm: a chamfer on a rod, a countersink on a hole tool (default 0). */
+      lead_in?: Expr
       axis?: 'X' | 'Y' | 'Z'
     } & Transform)
   | (FeatureBase & {

@@ -168,9 +168,38 @@ export function makeThread(k: Kernel, f: F<'thread'>, warnings: string[]): Shape
     throw new Error('OpenCascade could not sweep the thread; try a larger pitch or a shorter length')
   }
   let solid = core.fuse(ridge) as Shape3D
-  // Trim the ends flat.
-  const trim = R.makeCylinder(rMajor + pitch, length, [0, 0, 0], [0, 0, 1])
-  solid = solid.intersect(trim) as Shape3D
+  const lead = n(f.lead_in, 'lead_in', 0)
+  if (lead < 0) throw new Error('lead_in must be ≥ 0')
+  if (!internal) {
+    // Trim the ends flat, with a 45° chamfer of lead_in at both ends.
+    const R0 = rMajor + pitch
+    const rEnd = rMajor - lead
+    if (lead > 0 && rEnd <= 0) throw new Error(`lead_in ${lead} is larger than the rod radius ${rMajor.toFixed(2)}; make it smaller`)
+    if (lead > 0 && 2 * (R0 - rEnd) >= length) throw new Error(`lead_in ${lead} is too large for a ${length} mm rod; make it under ${(length / 2 - pitch).toFixed(1)} mm`)
+    if (lead > depth + pitch) warnings.push(`lead_in ${lead} mm cuts well into the core (thread depth ${depth.toFixed(2)} mm); the rod ends get a big cone`)
+    const trim =
+      lead > 0
+        ? (R.draw([0, 0])
+            .lineTo([rEnd, 0])
+            .lineTo([R0, R0 - rEnd])
+            .lineTo([R0, length - (R0 - rEnd)])
+            .lineTo([rEnd, length])
+            .lineTo([0, length])
+            .close()
+            .sketchOnPlane('XZ')
+            .revolve([0, 0, 1], { origin: [0, 0, 0] }) as Shape3D)
+        : R.makeCylinder(R0, length, [0, 0, 0], [0, 0, 1])
+    solid = solid.intersect(trim) as Shape3D
+  } else {
+    solid = solid.intersect(R.makeCylinder(rMajor + pitch, length, [0, 0, 0], [0, 0, 1])) as Shape3D
+    if (lead > 0) {
+      // Countersinks at both ends of the hole tool: 45° from rMajor + lead down to the minor radius.
+      const h = rMajor + lead - rMinor
+      if (2 * h >= length) throw new Error(`lead_in ${lead} is too large for a ${length} mm hole; make it under ${(length / 2 - (rMajor - rMinor)).toFixed(1)} mm`)
+      const sinks = cone([0, 0, 0], [0, 0, 1], rMajor + lead, rMinor - 0.01, h).fuse(cone([0, 0, length], [0, 0, -1], rMajor + lead, rMinor - 0.01, h)) as Shape3D
+      solid = solid.fuse(sinks) as Shape3D
+    }
+  }
   const axis = f.axis ?? 'Z'
   if (axis === 'X') solid = solid.rotate(90, [0, 0, 0], [0, 1, 0])
   if (axis === 'Y') solid = solid.rotate(-90, [0, 0, 0], [1, 0, 0])

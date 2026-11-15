@@ -95,6 +95,33 @@ describe('thread', () => {
     expect(f('rod').volume).toBeLessThan(Math.PI * 9 * 10)
     expect(f('nut_tool').volume).toBeGreaterThan(f('rod').volume!)
   }, 60_000)
+
+  it('lead_in chamfers both rod ends and countersinks both ends of a hole tool', () => {
+    let doc = run(emptyDoc(), 'thread', { name: 'rod', kind: 'external', d: 20, pitch: 3, length: 30 })
+    doc = run(doc, 'thread', { name: 'rod_lead', kind: 'external', d: 20, pitch: 3, length: 30, lead_in: 2, translate: [30, 0, 0] })
+    doc = run(doc, 'thread', { name: 'tool', kind: 'internal', d: 20, pitch: 3, length: 20, translate: [60, 0, 0] })
+    doc = run(doc, 'thread', { name: 'tool_lead', kind: 'internal', d: 20, pitch: 3, length: 20, lead_in: 2, translate: [90, 0, 0] })
+    const { f, k } = build(doc)
+    for (const n of ['rod', 'rod_lead', 'tool', 'tool_lead']) expect(f(n).ok).toBe(true)
+    expect(f('rod_lead').volume!).toBeLessThan(f('rod').volume! - 50)
+    expect(f('tool_lead').volume!).toBeGreaterThan(f('tool').volume! + 50)
+    // The rod end face shrinks to the chamfer radius (major radius - lead_in).
+    const ends = k
+      .shape('rod_lead')
+      .faces.filter((x) => x.geomType === 'PLANE')
+      .map((x) => x.center.z)
+    expect(Math.min(...ends)).toBeCloseTo(0, 3)
+    expect(Math.max(...ends)).toBeCloseTo(30, 3)
+    const [lo, hi] = f('tool_lead').bbox!
+    expect((hi[0] - lo[0]) / 2).toBeCloseTo(10.15 + 2, 1)
+  }, 120_000)
+
+  it('rejects a lead_in larger than the rod', () => {
+    const doc = run(emptyDoc(), 'thread', { name: 'rod', kind: 'external', d: 10, pitch: 2, length: 8, lead_in: 6 })
+    const { f } = build(doc)
+    expect(f('rod').ok).toBe(false)
+    expect(f('rod').error).toMatch(/lead_in/)
+  }, 60_000)
 })
 
 describe('draft', () => {

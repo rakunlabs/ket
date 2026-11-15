@@ -516,7 +516,7 @@ featureCommand(
 featureCommand(
   'thread',
   'thread',
-  'Make a metric thread (ISO 60° profile) as a solid along +axis (default Z) from the origin: external is the threaded rod; internal is a tool to cut a threaded hole with boolean. size (M2..M6) gives d and coarse pitch, or set d and pitch. clearance opens printed threads (default 0.15 mm radial for internal). Threads under M3 rarely print well: use a tapped hole or a heat-set insert. Heavy geometry: use few threads per part.',
+  'Make a metric thread (ISO 60° profile) as a solid along +axis (default Z) from the origin: external is the threaded rod; internal is a tool to cut a threaded hole with boolean. size (M2..M6) gives d and coarse pitch, or set d and pitch. clearance opens printed threads (default 0.15 mm radial for internal). lead_in takes the sharp thread start off both ends with a 45° chamfer (rod) or countersink (hole tool, from the tool ends: make the tool overhang the part by less than lead_in), so a nut starts from either end. Threads under M3 rarely print well: use a tapped hole or a heat-set insert. Heavy geometry: use few threads per part.',
   {
     kind: z.enum(['external', 'internal']),
     size: metric.optional(),
@@ -524,10 +524,14 @@ featureCommand(
     pitch: expr.optional().describe('Thread pitch, mm'),
     length: expr,
     clearance: expr.optional(),
+    lead_in: expr.optional().describe('45° lead-in at both ends, mm (default 0): chamfer on a rod, countersink on a hole tool'),
     axis: z.enum(['X', 'Y', 'Z']).optional(),
     ...placement,
   },
-  [{ name: 'knob_thread', kind: 'external', size: 'M6', length: 12, translate: [0, 0, 5] }],
+  [
+    { name: 'knob_thread', kind: 'external', size: 'M6', length: 12, translate: [0, 0, 5] },
+    { name: 'toy_rod', kind: 'external', d: 40, pitch: 5, length: 160, lead_in: 3 },
+  ],
 )
 
 featureCommand(
