@@ -419,6 +419,8 @@ export interface Doc {
   motion?: Motion
   /** Exploded view (display only): bodies moved apart to show the assembly. */
   explode?: Explode
+  /** Named sets of bodies (the lid with its clear windows): export and select them together. */
+  groups?: BodyGroup[]
   /** Named variants of the design: parameter values that replace the base ones. */
   configurations?: Configuration[]
   /** The configuration the design is built with; none = the base parameters. */
@@ -464,6 +466,13 @@ export function withConfiguration(doc: Doc, configuration: string | undefined): 
  */
 export interface Explode {
   steps: { names: string[]; offset: Vec3E; note?: string }[]
+}
+
+/** A named set of bodies that belong together, e.g. a printed shell and the clear parts printed into it. */
+export interface BodyGroup {
+  name: string
+  bodies: string[]
+  note?: string
 }
 
 // ── Motion ─────────────────────────────────────────────────────────────

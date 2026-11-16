@@ -54,6 +54,7 @@ export function summarize(doc: Doc, build: BuildResult, detail: 'summary' | 'ful
       return out
     }),
     bodies: build.bodies,
+    groups: doc.groups?.length ? doc.groups.map((g) => ({ name: g.name, bodies: g.bodies, ...(g.note ? { note: g.note } : {}) })) : undefined,
     materials: doc.materials?.length
       ? doc.materials.map((m) => ({ name: m.name, used_by: doc.features.filter((f) => f.material === m.name).map((f) => f.name), ...(detail === 'full' ? m : {}) }))
       : undefined,
@@ -325,10 +326,11 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Export bodies as STEP (CAD exchange), STL or 3MF (3D printing; 3MF keeps one named object per body with its color). The file is downloaded in the user\'s browser. Default: all visible bodies. Triangle-mesh bodies (imported STL / 3MF and what is built from them) export to STL and 3MF only. Board parts export as their part_* blocks (courtyard × real model height); with detail: "models" STEP gets the vendor 3D models instead (meshes sewn into faces: true shapes for checking fit in another CAD tool, but larger files, about 20 MB per detailed part). To print an enclosure alone, pass names: ["case"].',
+    'Export bodies as STEP (CAD exchange), STL or 3MF (3D printing; 3MF keeps one named object per body with its color). The file is downloaded in the user\'s browser. Default: all visible bodies. groups adds every body of those groups (set_group), e.g. a shell with the clear parts printed into it. Triangle-mesh bodies (imported STL / 3MF and what is built from them) export to STL and 3MF only. Board parts export as their part_* blocks (courtyard × real model height); with detail: "models" STEP gets the vendor 3D models instead (meshes sewn into faces: true shapes for checking fit in another CAD tool, but larger files, about 20 MB per detailed part). To print an enclosure alone, pass names: ["case"].',
   args: z.object({
     format: z.enum(['step', 'stl', '3mf']),
     names: z.array(featureRef).optional(),
+    groups: z.array(z.string()).optional().describe('Body groups (set_group) to export, together with names'),
     filename: z.string().optional(),
     detail: z.enum(['blocks', 'models']).optional().describe('Board parts as blocks (default) or as vendor models (STEP)'),
     configuration: z.string().optional().describe('Export this configuration instead of the active design'),
@@ -345,7 +347,15 @@ define({
       }
     }
     const build = await ctx.kernel.build()
-    const names = a.names ?? build.bodies
+    let names = a.names ?? (a.groups?.length ? [] : build.bodies)
+    if (a.groups?.length) {
+      const known = ctx.doc.groups ?? []
+      const missing = a.groups.filter((g) => !known.some((x) => x.name === g))
+      if (missing.length) throw new Error(`no group ${missing.join(', ')}; groups are: ${known.map((g) => g.name).join(', ') || '(none; add one with set_group)'}`)
+      names = [...new Set([...names, ...known.filter((g) => a.groups!.includes(g.name)).flatMap((g) => g.bodies)])]
+      const gone = names.filter((n) => !build.bodies.includes(n))
+      if (gone.length) throw new Error(`${gone.join(', ')} in the group ${gone.length === 1 ? 'is' : 'are'} not a visible body now; update the group with set_group`)
+    }
     const models: Record<string, string> = {}
     const missing: string[] = []
     if (a.detail === 'models') {

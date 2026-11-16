@@ -251,6 +251,11 @@ it changes, so every dimension can be an expression over parameters.
   min_distance for moving parts (keycaps, buttons). measure_between
   lists where two bodies clash (boxes of each overlap piece).
 - set_explode for an exploded view; render with explode: 1.
+- Parts printed together (a shell with clear windows printed into it, in
+  two materials): set_group them, e.g. top_print = front_shell + eye caps;
+  export groups: ["top_print"] as 3MF gives one file with one object per
+  body. Clear parts that print into a shell fill their seat exactly (no
+  glue clearance); parts glued in later keep 0.1 mm.
 - The same part more than once (feet, hinges, two identical shells):
   model it once, then instance it with translate/rotate. Each instance is
   its own body (checks, explode, joints, STEP product) and follows the

@@ -9,6 +9,7 @@
   import ProposalBar from '../components/ProposalBar.svelte'
   import ShareDialog from '../components/ShareDialog.svelte'
   import ImportModel from '../components/ImportModel.svelte'
+  import ExportModel from '../components/ExportModel.svelte'
   import { account } from '../lib/account.svelte'
   import Sidebar from '../components/Sidebar.svelte'
   import BoardView from '../components/BoardView.svelte'
@@ -114,15 +115,6 @@
     } else if (e.key.toLowerCase() === 'v' && e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
       mode = modes[(modes.indexOf(mode) + 1) % modes.length]
-    }
-  }
-
-  async function exportAs(format: 'step' | 'stl' | '3mf') {
-    try {
-      await session.run('export', { format, filename: `${project?.name ?? 'model'}.${format}` })
-      toasts.show(`${format.toUpperCase()} file downloaded.`)
-    } catch (e) {
-      toasts.show((e as Error).message, 'error')
     }
   }
 
@@ -311,9 +303,7 @@
       {/if}
       {#if session.doc.pcb}<button class="btn" onclick={() => exportFab()}><Download size={14} /> Gerber</button>{/if}
       <ImportModel {projectID} {session} canEdit={access.canEdit} />
-      <button class="btn" onclick={() => exportAs('step')}><Download size={14} /> STEP</button>
-      <button class="btn" onclick={() => exportAs('stl')}><Download size={14} /> STL</button>
-      <button class="btn" onclick={() => exportAs('3mf')}><Download size={14} /> 3MF</button>
+      <ExportModel {session} name={project?.name ?? 'model'} />
       {#if canChat}
         <button class={['btn', showChat && 'on']} aria-pressed={showChat} onclick={toggleChat}>
           <Bot size={14} /> Assistant

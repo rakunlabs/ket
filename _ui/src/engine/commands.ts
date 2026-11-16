@@ -209,6 +209,53 @@ define({
   },
 })
 
+// ── Groups ──────────────────────────────────────────────────────────────
+
+define({
+  name: 'set_group',
+  group: 'cad',
+  kind: 'mutate',
+  description:
+    'Create or replace a named group of bodies that belong together: a printed shell with the clear windows printed into it (multi-material), a lid with its buttons. Groups change no geometry; export groups: ["<name>"] downloads every body of a group in one file (3MF keeps one object per body, ready for its own filament), and the Export menu offers them. A body can be in several groups. Groups follow rename_feature; deleted bodies leave them.',
+  args: z.object({
+    name: ident,
+    bodies: z.array(featureRef).min(1).describe('Body names, e.g. ["front_shell", "eye_cap_l"]; "board" and "part_*" bodies too'),
+    note: z.string().optional(),
+  }),
+  examples: [{ name: 'top_print', bodies: ['front_shell', 'eye_cap_l', 'eye_cap_r'], note: 'orange shell with clear eyes, printed together' }],
+  apply(doc, a) {
+    const next = clone(doc)
+    const known = new Set([...next.features.map((f) => f.name), ...(next.pcb ? ['board', ...next.pcb.components.map((c) => `part_${c.ref}`)] : [])])
+    const unknown = a.bodies.filter((b) => !known.has(b))
+    if (unknown.length) throw new Error(`no body ${unknown.join(', ')}; get_document lists the bodies`)
+    const consumed = new Set(next.features.flatMap(inputsOf))
+    const inner = a.bodies.filter((b) => consumed.has(b))
+    if (inner.length) throw new Error(`${inner.join(', ')} ${inner.length === 1 ? 'is' : 'are'} consumed by a later feature and not a body; group the final result instead`)
+    const entry = compact({ name: a.name, bodies: [...new Set(a.bodies)], note: a.note })
+    next.groups ??= []
+    const i = next.groups.findIndex((g) => g.name === a.name)
+    if (i >= 0) next.groups[i] = entry
+    else next.groups.push(entry)
+    return { doc: next, summary: `${i >= 0 ? 'updated' : 'added'} group ${a.name}: ${entry.bodies.join(', ')}` }
+  },
+})
+
+define({
+  name: 'delete_groups',
+  group: 'cad',
+  kind: 'mutate',
+  description: 'Delete body groups by name. The bodies stay.',
+  args: z.object({ names: z.array(z.string()).min(1) }),
+  apply(doc, a) {
+    const next = clone(doc)
+    const missing = a.names.filter((n) => !next.groups?.some((g) => g.name === n))
+    if (missing.length) throw new Error(`no group ${missing.join(', ')}; groups are: ${next.groups?.map((g) => g.name).join(', ') || '(none)'}`)
+    next.groups = next.groups!.filter((g) => !a.names.includes(g.name))
+    if (!next.groups.length) delete next.groups
+    return { doc: next, summary: `deleted groups ${a.names.join(', ')}` }
+  },
+})
+
 // ── Primitives ──────────────────────────────────────────────────────────
 
 featureCommand(
@@ -795,11 +842,11 @@ define({
   group: 'cad',
   kind: 'mutate',
   description:
-    'Rename a feature and every reference to it. To put a new step after a finished body (one more cut on case_shell), rename it to case_shell_a and add the step under the old name: checks and decals stay on the final body with keep_checks: true.',
+    'Rename a feature and every reference to it. To put a new step after a finished body (one more cut on case_shell), rename it to case_shell_a and add the step under the old name: checks, decals and groups stay on the final body with keep_checks: true.',
   args: z.object({
     name: featureRef,
     to: featureName,
-    keep_checks: z.boolean().optional().describe('Leave checks and decals on the old name (the body that will replace it), default false'),
+    keep_checks: z.boolean().optional().describe('Leave checks, decals and groups on the old name (the body that will replace it), default false'),
   }),
   apply(doc, a) {
     const next = clone(doc)
@@ -825,13 +872,14 @@ define({
     })
     // Sketches on a face of it follow the new name.
     next.sketches = next.sketches.map((s) => (s.on?.feature === a.name ? { ...s, on: { ...s.on, feature: a.to } } : s))
-    if (a.keep_checks) return { doc: next, summary: `renamed ${a.name} → ${a.to} (checks and decals stay on ${a.name})` }
+    if (a.keep_checks) return { doc: next, summary: `renamed ${a.name} → ${a.to} (checks, decals and groups stay on ${a.name})` }
     next.checks = next.checks.map((c) => {
       const g = { ...c } as Record<string, unknown>
       for (const k of ['a', 'b', 'inner', 'outer', 'target']) if (typeof g[k] === 'string') g[k] = ren(g[k] as string)
       return g as unknown as typeof c
     })
     if (next.decals) next.decals = next.decals.map((d) => ({ ...d, target: ren(d.target) }))
+    if (next.groups) next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.map(ren) }))
     return { doc: next, summary: `renamed ${a.name} → ${a.to}` }
   },
 })
@@ -875,6 +923,10 @@ define({
     next.checks = next.checks.filter((c) => !refs(c as never))
     const droppedDecals = (next.decals ?? []).filter((d) => drop.has(d.target)).map((d) => d.name)
     if (next.decals) next.decals = next.decals.filter((d) => !drop.has(d.target))
+    if (next.groups) {
+      next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.filter((b) => !drop.has(b)) })).filter((g) => g.bodies.length)
+      if (!next.groups.length) delete next.groups
+    }
     return {
       doc: next,
       summary: `deleted ${[...drop].join(', ')}${droppedSketches.length ? `; removed sketches ${droppedSketches.join(', ')}` : ''}${droppedChecks.length ? `; removed checks ${droppedChecks.join(', ')}` : ''}${droppedDecals.length ? `; removed decals ${droppedDecals.join(', ')}` : ''}`,
