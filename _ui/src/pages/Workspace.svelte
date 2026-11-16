@@ -104,7 +104,7 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault()
       if (e.shiftKey) session.redo()
-      else session.undo()
+      else if (!session.undoView?.()) session.undo()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
       e.preventDefault()
       session.redo()

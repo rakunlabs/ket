@@ -67,6 +67,8 @@ export class Session {
   visible = $state(true)
 
   renderer: Renderer | undefined
+  /** Inspect mode takes Ctrl+Z for its own display moves; true when it did. */
+  undoView: (() => boolean) | undefined
 
   private kernel = new KernelClient()
   private ws: WebSocket | undefined

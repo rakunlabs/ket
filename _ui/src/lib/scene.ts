@@ -91,6 +91,9 @@ export class Scene3D {
   private explodeT = 0
   /** Bodies the user dragged in inspect mode: extra display offset. */
   private moved = new Map<string, THREE.Vector3>()
+  /** Each finished drag, so Ctrl+Z in inspect undoes moves and not the design. */
+  private moveHistory: { name: string; before: THREE.Vector3 | undefined }[] = []
+  private dragStart: { name: string; before: THREE.Vector3 | undefined } | undefined
   private gizmo: TransformControls | undefined
   private gizmoTarget: string | undefined
   /** Called when the user drags a body (inspect mode). */
@@ -143,7 +146,16 @@ export class Scene3D {
       this.gizmo.setMode('translate')
       this.gizmo.setSize(0.8)
       this.gizmo.addEventListener('dragging-changed', (e) => {
-        this.controls.enabled = !(e as unknown as { value: boolean }).value
+        const dragging = (e as unknown as { value: boolean }).value
+        this.controls.enabled = !dragging
+        if (dragging && this.gizmoTarget) {
+          this.dragStart = { name: this.gizmoTarget, before: this.moved.get(this.gizmoTarget)?.clone() }
+        } else if (!dragging && this.dragStart) {
+          const after = this.moved.get(this.dragStart.name)
+          const same = after && this.dragStart.before ? after.equals(this.dragStart.before) : !after && !this.dragStart.before
+          if (!same) this.moveHistory.push(this.dragStart)
+          this.dragStart = undefined
+        }
       })
       this.gizmo.addEventListener('objectChange', () => {
         const o = this.gizmo!.object
@@ -168,9 +180,21 @@ export class Scene3D {
   /** Puts hand-moved bodies back (and leaves inspect). */
   resetMoved() {
     this.moved.clear()
+    this.moveHistory = []
     this.gizmo?.detach()
     this.gizmoTarget = undefined
     this.placeBodies()
+  }
+
+  /** Takes back the last drag in inspect mode; false when there is none. */
+  undoMove(): boolean {
+    const last = this.moveHistory.pop()
+    if (!last) return false
+    if (last.before) this.moved.set(last.name, last.before)
+    else this.moved.delete(last.name)
+    this.placeBodies()
+    this.onMoved?.()
+    return true
   }
 
   get movedCount() {

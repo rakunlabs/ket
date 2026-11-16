@@ -9,6 +9,7 @@
   import { theme } from '../lib/theme.svelte'
   import { type Pick, type Shading, type SnapKind, Scene3D } from '../lib/scene'
   import type { Session } from '../lib/session.svelte'
+  import { toasts } from '../lib/toasts'
 
   let { session }: { session: Session } = $props()
   const access = projectAccess()
@@ -179,6 +180,13 @@
     scene = new Scene3D(canvas)
     scene.setShading(shading)
     scene.onMoved = () => (movedCount = scene?.movedCount ?? 0)
+    // In inspect, Ctrl+Z takes back the last drag; with none left it does nothing,
+    // so the design is never undone by accident while looking around.
+    session.undoView = () => {
+      if (!inspecting) return false
+      if (!scene?.undoMove()) toasts.show('Inspect: nothing left to put back. Leave inspect (E or Esc) to undo design changes.')
+      return true
+    }
     session.renderer = (opts) => scene!.renderViews(opts)
     ro = new ResizeObserver(() => scene?.resize(host.clientWidth, host.clientHeight))
     ro.observe(host)
@@ -188,6 +196,7 @@
   onDestroy(() => {
     ro?.disconnect()
     session.renderer = undefined
+    session.undoView = undefined
     scene?.dispose()
   })
 
