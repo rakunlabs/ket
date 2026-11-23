@@ -11,7 +11,7 @@ import type { BoardState } from '../engine/pcb/state'
 import { boardCopper, disposeCopper } from './board3d'
 import type { RenderOptions } from '../engine/registry'
 import type { PlacedModel } from './models'
-import { computeUV, decalObjects, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
+import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
 import { hex } from './theme.svelte'
 
 // Live view colours come from the theme (app.css --view-*); the agent's
@@ -332,31 +332,52 @@ export class Scene3D {
   dispose() {
     this.disposed = true
     this.controls.dispose()
-    this.gizmo?.dispose()
-    this.clearModel()
-    this.renderer.dispose()
-    this.shot?.dispose()
+    if (this.gizmo) {
+      this.gizmo.detach()
+      this.scene.remove(this.gizmo.getHelper())
+      this.gizmo.dispose()
+    }
+    for (const o of this.model.children) disposeTree(o)
+    for (const g of [this.partGroup, this.sketchGroup, this.measureGroup, this.helpers]) disposeTree(g)
+    for (const o of this.copperGroup.children) disposeCopper(o)
+    this.scene.clear()
+    this.shown.clear()
+    this.snaps.clear()
+    this.meshes = []
+    this.parts = []
+    this.sketches = []
+    this.copper = undefined
+    // dispose() frees the resources but keeps the WebGL context until the canvas is collected, and a browser
+    // only gives a page a few: a tab put to sleep must hand its context back at once.
+    releaseRenderer(this.renderer)
+    this.releaseShot()
   }
 
-  private clearModel() {
-    for (const o of [...this.model.children]) {
-      this.model.remove(o)
-      o.traverse((c) => {
-        const m = c as THREE.Mesh
-        m.geometry?.dispose()
-        const mat = m.material as THREE.Material | THREE.Material[] | undefined
-        if (Array.isArray(mat)) mat.forEach((x) => x.dispose())
-        else mat?.dispose()
-      })
-    }
-  }
+  /** The body objects on screen and what each was made from: a body is made again only when that changed. */
+  private shown = new Map<string, { sig: string; vertices: Float32Array; colors: Float32Array | undefined; object: THREE.Group }>()
 
   setMeshes(meshes: MeshData[]) {
     if (meshes !== this.meshes) this.snaps.clear()
     this.meshes = meshes
-    this.clearModel()
+    // Selecting a body, a theme change or one rebuilt feature must not upload every body's geometry to the GPU again.
     const hidden = this.hiddenBlocks()
-    for (const m of meshes) if (!hidden.has(m.name)) this.model.add(bodyObject(m, undefined, [], true, { body: BODY, edge: EDGE }, m.name === this.selected, environment(this.renderer), this.shading))
+    const look = `${this.shading}|${BODY}|${EDGE}|${SELECTED}`
+    const next = new Map<string, { sig: string; vertices: Float32Array; colors: Float32Array | undefined; object: THREE.Group }>()
+    for (const m of meshes) {
+      if (hidden.has(m.name) || next.has(m.name)) continue
+      const selected = m.name === this.selected
+      const sig = `${look}|${selected}|${m.key}|${m.color}|${m.opacity}|${m.material ? JSON.stringify(m.material) : ''}|${m.decals ? JSON.stringify(m.decals) : ''}`
+      const old = this.shown.get(m.name)
+      if (old && old.sig === sig && old.vertices === m.vertices && old.colors === m.colors) next.set(m.name, old)
+      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, undefined, [], true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
+    }
+    for (const [name, old] of this.shown) {
+      if (next.get(name) === old) continue
+      this.model.remove(old.object)
+      disposeTree(old.object)
+    }
+    for (const entry of next.values()) if (entry.object.parent !== this.model) this.model.add(entry.object)
+    this.shown = next
     this.placeBodies()
     if (this.gizmoTarget) this.inspect(this.gizmoTarget)
     if (!this.framed && meshes.length) {
@@ -627,6 +648,16 @@ export class Scene3D {
    * Highlighted bodies are orange, the rest grey; hidden ones are left out.
    */
   private shot: THREE.WebGLRenderer | undefined
+  private shotTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** The offscreen renderer is a second WebGL context with its own buffers: it goes when no render asked for a while. */
+  private releaseShot() {
+    clearTimeout(this.shotTimer)
+    this.shotTimer = undefined
+    if (!this.shot) return
+    releaseRenderer(this.shot)
+    this.shot = undefined
+  }
 
   /**
    * Renders fixed views offscreen for an agent and returns PNG base64.
@@ -634,6 +665,9 @@ export class Scene3D {
    * A section removes the material between the camera and the cut plane.
    */
   async renderViews(opts: RenderOptions): Promise<{ images: { mime: string; data: string }[]; views: string[] }> {
+    if (this.disposed) throw new Error('this view was closed; open the project tab and render again')
+    clearTimeout(this.shotTimer)
+    this.shotTimer = setTimeout(() => this.releaseShot(), SHOT_IDLE)
     const size = opts.size
     // A separate renderer with its own canvas, so color management matches
     // the viewport and toDataURL works directly.
@@ -704,7 +738,8 @@ export class Scene3D {
     grid.rotation.x = Math.PI / 2
     grid.position.set(Math.round(center.x / 10) * 10, Math.round(center.y / 10) * 10, box.min.z - 0.01)
     scene.add(grid)
-    scene.add(axes(Math.max(10, radius * 0.4)))
+    const triad = axes(Math.max(10, radius * 0.4))
+    scene.add(triad)
 
     const images: { mime: string; data: string }[] = []
     for (const view of opts.views) {
@@ -747,6 +782,8 @@ export class Scene3D {
       if (!m.userData.overlay) (m.material as THREE.Material | undefined)?.dispose?.()
     })
     grid.geometry.dispose()
+    ;(grid.material as THREE.Material).dispose()
+    disposeTree(triad)
 
     return { images, views: opts.views }
   }
@@ -778,6 +815,16 @@ function axes(len: number) {
   mk(new THREE.Vector3(0, 0, len), 0x3b6fd6)
   g.renderOrder = 10
   return g
+}
+
+/** How long the offscreen renderer of agent renders is kept after the last one. */
+const SHOT_IDLE = 60_000
+
+/** Frees a renderer with its environment and gives its WebGL context back to the browser. */
+function releaseRenderer(r: THREE.WebGLRenderer) {
+  disposeEnvironment(r)
+  r.dispose()
+  r.forceContextLoss()
 }
 
 function disposeTree(o: THREE.Object3D) {

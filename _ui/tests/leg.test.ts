@@ -65,5 +65,13 @@ describe('route_leg', () => {
     const r = await query(doc, k, 'route_leg', { net: 'A', layer: 'F.Cu', a: [-11, 0], b: [11, 0] })
     expect(r.ok).toBe(false)
     expect(r.note).toMatch(/another layer/)
+    // An end that sits on another net's copper is named, not left to guesswork.
+    doc = await run(doc, k, 'add_component', { footprint_name: '0603', ref: 'R3', at: [-6, 5] })
+    doc = await run(doc, k, 'connect', { nets: [{ name: 'B', pins: ['R3.1', 'R3.2'] }] })
+    doc = await run(doc, k, 'add_track', { net: 'B', layer: 'F.Cu', width: 0.25, points: [[-9, 3], [-3, 3]] })
+    k.build(doc)
+    const end = await query(doc, k, 'route_leg', { net: 'A', layer: 'F.Cu', a: [-11, 0], b: [-6, 3.1] })
+    expect(end.ok).toBe(false)
+    expect(end.note).toMatch(/the end \[-6,3\.1\] is too close to track 1 \(B\) on F\.Cu/)
   }, 60_000)
 })

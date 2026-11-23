@@ -225,22 +225,26 @@
 
 <div class="flex h-full flex-col">
   <header class="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line-strong bg-sidebar px-2 py-1">
-    <a class="btn btn-ghost px-1.5 text-ink" href="#/" title="All projects" aria-label="All projects"><ChevronLeft size={16} /></a>
-    <Logo size={20} />
-    <span class="min-w-0 truncate font-semibold">{project?.name ?? '…'}</span>
-    <span class="badge" title={session.connected ? 'Connected: changes sync live' : 'Reconnecting…'}>
-      <span class={['sq', session.connected ? 'ok live' : 'idle']}></span>{session.connected ? 'live' : 'offline'}
-    </span>
-    {#if session.building}<span class="badge"><span class="sq idle live"></span>building</span>{/if}
-    {#if !access.canEdit}<span class="badge">read-only</span>{/if}
-    {#if failed}<span class="badge danger"><span class="sq danger"></span>{failed} failed</span>{/if}
-    {#if activityFresh && session.activity}
-      <span class="badge accent max-w-80 truncate">
-        <Bot size={11} />{session.activity.author.startsWith('mcp') ? 'MCP' : 'AI'}: {session.activity.text}
+    <!-- The status side has a fixed share of the row and clips what does not fit: badges that come and go
+         (building, AI/MCP activity) must never push the buttons on the right from under the pointer. -->
+    <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2 overflow-hidden">
+      <a class="btn btn-ghost shrink-0 px-1.5 text-ink" href="#/" title="All projects" aria-label="All projects"><ChevronLeft size={16} /></a>
+      <span class="shrink-0"><Logo size={20} /></span>
+      <span class="min-w-0 shrink truncate font-semibold">{project?.name ?? '…'}</span>
+      <span class="badge shrink-0" title={session.connected ? 'Connected: changes sync live' : 'Reconnecting…'}>
+        <span class={['sq', session.connected ? 'ok live' : 'idle']}></span>{session.connected ? 'live' : 'offline'}
       </span>
-    {/if}
+      {#if !access.canEdit}<span class="badge shrink-0">read-only</span>{/if}
+      {#if failed}<span class="badge danger shrink-0"><span class="sq danger"></span>{failed} failed</span>{/if}
+      {#if session.building}<span class="badge shrink-0"><span class="sq idle live"></span>building</span>{/if}
+      {#if activityFresh && session.activity}
+        <span class="badge accent min-w-0 shrink overflow-hidden" title={session.activity.text}>
+          <Bot size={11} class="shrink-0" /><span class="min-w-0 truncate">{session.activity.author.startsWith('mcp') ? 'MCP' : 'AI'}: {session.activity.text}</span>
+        </span>
+      {/if}
+    </div>
 
-    <div class="ml-auto flex flex-wrap items-center justify-end gap-1">
+    <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
       <button class="btn btn-ghost px-1.5" title="Undo (Ctrl+Z)" disabled={session.head === 0} onclick={() => session.undo()}>
         <Undo2 size={15} />
       </button>
@@ -332,7 +336,7 @@
     <div class="flex min-h-0 flex-1">
       <Sidebar {session} onrepair={canChat ? requestRepair : undefined} />
       <main class="relative min-w-0 flex-1">
-        <div class={['absolute inset-0', mode !== '3d' && 'invisible']}><Viewport bind:this={viewport} {session} /></div>
+        <div class={['absolute inset-0', mode !== '3d' && 'invisible']}><Viewport bind:this={viewport} {session} active={mode === '3d'} /></div>
         <div class={['absolute inset-0', mode !== 'pcb' && 'invisible']}><BoardView bind:this={boardView} {session} active={mode === 'pcb'} /></div>
         <div class={['absolute inset-0', mode !== 'sch' && 'invisible']}><SchematicView bind:this={schView} {session} /></div>
       </main>

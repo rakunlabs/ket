@@ -16,6 +16,7 @@
 // nets' copper so tracks keep even spacing, and PathFinder's present and
 // history congestion costs. Nets go widest first, then shortest.
 
+import { fabRules } from './drc'
 import { type Pcb, type Track, type Via, copperLayersOf, viaLayers } from '../doc'
 import type { NetClass } from '../doc'
 import type { ResolvedBoard } from './board'
@@ -33,6 +34,8 @@ const TURN = [0, 2, 8, Infinity, Infinity]
 const VIA = 60
 /** JLCPCB drill to drill, mm (edge to edge). */
 const HOLE_TO_HOLE = 0.5 + 0.02
+/** Copper to an unplated hole, mm (as pours and DRC keep it). */
+const HOLE_TO_COPPER = 0.25 + 0.01
 const NO_DIR = 8
 
 export interface RouterOptions {
@@ -43,12 +46,23 @@ export interface RouterOptions {
   /** Wall-clock budget, ms. */
   budget?: number
   iterations?: number
+  /**
+   * Filled pours (fillZones): a net with a pour is routed to it. Each pin takes the shortest way
+   * to the fill (usually a short stub and a via) instead of a track to the other pins.
+   */
+  pours?: { net: string; layer: string; regions: { x: number; y: number }[][][] }[]
+  /** The numbers tracks and vias have in the document (get_copper), when pcb holds only some of them. */
+  numbers?: { tracks: Map<Track, number>; vias: Map<Via, number> }
 }
 
 export interface RouterResult {
   tracks: Track[]
   vias: Via[]
   unrouted: string[]
+  /** Pads left out of nets that are otherwise routed: net → REF.PIN. */
+  partial: Map<string, string[]>
+  /** Why a pad could not be reached: net → notes such as "U1.93 is walled in (0.4 mm² free) by 3V3, 1V8". */
+  blocked: Map<string, string[]>
   iterations: number
 }
 
@@ -112,11 +126,16 @@ interface NetRoute {
   cells: Map<number, number[]>
   paths: { layer: number; pts: XY[]; w: number }[]
   vias: XY[]
+  /** Pads no path reached (REF.PIN); the rest of the net is routed. */
+  missed: string[]
 }
 
 export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {}): RouterResult {
   const started = Date.now()
+  // Via hole to via hole as the board's fab rules allow (part pin holes keep the standard HOLE_TO_HOLE).
+  const VIA_TO_VIA = fabRules(pcb).holeToHole + 0.02
   const budget = opts.budget ?? 60_000
+  const expired = () => Date.now() - started >= budget
   const pitch = opts.pitch ?? 0.1
   const layerNames = copperLayersOf(b.layers)
   const L = layerNames.length
@@ -178,18 +197,23 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   const edges: [number, number, number, number][] = []
   for (const poly of [b.outline, ...b.cutouts]) for (let i = 0; i < poly.length; i++) edges.push([poly[i].x, poly[i].y, poly[(i + 1) % poly.length].x, poly[(i + 1) % poly.length].y])
   const onBoard = (x: number, y: number) => insideXY(x, y, b.outline) && !b.cutouts.some((c) => insideXY(x, y, c))
-  type Obs = { layers: Set<number>; net: number; dist: (x: number, y: number) => number; box: [number, number, number, number] }
+  type Obs = { layers: Set<number>; net: number; dist: (x: number, y: number) => number; box: [number, number, number, number]; clr?: number; id?: string }
   const obstacles: Obs[] = []
   const li = (name: string) => layerNames.indexOf(name as never)
+  // Copper of a net keeps its own class clearance too (DRC takes the larger of the two).
+  const clrOf = (net?: string) => (net ? b.netClass.get(net)?.clearance : undefined)
   for (const p of b.pads) {
     const px = p.outline.map((q) => q.x)
     const py = p.outline.map((q) => q.y)
-    obstacles.push({ layers: new Set(p.layers.map(li).filter((x) => x >= 0)), net: p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => distPolyXY(x, y, p.outline), box: [Math.min(...px), Math.min(...py), Math.max(...px), Math.max(...py)] })
+    obstacles.push({ layers: new Set(p.layers.map(li).filter((x) => x >= 0)), net: p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => distPolyXY(x, y, p.outline), box: [Math.min(...px), Math.min(...py), Math.max(...px), Math.max(...py)], clr: clrOf(p.net), id: `${p.ref}.${p.pin}${p.net ? ` (${p.net})` : ''}` })
   }
   const all = new Set(layerNames.map((_, i) => i))
-  for (const h of b.holes) obstacles.push({ layers: all, net: 0, dist: (x, y) => Math.max(0, Math.hypot(x - h.at.x, y - h.at.y) - h.d / 2), box: [h.at.x - h.d / 2, h.at.y - h.d / 2, h.at.x + h.d / 2, h.at.y + h.d / 2] })
+  // Unplated holes keep the fab's hole-to-copper distance (JLCPCB 0.25 mm), more than most class clearances:
+  // the distance is shortened by the difference to the smallest class clearance, so every class keeps at least that.
+  const holeExtra = Math.max(0, HOLE_TO_COPPER - Math.min(...classes.map((c) => c.clearance)))
+  for (const h of b.holes) obstacles.push({ layers: all, net: 0, dist: (x, y) => Math.max(0, Math.hypot(x - h.at.x, y - h.at.y) - h.d / 2 - holeExtra), box: [h.at.x - h.d / 2 - holeExtra, h.at.y - h.d / 2 - holeExtra, h.at.x + h.d / 2 + holeExtra, h.at.y + h.d / 2 + holeExtra], id: `the hole at [${h.at.x.toFixed(2)}, ${h.at.y.toFixed(2)}]` })
   for (const p of b.pads) if (p.drill) {
-    const [a, c] = p.drillSlot ?? [p.center, p.center], r = p.drill / 2
+    const [a, c] = p.drillSlot ?? [p.center, p.center], r = p.drill / 2 + (p.drillPlated === false ? holeExtra : 0)
     obstacles.push({ layers: all, net: p.drillPlated !== false && p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, a.x, a.y, c.x, c.y) - r), box: [Math.min(a.x, c.x) - r, Math.min(a.y, c.y) - r, Math.max(a.x, c.x) + r, Math.max(a.y, c.y) + r] })
   }
   // Keep-outs that forbid tracks: copper of no net, so no track of any net comes within clearance.
@@ -197,23 +221,23 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
     if (!k.forbid.has('tracks')) continue
     const kx = k.polygon.map((q) => q.x)
     const ky = k.polygon.map((q) => q.y)
-    obstacles.push({ layers: new Set(k.layers.map(li).filter((x) => x >= 0)), net: 0, dist: (x, y) => distPolyXY(x, y, k.polygon), box: [Math.min(...kx), Math.min(...ky), Math.max(...kx), Math.max(...ky)] })
+    obstacles.push({ layers: new Set(k.layers.map(li).filter((x) => x >= 0)), net: 0, dist: (x, y) => distPolyXY(x, y, k.polygon), box: [Math.min(...kx), Math.min(...ky), Math.max(...kx), Math.max(...ky)], id: `keepout ${k.name}` })
   }
   const viaKeepouts = b.keepouts.filter((k) => k.forbid.has('vias'))
   const routedNets = new Set(nets.map((n) => n.net))
-  for (const t of pcb.tracks) {
+  for (const [ti, t] of pcb.tracks.entries()) {
     if (routedNets.has(t.net)) continue
     for (let i = 1; i < t.points.length; i++) {
       const [ax, ay] = t.points[i - 1]
       const [bx, by] = t.points[i]
       const r = t.width / 2
-      obstacles.push({ layers: new Set([li(t.layer)]), net: netId.get(t.net) ?? 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, ax, ay, bx, by) - r), box: [Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r] })
+      obstacles.push({ layers: new Set([li(t.layer)]), net: netId.get(t.net) ?? 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, ax, ay, bx, by) - r), box: [Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r], clr: clrOf(t.net), id: `track ${opts.numbers?.tracks.get(t) ?? ti + 1} (${t.net}, ${t.layer})` })
     }
   }
-  for (const v of pcb.vias) {
+  for (const [vi, v] of pcb.vias.entries()) {
     if (routedNets.has(v.net)) continue
     // A blind or buried via is copper only on its span: tracks may cross it on the other layers.
-    obstacles.push({ layers: v.span ? new Set(viaLayers(v, b.layers).map(li)) : all, net: netId.get(v.net) ?? 0, dist: (x, y) => Math.max(0, Math.hypot(x - v.at[0], y - v.at[1]) - v.diameter / 2), box: [v.at[0] - v.diameter / 2, v.at[1] - v.diameter / 2, v.at[0] + v.diameter / 2, v.at[1] + v.diameter / 2] })
+    obstacles.push({ layers: v.span ? new Set(viaLayers(v, b.layers).map(li)) : all, net: netId.get(v.net) ?? 0, dist: (x, y) => Math.max(0, Math.hypot(x - v.at[0], y - v.at[1]) - v.diameter / 2), box: [v.at[0] - v.diameter / 2, v.at[1] - v.diameter / 2, v.at[0] + v.diameter / 2, v.at[1] + v.diameter / 2], clr: clrOf(v.net), id: `via ${opts.numbers?.vias.get(v) ?? vi + 1} (${v.net})` })
   }
   // Pad entry: a pad's long axis gives its preferred exit directions.
   const padDirs = (p: WorldPad): number[] => {
@@ -231,7 +255,6 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   for (const c of classes) {
     const g = new Uint16Array(N * L)
     const half = c.track / 2
-    const reach = half + c.clearance
     for (let i = 0; i < N; i++) {
       const x = cx(i)
       const y = cy(i)
@@ -240,6 +263,7 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       if (bad) for (let l = 0; l < L; l++) g[l * N + i] = EDGE
     }
     for (const o of obstacles) {
+      const reach = half + Math.max(c.clearance, o.clr ?? 0)
       const [bx0, by0, bx1, by1] = o.box
       const i0 = Math.max(0, Math.floor((bx0 - reach - x0) / pitch))
       const i1 = Math.min(W - 1, Math.ceil((bx1 + reach - x0) / pitch))
@@ -314,6 +338,37 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
         if (!opened && !insideXY(x, y, p.outline) && s > 2) break
       }
     }
+  }
+
+  // Pour cells per net: where a track or via of the net lands in its own fill. Every other cell is
+  // enough to find the nearest one; the cell must be free for the net's class on that layer.
+  const pourCells = new Map<string, { cell: number; layer: number }[]>()
+  for (const z of opts.pours ?? []) {
+    const n = nets.find((x) => x.net === z.net)
+    const l = li(z.layer)
+    if (!n || l < 0) continue
+    const id = netId.get(n.net)!
+    const blk = blocked.get(n.cls)!
+    const cells = pourCells.get(n.net) ?? []
+    for (const reg of z.regions) {
+      const rx = reg[0].map((q) => q.x)
+      const ry = reg[0].map((q) => q.y)
+      const i0 = Math.max(0, Math.ceil((Math.min(...rx) - x0) / pitch))
+      const i1 = Math.min(W - 1, Math.floor((Math.max(...rx) - x0) / pitch))
+      const j0 = Math.max(0, Math.ceil((Math.min(...ry) - y0) / pitch))
+      const j1 = Math.min(H - 1, Math.floor((Math.max(...ry) - y0) / pitch))
+      for (let j = j0; j <= j1; j += 2)
+        for (let i = i0; i <= i1; i += 2) {
+          const cell = j * W + i
+          const v = blk[l * N + cell]
+          if (v !== 0 && v !== id) continue
+          const x = cx(cell)
+          const y = cy(cell)
+          if (!insideXY(x, y, reg[0]) || reg.slice(1).some((h) => insideXY(x, y, h))) continue
+          cells.push({ cell, layer: l })
+        }
+    }
+    if (cells.length) pourCells.set(n.net, cells)
   }
 
   // Dynamic occupancy by routed tracks. usage: how many nets' keep-out
@@ -426,6 +481,7 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
     while (heap.size) {
       const st = heap.pop()
       if (++pops > 4_000_000) return undefined
+      if ((pops & 1023) === 0 && expired()) return undefined
       const dir = st % 9
       const lc = (st - dir) / 9
       const layer = Math.floor(lc / N)
@@ -503,9 +559,167 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   const padExit = new Map<number, number[]>()
   const sourceDirs = (cell: number, layer: number) => padExit.get(layer * N + cell) ?? [0, 1, 2, 3, 4, 5, 6, 7]
 
+  // Flood fill over free cells and vias, without costs or turn rules: when
+  // even this cannot reach the target, A* would only exhaust its budget
+  // (seconds on a large board) before giving up.
+  const seen = new Uint32Array(N * L)
+  const queue = new Int32Array(N * L)
+  const floodParent = new Int32Array(N * L)
+  /** Bounding box [x0, y0, x1, y1] in cells of the path the last successful flood found. */
+  let floodBox: [number, number, number, number] | undefined
+  let seenEpoch = 0
+  const reachable = (net: Conn, sources: { cell: number; layer: number }[], target: WorldPad): boolean | undefined => {
+    const id = netId.get(net.net)!
+    const blk = blocked.get(net.cls)!
+    const tc = cellOf(target.center.x, target.center.y)
+    const tLayers = new Set(target.layers.map(li).filter((x) => x >= 0))
+    seenEpoch++
+    let head = 0
+    let tail = 0
+    floodBox = undefined
+    for (const s of sources) {
+      const k = s.layer * N + s.cell
+      if (seen[k] === seenEpoch) continue
+      seen[k] = seenEpoch
+      floodParent[k] = -1
+      queue[tail++] = k
+    }
+    const free = (k: number) => blk[k] === 0 || blk[k] === id
+    while (head < tail) {
+      if ((head & 1023) === 0 && expired()) return undefined
+      const k = queue[head++]
+      const layer = Math.floor(k / N)
+      const cell = k - layer * N
+      if (cell === tc && tLayers.has(layer)) {
+        let box: [number, number, number, number] = [W, H, 0, 0]
+        for (let kk = k; kk >= 0; kk = floodParent[kk]) {
+          const c = kk % N
+          const ci = c % W
+          const cj = (c - ci) / W
+          box = [Math.min(box[0], ci), Math.min(box[1], cj), Math.max(box[2], ci), Math.max(box[3], cj)]
+        }
+        floodBox = box
+        return true
+      }
+      const i = cell % W
+      const j = (cell - i) / W
+      for (let d = 0; d < 8; d++) {
+        const ni = i + DX[d]
+        const nj = j + DY[d]
+        if (ni < 0 || ni >= W || nj < 0 || nj >= H) continue
+        const nk = layer * N + nj * W + ni
+        if (seen[nk] === seenEpoch || !free(nk)) continue
+        if (d & 1 && (!free(layer * N + j * W + ni) || !free(layer * N + nj * W + i))) continue
+        seen[nk] = seenEpoch
+        floodParent[nk] = k
+        queue[tail++] = nk
+      }
+      if (L > 1) {
+        let fits: boolean | undefined
+        for (let nl = 0; nl < L; nl++) {
+          const nk = nl * N + cell
+          if (nl === layer || seen[nk] === seenEpoch || !free(nk)) continue
+          fits ??= viaFits(net, cell, id)
+          if (!fits) break
+          seen[nk] = seenEpoch
+          floodParent[nk] = k
+          queue[tail++] = nk
+        }
+      }
+    }
+    return false
+  }
+
+  // Why a pad is out of reach: the free area around it (flooded as above, from the pad alone) and the
+  // copper that bounds that area, by name: tracks and vias first (they can be moved), then pads.
+  // A small area means the pad is walled in right there.
+  const WALL_CELLS = Math.round(25 / (pitch * pitch))
+  const enclosure = (net: Conn, pad: WorldPad): { area: number; by: string[] } | undefined => {
+    const id = netId.get(net.net)!
+    const blk = blocked.get(net.cls)!
+    const free = (k: number) => blk[k] === 0 || blk[k] === id
+    seenEpoch++
+    let head = 0
+    let tail = 0
+    const pc = cellOf(pad.center.x, pad.center.y)
+    for (const l of pad.layers.map(li).filter((x) => x >= 0)) {
+      seen[l * N + pc] = seenEpoch
+      queue[tail++] = l * N + pc
+    }
+    const walls = new Set<number>()
+    const cells = new Set<number>()
+    while (head < tail) {
+      if (cells.size > WALL_CELLS) return undefined
+      const k = queue[head++]
+      const layer = Math.floor(k / N)
+      const cell = k - layer * N
+      cells.add(cell)
+      const i = cell % W
+      const j = (cell - i) / W
+      for (let d = 0; d < 8; d += 2) {
+        const ni = i + DX[d]
+        const nj = j + DY[d]
+        if (ni < 0 || ni >= W || nj < 0 || nj >= H) continue
+        const nk = layer * N + nj * W + ni
+        if (seen[nk] === seenEpoch) continue
+        if (!free(nk)) {
+          walls.add(nk)
+          continue
+        }
+        seen[nk] = seenEpoch
+        queue[tail++] = nk
+      }
+      if (L > 1 && viaFits(net, cell, id))
+        for (let nl = 0; nl < L; nl++) {
+          const nk = nl * N + cell
+          if (nl === layer || seen[nk] === seenEpoch || !free(nk)) continue
+          seen[nk] = seenEpoch
+          queue[tail++] = nk
+        }
+    }
+    // The copper that makes those wall cells: every obstacle of another net within a track's reach of one.
+    const half = net.cls.track / 2
+    const hits = new Map<string, number>()
+    const wall = [...walls].map((k) => {
+      const layer = Math.floor(k / N)
+      const cell = k - layer * N
+      return { layer, x: cx(cell), y: cy(cell) }
+    })
+    let nearEdge = 0
+    for (const w of wall) if (!onBoard(w.x, w.y) || edges.some(([ax, ay, bx, by]) => distPointSegXY(w.x, w.y, ax, ay, bx, by) < half + edgeGap)) nearEdge++
+    if (nearEdge) hits.set('the board edge', nearEdge)
+    for (const o of obstacles) {
+      if (!o.id || (o.net === id && id)) continue
+      const reach = half + Math.max(net.cls.clearance, o.clr ?? 0)
+      let n = 0
+      for (const w of wall) {
+        if (!o.layers.has(w.layer) || w.x < o.box[0] - reach || w.x > o.box[2] + reach || w.y < o.box[1] - reach || w.y > o.box[3] + reach) continue
+        if (o.dist(w.x, w.y) < reach) n++
+      }
+      if (n) hits.set(o.id, (hits.get(o.id) ?? 0) + n)
+    }
+    const ranked = [...hits].sort((a, c) => c[1] - a[1]).map(([name]) => name)
+    const movable = ranked.filter((n) => n.startsWith('track ') || n.startsWith('via '))
+    const fixed = ranked.filter((n) => !movable.includes(n))
+    return { area: Math.round(cells.size * pitch * pitch * 100) / 100, by: [...movable.slice(0, 4), ...fixed.slice(0, movable.length ? 2 : 4)] }
+  }
+  const whyBlocked = new Map<string, string[]>()
+  const explain = (net: Conn, target: WorldPad, first: WorldPad) => {
+    const notes: string[] = []
+    for (const pad of [target, first]) {
+      const e = enclosure(net, pad)
+      if (e) notes.push(`${pad.ref}.${pad.pin} is walled in (${e.area} mm² free around it, no room for a via) by ${e.by.join(', ') || 'its neighbours'}`)
+    }
+    if (!notes.length) notes.push(`${target.ref}.${target.pin} and the rest of the net each have room, but no gap joins them on any layer`)
+    whyBlocked.set(net.net, [...new Set([...(whyBlocked.get(net.net) ?? []), ...notes])].slice(0, 4))
+  }
+
   // A via needs room for its diameter on every layer.
   const viaOffs = new Map<NetClass, number[]>()
   const spanVias = pcb.vias.filter((v) => v.span && !routedNets.has(v.net))
+  const keptVias = pcb.vias.filter((v) => !routedNets.has(v.net))
+  /** Vias of the net whose tree is being built right now. */
+  let growing: XY[] = []
   const viaFits = (net: Conn, cell: number, id: number) => {
     let offs = viaOffs.get(net.cls)
     if (!offs) {
@@ -536,6 +750,24 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
         const [a, c] = p.drillSlot ?? [p.center, p.center]
         if (distPointSegXY(x, y, a.x, a.y, c.x, c.y) - p.drill / 2 - vd < HOLE_TO_HOLE) return false
       }
+      // Drill to drill from vias already on the board and placed in this run (any net, own too):
+      // their copper clearance alone lets two 0.3 mm holes come closer than the fab allows.
+      for (const v of keptVias) if (Math.hypot(x - v.at[0], y - v.at[1]) - v.drill / 2 - vd < VIA_TO_VIA) return false
+      for (const [k, r] of routes) if (k !== net.net) for (const [vx, vy] of r.vias) if (Math.hypot(x - vx, y - vy) - 2 * vd < VIA_TO_VIA) return false
+      // and from the vias this net has placed so far in the tree being built (the same spot is that via again).
+      for (const [vx, vy] of growing) {
+        const d = Math.hypot(x - vx, y - vy)
+        if (d > pitch / 2 && d - 2 * vd < VIA_TO_VIA) return false
+      }
+      // Exact copper clearance to fixed copper of other nets: the grid samples miss a few µm next to angled tracks.
+      const vr = net.cls.via_diameter / 2
+      const own = netId.get(net.net)
+      for (const o of obstacles) {
+        if (o.net === own && own) continue
+        const need = vr + Math.max(net.cls.clearance, o.clr ?? 0)
+        if (x < o.box[0] - need || x > o.box[2] + need || y < o.box[1] - need || y > o.box[3] + need) continue
+        if (o.dist(x, y) < need - 1e-6) return false
+      }
     }
     for (let l = 0; l < L; l++)
       for (const o of offs) {
@@ -551,16 +783,22 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
     return true
   }
 
-  /** Routes one net: a tree grown from its first pad, nearest pad next. */
-  const routeNet = (net: Conn, pres: number): NetRoute | undefined => {
-    const r: NetRoute = { cells: new Map(), paths: [], vias: [] }
+  /**
+   * Routes one net: a tree grown from its first pad, nearest pad next. A pad
+   * no path reaches is skipped (listed in missed) so the rest of the net is
+   * still routed; partial says whether that is acceptable.
+   */
+  const routeNet = (net: Conn, pres: number, partial = false): NetRoute | undefined => {
+    const r: NetRoute = { cells: new Map(), paths: [], vias: [], missed: [] }
+    growing = r.vias
     const add = (layer: number, cell: number) => {
       if (!r.cells.has(layer)) r.cells.set(layer, [])
       r.cells.get(layer)!.push(cell)
     }
     const left = [...net.pads]
-    // Start from the pad nearest to the others' centre of mass... the first is fine.
-    const first = left.shift()!
+    // A net with a pour starts from the pour and every pad joins it; else from a pad (the first is fine).
+    const pour = pourCells.get(net.net)
+    const first = pour ? left[0] : left.shift()!
     const tree: { cell: number; layer: number; dir: number }[] = []
     const seed = (p: WorldPad) => {
       const c = cellOf(p.center.x, p.center.y)
@@ -569,7 +807,8 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
         padExit.set(l * N + c, padDirs(p))
       }
     }
-    seed(first)
+    if (pour) for (const c of pour) tree.push({ cell: c.cell, layer: c.layer, dir: NO_DIR })
+    else seed(first)
     while (left.length) {
       // Nearest remaining pad to the tree.
       let bi = 0
@@ -586,27 +825,40 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       const target = left.splice(bi, 1)[0]
       // Search box: the pads and the tree, plus a margin; widened on failure.
       let path: number[] | undefined
-      for (const margin of [3, 8, 1e9]) {
-        let ax = target.center.x
-        let ay = target.center.y
-        let bx = ax
-        let by = ay
-        for (const t of tree) {
-          ax = Math.min(ax, cx(t.cell))
-          ay = Math.min(ay, cy(t.cell))
-          bx = Math.max(bx, cx(t.cell))
-          by = Math.max(by, cy(t.cell))
+      const can = expired() ? undefined : reachable(net, tree, target)
+      if (can) {
+        for (const margin of [3, 8, 1e9]) {
+          let ax = target.center.x
+          let ay = target.center.y
+          let bx = ax
+          let by = ay
+          for (const t of tree) {
+            ax = Math.min(ax, cx(t.cell))
+            ay = Math.min(ay, cy(t.cell))
+            bx = Math.max(bx, cx(t.cell))
+            by = Math.max(by, cy(t.cell))
+          }
+          // The flood's way there may leave the pads' box (round a part's corner): take it in too.
+          const fb = floodBox ?? [W, H, 0, 0]
+          const box: [number, number, number, number] = [
+            Math.max(0, Math.min(Math.floor((ax - margin - x0) / pitch), fb[0] - Math.round(1 / pitch))),
+            Math.max(0, Math.min(Math.floor((ay - margin - y0) / pitch), fb[1] - Math.round(1 / pitch))),
+            Math.min(W - 1, Math.max(Math.ceil((bx + margin - x0) / pitch), fb[2] + Math.round(1 / pitch))),
+            Math.min(H - 1, Math.max(Math.ceil((by + margin - y0) / pitch), fb[3] + Math.round(1 / pitch))),
+          ]
+          path = search(net, tree, target, pres, box)
+          if (path || expired()) break
         }
-        const box: [number, number, number, number] = [
-          Math.max(0, Math.floor((ax - margin - x0) / pitch)),
-          Math.max(0, Math.floor((ay - margin - y0) / pitch)),
-          Math.min(W - 1, Math.ceil((bx + margin - x0) / pitch)),
-          Math.min(H - 1, Math.ceil((by + margin - y0) / pitch)),
-        ]
-        path = search(net, tree, target, pres, box)
-        if (path) break
       }
-      if (!path) return undefined
+      if (!path) {
+        // Connectivity depends on the current tree and other routes' vias;
+        // never cache a failure across reroutes. A timeout is not proof of
+        // unreachability either. Keep completed branches, but report the pin.
+        if (!partial && can === true && !expired()) return undefined
+        if (can === false) explain(net, target, first)
+        r.missed.push(`${target.ref}.${target.pin}`)
+        continue
+      }
       // Path states → cells per layer, polylines and vias.
       let cur: { layer: number; pts: XY[] } | undefined
       let lastLayer = -1
@@ -629,6 +881,8 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       if (cur && cur.pts.length > 1) r.paths.push({ layer: cur.layer, pts: cur.pts, w: net.cls.track })
       seed(target)
     }
+    // Nothing joined the first pad: the net is not routed at all.
+    if (r.missed.length >= net.pads.length - (pour ? 0 : 1)) return undefined
     return r
   }
 
@@ -710,7 +964,14 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       for (const [k, r] of routes) occupy(nets.find((x) => x.net === k)!, r, -1)
       routes.clear()
       const first = routeNet(n, 0)
-      if (!first) continue
+      if (!first) {
+        for (const [k, r] of saved) routes.set(k, r)
+        usage.set(snapshot.usage)
+        owner.set(snapshot.owner)
+        path.set(snapshot.path)
+        near.set(snapshot.near)
+        continue
+      }
       routes.set(n.net, first)
       occupy(n, first, 1)
       const left: string[] = []
@@ -743,6 +1004,25 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
     }
     if (routes.size <= saved.size) break
   }
+
+  // Last: a net that still failed is routed as far as it goes around the
+  // finished copper, so most of its pins connect and the report names the
+  // few that do not (instead of the whole net staying unrouted).
+  for (const n of order) {
+    if (!failed.has(n.net) || Date.now() - started > budget) continue
+    const r = routeNet(n, 1e6, true)
+    if (!r) continue
+    routes.set(n.net, r)
+    occupy(n, r, 1)
+    if (conflicts(n)) {
+      occupy(n, r, -1)
+      routes.delete(n.net)
+      continue
+    }
+    failed.delete(n.net)
+  }
+  const partial = new Map<string, string[]>()
+  for (const [k, r] of routes) if (r.missed.length) partial.set(k, r.missed)
 
   const tracks: Track[] = []
   const vias: Via[] = []
@@ -804,7 +1084,11 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
     }
     for (const v of r.vias) vias.push({ net: n.net, at: [r3(v[0]), r3(v[1])], drill: n.cls.via_drill, diameter: n.cls.via_diameter })
   }
-  return { tracks, vias, unrouted: [...failed], iterations: iter }
+  // Partial nets remain unrouted for every existing caller (pair routing,
+  // interactive legs, exports). Copper being present is not completeness.
+  const unrouted = order.filter((n) => !routes.has(n.net) || partial.has(n.net)).map((n) => n.net)
+  const blockedNotes = new Map([...whyBlocked].filter(([k]) => unrouted.includes(k)))
+  return { tracks, vias, unrouted, partial, blocked: blockedNotes, iterations: iter }
 }
 
 function mergeCollinear(pts: XY[]): XY[] {

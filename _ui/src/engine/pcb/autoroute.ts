@@ -8,7 +8,7 @@ import type { ResolvedBoard } from './board'
 import { DEFAULT_CLASS } from './board'
 import type { Violation } from './drc'
 import { octilinear } from './octilinear'
-import { routeBoard } from './router'
+import { type RouterOptions, routeBoard } from './router'
 import { routePair } from './pairroute'
 import { type XY, distPS, distSS, distSegEdges, insidePoly } from './geom2d'
 
@@ -35,23 +35,21 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
   const out: Track[] = []
   for (const t of tracks) {
     const cls = b.netClass.get(t.net) ?? def
-    if (t.width >= cls.track - 1e-9) {
-      out.push(t)
-      continue
-    }
     // This track's own segments in segs (they get the new width as it is decided).
     const mine = segs.filter((sg) => sg.net === t.net && sg.layer === t.layer && t.points.some((p) => p === sg.a))
-    // Widths to try, widest first: the class width, then down in 0.05 mm steps
-    // (never under the default class width or the track's own).
-    const floor = Math.max(t.width, Math.min(cls.track, def.track))
+    // Widths to try, widest first: the class width, then down in 0.05 mm steps. A track narrower than
+    // its class never gets narrower; one at class width may neck down to the default width where the
+    // grid let it pass a few µm too close to a fine-pitch pad.
+    const atClass = t.width >= cls.track - 1e-9
+    const floor = atClass ? Math.min(cls.track, def.track) : Math.max(t.width, Math.min(cls.track, def.track))
     const ladder: number[] = [cls.track]
     for (let w = Math.floor((cls.track - 1e-9) / 0.05) * 0.05; w > floor + 1e-9; w -= 0.05) ladder.push(Math.round(w * 1000) / 1000)
     const fitsAt = (s: Seg, w: number): boolean => {
       for (const pad of b.pads) {
         if (pad.net === t.net || !pad.layers.includes(t.layer)) continue
-        if (padDist(s, pad) < w / 2 + cls.clearance) return false
+        if (padDist(s, pad) < w / 2 + cls.clearance - 1e-6) return false
       }
-      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + cls.clearance) return false
+      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + cls.clearance - 1e-6) return false
       for (const h of b.holes) if (distPS([h.at.x, h.at.y], s.a, s.b) < w / 2 + h.d / 2 + cls.clearance) return false
       for (const [e0, e1] of edges) if (distSS(s.a, s.b, e0, e1) < w / 2 + edgeGap - 1e-6) return false
       for (const k of b.keepouts ?? []) {
@@ -61,7 +59,7 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
       for (const o of segs) {
         if (o.net === t.net || o.layer !== t.layer) continue
         const c = Math.max(cls.clearance, (b.netClass.get(o.net) ?? def).clearance)
-        if (distSS(s.a, s.b, o.a, o.b) < w / 2 + o.w / 2 + c) return false
+        if (distSS(s.a, s.b, o.a, o.b) < w / 2 + o.w / 2 + c - 1e-6) return false
       }
       return true
     }
@@ -83,12 +81,20 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
   return out
 }
 
+/** Drops vias of a net placed where that net already has one (two branches of a tree changing layer at one point). */
+function dedupeVias(vias: Via[], kept: Via[]): Via[] {
+  const out: Via[] = []
+  for (const v of vias)
+    if (![...kept, ...out].some((o) => o.net === v.net && Math.hypot(o.at[0] - v.at[0], o.at[1] - v.at[1]) < 0.01)) out.push(v)
+  return out
+}
+
 /** Routes the board (only: just these nets; skip: nets left to pours). */
 export async function autorouteBoard(
   pcb: Pcb,
   b: ResolvedBoard,
-  opts: { skip?: Set<string>; only?: Set<string>; timeout?: number; check?: (r: { tracks: Track[]; vias: Via[] }) => Violation[] } = {},
-): Promise<{ tracks: Track[]; vias: Via[]; nets: number; seconds: number; unrouted: string[]; rounds: number; violations: string[] }> {
+  opts: { skip?: Set<string>; only?: Set<string>; timeout?: number; check?: (r: { tracks: Track[]; vias: Via[] }) => Violation[]; pours?: RouterOptions['pours']; numbers?: RouterOptions['numbers'] } = {},
+): Promise<{ tracks: Track[]; vias: Via[]; nets: number; seconds: number; unrouted: string[]; partial: Record<string, string[]>; blocked: Record<string, string[]>; rounds: number; violations: string[] }> {
   const started = Date.now()
   const nets = pcb.nets.filter((n) => n.pins.length >= 2 && !opts.skip?.has(n.name) && (!opts.only || opts.only.has(n.name))).length
   if (!nets) throw new Error(opts.only ? `nothing to route among ${[...opts.only].join(', ')}: they need 2+ pins and must not be left to a pour` : 'nothing to route: every net with 2+ pins is routed or left to a pour')
@@ -107,13 +113,14 @@ export async function autorouteBoard(
   const paired = new Set(pairs.flatMap((d) => [d.p, d.n]))
   const rest = pcb.nets.some((n) => n.pins.length >= 2 && !paired.has(n.name) && !opts.skip?.has(n.name) && (!opts.only || opts.only.has(n.name)))
   const base = { ...pcb, tracks: [...pcb.tracks, ...pairTracks], vias: [...pcb.vias, ...pairVias] }
-  const r = rest ? routeBoard(base, b, { only: opts.only, skip: new Set([...(opts.skip ?? []), ...paired]), budget }) : { tracks: [], vias: [], unrouted: [], iterations: 0 }
+  const r = rest ? routeBoard(base, b, { only: opts.only, skip: new Set([...(opts.skip ?? []), ...paired]), budget, pours: opts.pours, numbers: opts.numbers }) : { tracks: [], vias: [], unrouted: [], partial: new Map<string, string[]>(), blocked: new Map<string, string[]>(), iterations: 0 }
   // Pair tracks keep their exact geometry (the clean-up would move them apart); the rest is tidied around them.
   const tracks = [...pairTracks, ...widenTracks(tidyRouted(r.tracks, r.vias, base, b), b, base.tracks, [...base.vias, ...r.vias])]
-  const out = { tracks, vias: [...pairVias, ...r.vias] }
+  const out = { tracks, vias: dedupeVias([...pairVias, ...r.vias], pcb.vias) }
   const violations = opts.check ? opts.check(out) : []
   const unrouted = [...r.unrouted, ...pairs.flatMap((d) => [d.p, d.n]).filter((n) => !pairTracks.some((t) => t.net === n))]
-  return { ...out, nets, unrouted, seconds: Math.round((Date.now() - started) / 100) / 10, rounds: r.iterations, violations: [...notes, ...violations.map((v) => v.message)].slice(0, 10) }
+  const partial = Object.fromEntries(r.partial)
+  return { ...out, nets, unrouted, partial, blocked: Object.fromEntries(r.blocked), seconds: Math.round((Date.now() - started) / 100) / 10, rounds: r.iterations, violations: [...notes, ...violations.map((v) => v.message)].slice(0, 10) }
 }
 
 /** Cleans existing tracks: octilinear and as wide as fits, against all other copper. */

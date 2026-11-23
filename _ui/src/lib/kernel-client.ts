@@ -9,6 +9,7 @@ import type { MotionPlan } from '../engine/motion'
 import type { SolvedSketch } from '../engine/sketch'
 import type { BoardState } from '../engine/pcb/state'
 import type { WorkerRequest } from '../engine/worker'
+import { type SentMesh, restoreMeshes } from '../engine/mesh-transfer'
 import { base } from './api'
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
@@ -20,7 +21,14 @@ export interface Built {
   meshes: MeshData[]
   sketches: SketchLines[]
   board?: BoardState
+  /** Bytes of the worker's OpenCascade heap after the build. */
+  heap?: number
+  /** Names the worker's board state: the same revision is the same board, and is not sent again. */
+  boardRev?: string
 }
+
+/** WebAssembly memory never shrinks: past this the worker is replaced before the next build. */
+export const HEAP_LIMIT = 1024 * 1024 * 1024
 
 export class KernelClient {
   private worker!: Worker
@@ -35,6 +43,8 @@ export class KernelClient {
   /** The doc the worker holds right now. */
   private builtDoc: Doc | undefined
   private lastBuilt: Built | undefined
+  /** The board with DRC for a build, asked for by renders and reports of one revision. */
+  private checked: { rev: string; board: BoardState | undefined } | undefined
 
   constructor() {
     this.startWorker()
@@ -66,6 +76,7 @@ export class KernelClient {
     this.pending.clear()
     this.builtDoc = undefined
     this.lastBuilt = undefined
+    this.checked = undefined
     this.queue = Promise.resolve()
     this.documentQueue = Promise.resolve()
     this.failed = !start
@@ -78,6 +89,9 @@ export class KernelClient {
     this.worker.terminate()
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('the project was closed')) }
     this.pending.clear()
+    this.builtDoc = undefined
+    this.lastBuilt = undefined
+    this.checked = undefined
   }
 
   private send<T>(req: Req): Promise<T> {
@@ -114,9 +128,29 @@ export class KernelClient {
 
   private async buildDocument(doc: Doc): Promise<Built> {
     if (this.builtDoc === doc && this.lastBuilt) return this.lastBuilt
+    // Between documents nothing else is queued (builds and queries run one at a time): a fresh worker loses
+    // only its caches, and this build fills them again.
+    if ((this.lastBuilt?.heap ?? 0) > HEAP_LIMIT && !this.pending.size) {
+      this.worker.terminate()
+      this.startWorker()
+      this.builtDoc = undefined
+      this.lastBuilt = undefined
+      this.checked = undefined
+    }
     // structuredClone through postMessage; $state proxies must be unwrapped.
     const plain = JSON.parse(JSON.stringify(doc)) as Doc
-    const out = await this.send<Built>({ type: 'build', doc: plain, assets: `${location.origin}${base}/api/v1/assets` })
+    // What this page holds from the build before is not copied over again: unchanged bodies and an unchanged board.
+    const held = this.lastBuilt
+    const sent = await this.send<Omit<Built, 'meshes'> & { meshes: SentMesh[] }>({ type: 'build', doc: plain, assets: `${location.origin}${base}/api/v1/assets`, have: held ? { meshes: held.meshes.map((m) => m.key), board: held.boardRev } : undefined })
+    let out: Built
+    try {
+      out = { ...sent, meshes: restoreMeshes(sent.meshes, held?.meshes ?? []), board: sent.boardRev && sent.boardRev === held?.boardRev ? held.board : sent.board }
+    } catch (e) {
+      // Ask for everything next time.
+      this.builtDoc = undefined
+      this.lastBuilt = undefined
+      throw e
+    }
     this.builtDoc = doc
     this.lastBuilt = out
     return out
@@ -141,7 +175,16 @@ export class KernelClient {
       update3MF: (pairs: { body: string; object: string }[]) => query<{ blob: Blob; file: string; replaced: string[]; also_changed: string[] }>({ type: 'update3mf', pairs }),
       section: (names: string[], axis: 'X' | 'Y' | 'Z', at: number) => query<{ bodies: Record<string, unknown>[]; image?: string }>({ type: 'section', names, axis, at }),
       sketch: (name: string) => query<SolvedSketch>({ type: 'sketch', name }),
-      board: (o?: { drc?: boolean }) => query<BoardState | undefined>({ type: 'board', drc: o?.drc }),
+      // The build already answered with the board: a route preview on every pointer move, the board view and
+      // reports read that one instead of having megabytes copied from the worker again.
+      board: (o?: { drc?: boolean }) => this.atomic(async () => {
+        const b = await this.buildDocument(doc)
+        onBuilt?.(b)
+        if (!o?.drc || !b.boardRev) return b.board
+        // The same board revision has the same violations.
+        if (this.checked?.rev !== b.boardRev) this.checked = { rev: b.boardRev, board: await this.send<BoardState | undefined>({ type: 'board', drc: true }) }
+        return this.checked.board
+      }),
       export: (format: 'step' | 'stl' | '3mf', names: string[], models?: Record<string, string>) => query<Blob>({ type: 'export', format, names, models }),
       gears: () => query<Record<string, unknown>[]>({ type: 'gears' }),
       motion: () => query<MotionPlan>({ type: 'motion' }),

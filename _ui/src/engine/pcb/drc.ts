@@ -4,7 +4,7 @@
 
 import { type Pcb, copperLayersOf, viaLayers } from '../doc'
 import { type ResolvedBoard } from './board'
-import { type Poly, distPointSeg, distPolyPoly, distSegPoly, distSegSeg, inside } from './geometry'
+import { type Poly, distPointSeg, distPolyPoly, distSegPoly, distSegSeg, inside, polyArea } from './geometry'
 import { area, circle, difference, inRegion, intersect, offset, overlaps, stroke } from './poly'
 import { boardDrills } from './drills'
 import { lengthViolations } from './lengths'
@@ -24,6 +24,29 @@ export const JLCPCB = {
   npthToNpth: 0.254,
   /** Unplated hole to copper of any net. */
   holeToCopper: 0.25,
+}
+
+export type FabRules = typeof JLCPCB
+
+/**
+ * JLCPCB multilayer limits as published on their capabilities page (checked 2026-11): 0.15/0.25 mm
+ * vias (annular ring 0.05; 0.2 mm or smaller holes cost extra), via hole to hole 0.2 mm, 0.09 mm
+ * tracks and spacing. Pad holes (part pins) keep the standard 0.5 mm.
+ */
+export const JLCPCB_MULTILAYER: FabRules = {
+  ...JLCPCB,
+  minTrack: 0.09,
+  minClearance: 0.09,
+  minViaDrill: 0.15,
+  minViaDiameter: 0.25,
+  minAnnular: 0.05,
+  minHole: 0.15,
+  holeToHole: 0.2,
+}
+
+/** The fab limits a board is checked and routed against (set_board rules). */
+export function fabRules(b: { rules?: string }): FabRules {
+  return b.rules === 'jlcpcb-multilayer' ? JLCPCB_MULTILAYER : JLCPCB
 }
 
 export interface Violation {
@@ -54,7 +77,7 @@ class DSU {
 
 export interface Ratsnest {
   /** Missing connections, one per pair of islands that should be joined. */
-  lines: { net: string; a: [number, number]; b: [number, number]; from: string; to: string }[]
+  lines: { net: string; a: [number, number]; b: [number, number]; from: string; to: string; islands?: [string[], string[]] }[]
   /** Nets fully connected / total nets with 2+ pins. */
   routed: number
   total: number
@@ -165,7 +188,10 @@ export function ratsnest(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = []): Ra
       inTree.add(best.j)
       const pa = pads[best.pi]
       const pb = pads[best.pj]
-      lines.push({ net: net.name, a: [pa.center.x, pa.center.y], b: [pb.center.x, pb.center.y], from: `${pa.ref}.${pa.pin}`, to: `${pb.ref}.${pb.pin}` })
+      // The pads already joined on each side: any of them may be the easier one to connect (a pin
+      // walled in on its own may share copper with a pad that has room for a via).
+      const side = (g: number) => groups[g].map((i) => `${pads[i].ref}.${pads[i].pin}`)
+      lines.push({ net: net.name, a: [pa.center.x, pa.center.y], b: [pb.center.x, pb.center.y], from: `${pa.ref}.${pa.pin}`, to: `${pb.ref}.${pb.pin}`, islands: [side(best.i), side(best.j)] })
     }
   }
 
@@ -179,7 +205,7 @@ const pt = (p: { x: number; y: number }): [number, number] => [Math.round(p.x * 
 
 export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: Teardrop[] = []): Violation[] {
   const out: Violation[] = []
-  const R = JLCPCB
+  const R = fabRules(pcb)
 
   for (const e of b.errors) out.push({ rule: 'board', message: e })
   if (b.outline.length < 3) {
@@ -241,18 +267,22 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
   // width it would come within clearance of another net's pad (a power
   // track passing between fine-pitch pads). A thin track in open space is
   // still reported.
+  // A run between two pads of its own net (a bridge between neighbouring pins of a fine-pitch part)
+  // is a neck too: the class width would cover the gap to the pin next to them.
   const neck = (t: Pcb['tracks'][number], cls: { track: number; clearance: number }) =>
     t.points.slice(1).some((p, i) => {
       const a = { x: t.points[i][0], y: t.points[i][1] }
       const c = { x: p[0], y: p[1] }
-      return b.pads.some((pad) => pad.net !== t.net && pad.layers.includes(t.layer) && distSegPoly(a, c, pad.outline) < cls.track / 2 + cls.clearance)
+      if (b.pads.some((pad) => pad.net !== t.net && pad.layers.includes(t.layer) && distSegPoly(a, c, pad.outline) < cls.track / 2 + cls.clearance)) return true
+      const own = b.pads.filter((pad) => pad.net === t.net && pad.layers.includes(t.layer))
+      return own.some((pa) => inside(a, pa.outline)) && own.some((pc) => inside(c, pc.outline))
     })
   type Cu = { kind: 'pad' | 'track' | 'via'; id: string; net?: string; layers: string[]; poly?: Poly; seg?: [{ x: number; y: number }, { x: number; y: number }]; w?: number; c?: { x: number; y: number }; r?: number }
   const cu: Cu[] = []
   for (const p of b.pads) cu.push({ kind: 'pad', id: `${p.ref}.${p.pin}`, net: p.net, layers: p.layers, poly: p.outline })
   pcb.tracks.forEach((t, ti) => {
     const cls = b.netClass.get(t.net)
-    if (t.width < R.minTrack - 1e-9) out.push({ rule: 'track_width', message: `track ${ti + 1} (${t.net}) is ${f(t.width)} mm wide; JLCPCB minimum is ${R.minTrack}`, at: t.points[0], objects: [`track ${ti + 1}`] })
+    if (t.width < R.minTrack - 1e-9) out.push({ rule: 'track_width', message: `track ${ti + 1} (${t.net}) is ${f(t.width)} mm wide; the fab minimum is ${R.minTrack}`, at: t.points[0], objects: [`track ${ti + 1}`] })
     else if (cls && t.width < cls.track - 1e-9 && cls.name !== 'default' && !neck(t, cls))
       out.push({ rule: 'track_width', message: `track ${ti + 1} (${t.net}) is ${f(t.width)} mm; class ${cls.name} asks for ${cls.track}`, at: t.points[0] })
     for (let i = 0; i + 1 < t.points.length; i++) {
@@ -276,6 +306,23 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       else if (v.span[0] === v.span[1]) out.push({ rule: 'via', message: `via ${vi + 1} starts and ends on ${v.span[0]}; a via joins two layers`, at: v.at, objects: [`via ${vi + 1}`] })
     }
     cu.push({ kind: 'via', id: `via ${vi + 1}`, net: v.net, layers: viaLayers(v, b.layers), c, r: v.diameter / 2 })
+    // A via drilled through a pad of its own net takes solder away from the joint unless the fab
+    // fills and caps it. (A via next to a pad, its ring touching the pad's edge, is tented and stays.)
+    const pad = b.pads.find((p) => p.net === v.net && !p.drill && inside(c, p.outline) && p.layers.some((l) => viaLayers(v, b.layers).includes(l as never)))
+    // A large pad (a QFN's exposed pad) takes thermal vias by design: only pads small enough for the
+    // via to starve the joint are reported.
+    if (pad && Math.abs(polyArea(pad.outline)) <= 2) {
+      const ok = v.in_pad && pcb.rules === 'jlcpcb-multilayer'
+      if (!ok)
+        out.push({
+          rule: 'via_in_pad',
+          message: v.in_pad
+            ? `via ${vi + 1} is in pad ${pad.ref}.${pad.pin}: filled and capped vias need set_board rules jlcpcb-multilayer`
+            : `via ${vi + 1} (${v.net}) is drilled through pad ${pad.ref}.${pad.pin}: solder wicks into an open via; move it off the pad, or mark it a filled via-in-pad (fanout via_in_pad on a multilayer board)`,
+          at: v.at,
+          objects: [`via ${vi + 1}`, `${pad.ref}.${pad.pin}`],
+        })
+    }
   })
 
   // Teardrops are copper of their net: they take part in clearance like a pad.
@@ -481,7 +528,9 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       const gap = distSegSeg(a.from, a.to, c.from, c.to) - a.d / 2 - c.d / 2
       // Two unplated holes only need the drill web (like same-net holes):
       // the MX switch pegs and hot-swap pin holes sit 0.47 mm apart by design.
-      const keep = a.npth && c.npth ? R.npthToNpth : R.holeToHole
+      // Via to via may come as close as the fab's via hole spacing; a part's pin hole keeps the standard.
+      const vias = a.id.startsWith('via ') && c.id.startsWith('via ')
+      const keep = a.npth && c.npth ? R.npthToNpth : vias ? R.holeToHole : JLCPCB.holeToHole
       if (gap < keep - 1e-6 && !(a.id.split('.')[0] === c.id.split('.')[0] && a.id.includes('.')))
         out.push({ rule: 'hole_to_hole', message: `${a.id} and ${c.id} are ${f(gap)} mm apart; keep ${keep}`, at: pt(a.c) })
     }

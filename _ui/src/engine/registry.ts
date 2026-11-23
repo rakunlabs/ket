@@ -88,6 +88,10 @@ export interface AutorouteResult {
   nets: number
   seconds: number
   unrouted: string[]
+  /** Nets routed except for some pins (no path reached them): net → REF.PIN. */
+  partial?: Record<string, string[]>
+  /** Why pins could not be reached: net → notes naming the walled-in pin and the nets around it. */
+  blocked?: Record<string, string[]>
   /** Solver runs (it reroutes with larger keepouts where DRC found new copper too close). */
   rounds: number
   /** DRC problems the new copper still has. */
@@ -203,6 +207,8 @@ export interface BoardRenderOptions {
   ratsnest: boolean
   highlight?: string[]
   violations?: { at?: [number, number] }[]
+  /** Copper layers to draw, the first in front (default all). */
+  layers?: string[]
 }
 
 export interface RenderOptions {

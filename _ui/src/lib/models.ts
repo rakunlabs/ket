@@ -4,8 +4,11 @@ import type { Footprint } from '../engine/doc'
 import type { ResolvedBoard } from '../engine/pcb/board'
 import { type ModelMesh, parseOBJ, placeModel } from '../engine/pcb/model3d'
 import { base } from './api'
+import { Recent } from './recent'
 
-const objs = new Map<string, Promise<ReturnType<typeof parseOBJ> | undefined>>()
+// Bounded: a long session over many boards would otherwise keep every part model it ever showed.
+const MODELS = 256
+const objs = new Recent<Promise<ReturnType<typeof parseOBJ> | undefined>>(MODELS)
 
 function loadOBJ(uuid: string) {
   let p = objs.get(uuid)
@@ -28,7 +31,7 @@ export interface PlacedModel {
   z: number
 }
 
-const placed = new Map<string, ModelMesh | null>()
+const placed = new Recent<ModelMesh | null>(MODELS)
 
 async function meshFor(fp: Footprint): Promise<ModelMesh | undefined> {
   if (!fp.model) return undefined

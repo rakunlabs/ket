@@ -8,7 +8,9 @@ import { expr, ident, vec2 } from '../schema'
 import { tidyTracks } from './autoroute'
 import { DEFAULT_CLASS } from './board'
 import { fillZones, stitchPoints } from './zones'
-import { routeLeg } from './leg'
+import { blockerAt, routeLeg } from './leg'
+import { type FanoutPlan, planFanout } from './fanout'
+import { insideXY } from './geom2d'
 import { clone, pcbOf } from './shared'
 
 // ── Copper ─────────────────────────────────────────────────────────────
@@ -41,14 +43,24 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    'Add a via for a net at [x, y]; size defaults to the net class. A through via joins every layer; span: [from, to] makes a blind (from an outer layer) or buried (inner layers only) via on 4- and 6-layer boards. Blind and buried vias cost extra and not every fab makes them: export_manufacturing says so.',
-  args: z.object({ net: z.string(), at: z.tuple([z.number(), z.number()]), span: z.tuple([z.enum(COPPER_LAYERS), z.enum(COPPER_LAYERS)]).optional() }),
+    'Add a via for a net at [x, y]; size defaults to the net class (drill/diameter set it, e.g. to restore a via exactly). A through via joins every layer; span: [from, to] makes a blind (from an outer layer) or buried (inner layers only) via on 4- and 6-layer boards. Blind and buried vias cost extra and not every fab makes them: export_manufacturing says so.',
+  args: z.object({
+    net: z.string(),
+    at: z.tuple([z.number(), z.number()]),
+    span: z.tuple([z.enum(COPPER_LAYERS), z.enum(COPPER_LAYERS)]).optional(),
+    drill: z.number().positive().max(5).optional().describe('Hole mm (default the net class via_drill)'),
+    diameter: z.number().positive().max(10).optional().describe('Copper ring mm (default the net class via_diameter)'),
+    in_pad: z.boolean().optional().describe('The via is in a pad of its net on purpose (a BGA ball with no room around it): the fab fills and caps it (POFV). Needs set_board rules jlcpcb-multilayer; size it to the pad with drill/diameter'),
+  }),
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
     const net = pcb.nets.find((n) => n.name === a.net)
     if (!net) throw new Error(`no net "${a.net}"`)
-    const cls = pcb.classes.find((c) => c.name === net.class) ?? DEFAULT_CLASS
+    const named = pcb.classes.find((c) => c.name === net.class) ?? pcb.classes.find((c) => c.name === 'default') ?? DEFAULT_CLASS
+    const cls = { ...named, via_drill: a.drill ?? named.via_drill, via_diameter: a.diameter ?? named.via_diameter }
+    if (cls.via_drill >= cls.via_diameter) throw new Error(`via drill ${cls.via_drill} mm must be smaller than its diameter ${cls.via_diameter} mm`)
+    if (a.in_pad && pcb.rules !== 'jlcpcb-multilayer') throw new Error('in_pad needs filled and capped vias: set_board rules jlcpcb-multilayer first (JLCPCB fills and caps vias on 6+ layer boards); check it with your fab')
     let span: [CopperLayer, CopperLayer] | undefined
     if (a.span) {
       const all = copperLayersOf(pcb.layers)
@@ -59,7 +71,7 @@ define({
       // A span over every layer is a through via.
       if (!(i === 0 && j === all.length - 1)) span = [all[i], all[j]]
     }
-    pcb.vias.push({ net: a.net, at: a.at, drill: cls.via_drill, diameter: cls.via_diameter, ...(span ? { span } : {}) })
+    pcb.vias.push({ net: a.net, at: a.at, drill: cls.via_drill, diameter: cls.via_diameter, ...(span ? { span } : {}), ...(a.in_pad ? { in_pad: true } : {}) })
     return { doc: next, summary: `${span ? (span[0] === 'F.Cu' || span[1] === 'B.Cu' ? 'blind' : 'buried') : ''} via on ${a.net}${span ? ` (${span.join('–')})` : ''}`.trim() }
   },
 })
@@ -69,7 +81,7 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    "Stitch a net's copper pours together with vias: on a grid (pitch, default 5 mm) wherever the net's fill is on two or more layers, keeping clearance to other nets, pads, holes and existing vias. Use after add_zone on F.Cu and B.Cu (usually GND), so the two pours become one ground and pads that only one layer reaches join the net. Replaces earlier stitching vias of the net. Check with get_board (routing) and run_drc.",
+    "Stitch a net's copper pours together with vias: on a grid (pitch, default 5 mm) wherever the net's fill is on two or more layers, plus one via in each small fill island the grid misses (a pour around a decoupling cap, fenced in by tracks), keeping clearance to other nets on every layer, pads, holes and existing vias. Use after add_zone on F.Cu and B.Cu (usually GND), so the two pours become one ground and pads that only one layer reaches join the net. Replaces earlier stitching vias of the net. Check with get_board (routing) and run_drc.",
   args: z.object({
     net: z.string().optional().describe('Default GND'),
     pitch: z.number().min(1).max(30).optional().describe('Grid spacing, mm (default 5)'),
@@ -129,7 +141,7 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    'Add a copper pour for a net on a layer, usually GND on B.Cu (and/or F.Cu). Without polygon it covers the whole board. The fill keeps clearance to other nets, ties same-net pads with thermal spokes and drops islands that reach no pad of the net. Add pours after placing parts; autoroute routes the other nets and leaves the pour net to the pour, so add GND vias next to F.Cu GND pads when pouring only on B.Cu.',
+    'Add a copper pour for a net on a layer, usually GND on B.Cu (and/or F.Cu), or a power rail on an inner layer of a 4- or 6-layer board (a plane, or a polygon of it per rail): autoroute then joins the pins of the net to it with short stubs and vias. Without polygon it covers the whole board. The fill keeps clearance to other nets, ties same-net pads with thermal spokes and drops islands that reach no pad of the net. Add pours after placing parts; autoroute routes the other nets and leaves the pour net to the pour, so add GND vias next to F.Cu GND pads when pouring only on B.Cu.',
   args: z.object({
     net: z.string(),
     layer: z.enum(COPPER_LAYERS),
@@ -274,7 +286,7 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    "Route the board with Ket's autorouter (runs in the browser): every net with 2+ pins. Tracks are 0/45/90° only, leave pads along their long side, keep each net class's width and clearance (power nets wide; they neck down only to reach fine-pitch pads) and use few vias; crowded nets are rerouted until they fit. Nets poured on every layer are left to the pour. Without nets/region it keeps existing copper and adds to it; with nets (or region) it reroutes just those: their old tracks and vias are replaced, everything else stays as an obstacle. Use it for \"redo this part of the board\": e.g. the user points at an area, pass region. Takes seconds. Then run_drc. If it fails or nets stay unrouted, give parts more room, move connectors to the edge or use 4 layers.",
+    "Route the board with Ket's autorouter (runs in the browser): every net with 2+ pins. Tracks are 0/45/90° only, leave pads along their long side, keep each net class's width and clearance (power nets wide; they neck down only to reach fine-pitch pads) and use few vias; crowded nets are rerouted until they fit. Nets poured on every layer are left to the pour. A net with a pour on some layer (GND or a power rail on an inner plane: add_zone first) is routed to that pour: every pin gets a short stub and a via into it instead of a track to the other pins, which frees the outer layers around fine-pitch parts. Without nets/region on a board that has copper it routes the nets without a pour that still miss a connection (their copper is replaced) and keeps all other copper (poured nets: fanout); with nets (or region) it reroutes just those: their old tracks and vias are replaced, everything else stays as an obstacle. Use it for \"redo this part of the board\": e.g. the user points at an area, pass region. When some pins cannot be reached, keeps the connected branches and names the missing pins; these nets remain unrouted, not complete. For a pin with no way out it says which pin is walled in, how much free area is around it and which nets fence it (after 'blocked:'): move or reroute that copper instead of trying again. Takes seconds. Then run_drc. If it fails or nets stay unrouted, give parts more room, move connectors to the edge or use 4 layers.",
   args: z.object({
     nets: z.array(z.string()).optional().describe('Reroute only these nets'),
     region: region.optional(),
@@ -290,20 +302,36 @@ define({
     let nets = a.nets
     if (a.region) {
       const st = await ctx.kernel.board()
-      const found = netsIn(pcb, a.region, st?.board.pads ?? [])
-      if (!found.length) throw new Error(`no net has copper or pads in [[${a.region[0]}], [${a.region[1]}]]; get_board shows the outline (x right, y up)`)
+      // Nets with a pour are reached through it from every pin on the board: rerouting them for one area
+      // would replace all their copper, so a region takes them only when they are listed in nets.
+      const poured = new Set((pcb.zones ?? []).map((zn) => zn.net))
+      const found = netsIn(pcb, a.region, st?.board.pads ?? []).filter((n) => !poured.has(n))
+      if (!found.length && !nets?.length) throw new Error(`no net without a pour has copper or pads in [[${a.region[0]}], [${a.region[1]}]]; get_board shows the outline (x right, y up); poured nets go in nets (or use fanout)`)
       nets = [...new Set([...(nets ?? []), ...found])]
     }
     const unknown = (nets ?? []).filter((n) => !pcb.nets.some((x) => x.name === n))
     if (unknown.length) throw new Error(`no net ${unknown.map((n) => `"${n}"`).join(', ')}; nets are: ${pcb.nets.map((n) => n.name).join(', ')}`)
+    // Without nets or region the board's copper is kept and added to: route only the nets that still
+    // miss a connection, replacing their copper (the router treats a net it routes as having none, so
+    // routing a complete net again would lay a second copy over the first). Nets with a pour are left
+    // out: rerouting one would drop every stub and via that joins its pins to the plane.
+    let leftToPour: string[] = []
+    if (!nets && pcb.tracks.length + pcb.vias.length) {
+      const st = await ctx.kernel.board()
+      const poured = new Set((pcb.zones ?? []).map((zn) => zn.net))
+      const open = [...new Set((st?.ratsnest.lines ?? []).map((l) => l.net))].filter((n) => !pourOnlyNets(pcb).has(n))
+      leftToPour = open.filter((n) => poured.has(n))
+      nets = open.filter((n) => !poured.has(n))
+      if (!nets.length) throw new Error(`every net without a pour is routed${leftToPour.length ? `; ${leftToPour.join(', ')} still miss connections to their pour: use fanout (or autoroute with nets to redo one)` : ''}`)
+    }
     const r = await ctx.kernel.autoroute({ timeout: a.timeout, skip: [...pourOnlyNets(pcb)], nets })
-    return { ...a, nets, result: { ...(r as unknown as Record<string, unknown>), replaced: nets ?? null } }
+    return { ...a, nets, result: { ...(r as unknown as Record<string, unknown>), replaced: nets ?? null, ...(leftToPour.length ? { left_to_pour: leftToPour } : {}) } }
   },
   apply(doc, a) {
     if (!a.result) throw new Error('autoroute must be called through Ket')
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const r = a.result as unknown as { tracks: Track[]; vias: Via[]; seconds?: number; unrouted?: string[]; violations?: string[]; replaced?: string[] | null }
+    const r = a.result as unknown as { tracks: Track[]; vias: Via[]; seconds?: number; unrouted?: string[]; partial?: Record<string, string[]>; blocked?: Record<string, string[]>; violations?: string[]; replaced?: string[] | null; left_to_pour?: string[] }
     if (r.replaced?.length) {
       const drop = new Set(r.replaced)
       pcb.tracks = pcb.tracks.filter((t) => !drop.has(t.net))
@@ -313,8 +341,13 @@ define({
     pcb.vias.push(...r.vias)
     const which = r.replaced?.length ? ` (rerouted ${r.replaced.join(', ')})` : ''
     const miss = r.unrouted?.length ? `; not routed: ${r.unrouted.join(', ')}` : ''
+    const part = Object.entries(r.partial ?? {})
+    const some = part.length ? `; routed except ${part.map(([n, pins]) => `${n} (${pins.join(', ')})`).join('; ')}: no path reaches those pins, connect them by hand (route_leg, add_via) or give them room` : ''
+    const why = Object.entries(r.blocked ?? {})
+    const walls = why.length ? `; blocked: ${why.slice(0, 6).map(([n, notes]) => `${n}: ${notes.join('; ')}`).join(' | ')} (move that copper or part, or use edit_copper)` : ''
     const bad = r.violations?.length ? `; ${r.violations.length} DRC problem(s) left in the new copper (run_drc; fix by hand or move parts and route again): ${r.violations.slice(0, 3).join('; ')}` : ''
-    return { doc: next, summary: `autorouted${which}: ${r.tracks.length} tracks, ${r.vias.length} vias${r.seconds !== undefined ? ` in ${r.seconds} s` : ''}${miss}${bad}` }
+    const pour = r.left_to_pour?.length ? `; left to their pours: ${r.left_to_pour.join(', ')} (fanout joins those pins)` : ''
+    return { doc: next, summary: `autorouted${which}: ${r.tracks.length} tracks, ${r.vias.length} vias${r.seconds !== undefined ? ` in ${r.seconds} s` : ''}${miss}${some}${walls}${bad}${pour}` }
   },
 })
 
@@ -389,6 +422,55 @@ function pourOnlyNets(pcb: Pcb): Set<string> {
 }
 
 define({
+  name: 'fanout',
+  group: 'pcb',
+  kind: 'mutate',
+  description:
+    'Fan pins out to their plane: for each pad of net (default every pad with no copper of the net on it yet; or just pins), the shortest short stub that ends in a via inside the pour of the net (add_zone on an inner layer first: a plane, or a polygon of one for a rail). Stubs leave along the pad axis or diagonally between BGA balls and keep every clearance on every layer the via crosses; no via in a pad unless via_in_pad (filled and capped, multilayer rules). Use it for decoupling caps and the supply and ground pins of QFN/BGA parts before autoroute, so the outer layers stay free for signals. Reports each pin it could not fan out and why (move the copper named there). Check with get_board and run_drc.',
+  args: z.object({
+    net: z.string(),
+    pins: z.array(z.string()).min(1).optional().describe('REF.PIN to fan out (default every pad of the net that has none of its copper on it)'),
+    reach: z.number().min(0.5).max(5).optional().describe('Longest stub, mm (default 1.6)'),
+    via_in_pad: z.boolean().optional().describe('Where no stub fits, put the via in the pad itself (center, via inside the pad). The fab must fill and cap it (POFV): needs set_board rules jlcpcb-multilayer, where JLCPCB does that on 6+ layer boards'),
+    result: z.record(z.string(), z.unknown()).optional().describe('(filled in automatically)'),
+  }),
+  internal: ['result'],
+  async prepare(ctx, a) {
+    if (a.result) return a
+    const pcb = ctx.doc.pcb
+    if (a.via_in_pad && pcb?.rules !== 'jlcpcb-multilayer') throw new Error('via_in_pad needs filled and capped vias: set_board rules jlcpcb-multilayer first (JLCPCB fills and caps vias on 6+ layer boards); check it with your fab')
+    if (!pcb?.nets.some((n) => n.name === a.net)) throw new Error(`no net "${a.net}"; nets are ${pcb?.nets.map((n) => n.name).join(', ') || 'none'}`)
+    const st = await ctx.kernel.board()
+    if (!st) throw new Error('the project has no board yet; start with set_board')
+    // Pads that already have a track or via of the net on them are joined by that copper.
+    const joined = new Set<string>()
+    if (!a.pins)
+      for (const p of st.board.pads) {
+        if (p.net !== a.net) continue
+        const touches = pcb.tracks.some((t) => t.net === a.net && p.layers.includes(t.layer) && t.points.some((q) => insideXY(q[0], q[1], p.outline))) || pcb.vias.some((v) => v.net === a.net && insideXY(v.at[0], v.at[1], p.outline))
+        if (touches) joined.add(`${p.ref}.${p.pin}`)
+      }
+    // A plane nothing touches yet is a floating island to the fill: fan out to it all the same.
+    const plan = planFanout(pcb, st.board, fillZones(pcb, st.board, { floating: true }), a.net, { pins: a.pins, reach: a.reach, joined, viaInPad: a.via_in_pad })
+    if (!plan.placed.length) throw new Error(`no pin of ${a.net} could be fanned out: ${plan.skipped.slice(0, 8).map((s) => `${s.pin}: ${s.why}`).join('; ')}`)
+    return { ...a, result: plan as unknown as Record<string, unknown> }
+  },
+  apply(doc, a) {
+    if (!a.result) throw new Error('fanout must be called through Ket')
+    const next = clone(doc)
+    const pcb = pcbOf(next)
+    const plan = a.result as unknown as FanoutPlan
+    for (const p of plan.placed) {
+      if (p.track) pcb.tracks.push(p.track)
+      pcb.vias.push(p.via)
+    }
+    const inPad = plan.placed.filter((p) => p.via.in_pad).length
+    const skipped = plan.skipped.length ? `; not fanned out: ${plan.skipped.slice(0, 10).map((s) => `${s.pin} (${s.why})`).join('; ')}${plan.skipped.length > 10 ? ` and ${plan.skipped.length - 10} more` : ''}` : ''
+    return { doc: next, summary: `fanned out ${plan.placed.length} pin(s) of ${a.net} to its pour${inPad ? ` (${inPad} with a via in the pad: order filled and capped vias)` : ''}${skipped}` }
+  },
+})
+
+define({
   name: 'route_leg',
   group: 'pcb',
   kind: 'query',
@@ -401,7 +483,17 @@ define({
     if (!ctx.doc.pcb.nets.some((n) => n.name === a.net)) throw new Error(`no net "${a.net}"`)
     if (!copperLayersOf(ctx.doc.pcb.layers).includes(a.layer)) throw new Error(`${a.layer} is not on a ${ctx.doc.pcb.layers}-layer board`)
     const r = routeLeg(ctx.doc.pcb, st.board, a.net, a.layer, a.a, a.b, a.width)
-    if (!r) return { ok: false, note: `no way for ${a.net} from [${a.a}] to [${a.b}] on ${a.layer}: try another layer (a via), or a point in between` }
+    if (!r) {
+      // Say why when it is one end: a track cannot even start or finish there.
+      const at = (q: [number, number], which: string) => {
+        const pad = st.board.pads.find((p) => p.net === a.net && p.layers.includes(a.layer) && insideXY(q[0], q[1], p.outline))
+        if (pad) return undefined
+        const hit = blockerAt(ctx.doc.pcb!, st.board, a.net, a.layer, q, a.width)
+        return hit ? `${which} [${q}] is too close to ${hit} on ${a.layer}` : undefined
+      }
+      const ends = [at(a.a, 'the start'), at(a.b, 'the end')].filter(Boolean)
+      return { ok: false, note: ends.length ? `no way for ${a.net}: ${ends.join('; ')}; move that point or that copper` : `no way for ${a.net} from [${a.a}] to [${a.b}] on ${a.layer}: both ends are clear but copper closes every path between them; try another layer (a via), or a point in between` }
+    }
     return { ok: true, ...r }
   },
 })

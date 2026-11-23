@@ -1,6 +1,8 @@
 <script lang="ts">
   import { AlertTriangle, Box, CheckCircle2, CircleX, EyeOff, History, Layers, ListChecks, Palette, PenTool, SlidersHorizontal } from '@lucide/svelte'
 
+  import { untrack } from 'svelte'
+
   import { effectiveParameters, inputsOf } from '../engine/doc'
   import type { CheckResult } from '../engine/kernel'
   import { projectAccess } from '../lib/access.svelte'
@@ -41,7 +43,7 @@
 
   // Re-run checks after each build when there are some.
   $effect(() => {
-    if (session.build && session.doc.checks.length) void runChecks()
+    if (session.build && untrack(() => session.doc.checks.length)) void runChecks()
     else checks = []
   })
 

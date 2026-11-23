@@ -3,7 +3,7 @@
   import { onDestroy, onMount, untrack } from 'svelte'
   import { Palette } from '@lucide/svelte'
 
-  import { type View, drawBoard, fitView, renderBoardPNG, toBoard } from '../lib/board-draw'
+  import { type View, LAYER_COLORS, copperLayers, drawBoard, fitView, renderBoardPNG, toBoard } from '../lib/board-draw'
   import type { Session } from '../lib/session.svelte'
   import BomPanel from './BomPanel.svelte'
   import BoardArtworkPanel from './BoardArtworkPanel.svelte'
@@ -32,7 +32,17 @@
   let wire = $state<{ net: string; layer: string; width: number; legs: Leg[]; vias: [number, number][]; at: [number, number]; busy: boolean; note?: string; starts: { at: [number, number]; layer: string; vias: number }[] }>()
   let preview = $state<Leg>()
   let previewTimer: ReturnType<typeof setTimeout> | undefined
-  const layers = $derived(session.doc.pcb ? (session.doc.pcb.layers === 6 ? ['F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu'] : session.doc.pcb.layers === 4 ? ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'] : ['F.Cu', 'B.Cu']) : [])
+  const layers = $derived(session.doc.pcb ? copperLayers(session.doc.pcb) : [])
+  // Layer panel: which copper layers are drawn and which one is in front. Hidden layers are
+  // remembered by name, so a layer count change keeps the choice for the layers that remain.
+  let hidden = $state<string[]>([])
+  let activeLayer = $state<string>()
+  const front = $derived(activeLayer && layers.includes(activeLayer) && !hidden.includes(activeLayer) ? activeLayer : side === 'bottom' ? 'B.Cu' : 'F.Cu')
+  function toggleLayer(l: string, only: boolean) {
+    if (only) hidden = hidden.length === layers.length - 1 && !hidden.includes(l) ? [] : layers.filter((x) => x !== l)
+    else hidden = hidden.includes(l) ? hidden.filter((x) => x !== l) : [...hidden, l]
+    if (only) activeLayer = l
+  }
 
   function padAt(x: number, y: number) {
     const st = session.board
@@ -76,7 +86,7 @@
     if (!wire) {
       const pad = padAt(at[0], at[1])
       if (!pad?.net) return toasts.show('Start on a pad that has a net', 'error')
-      const layer = pad.layers.includes(side === 'bottom' ? 'B.Cu' : 'F.Cu') ? (side === 'bottom' ? 'B.Cu' : 'F.Cu') : pad.layers[0]
+      const layer = pad.layers.includes(front) ? front : pad.layers.includes(side === 'bottom' ? 'B.Cu' : 'F.Cu') ? (side === 'bottom' ? 'B.Cu' : 'F.Cu') : pad.layers[0]
       const cls = session.doc.pcb.classes.find((c) => c.name === session.doc.pcb!.nets.find((n) => n.name === pad.net)?.class)
       const at0: [number, number] = [pad.center.x, pad.center.y]
       wire = { net: pad.net, layer, width: cls?.track ?? 0.25, legs: [], vias: [], at: at0, busy: false, starts: [{ at: at0, layer, vias: 0 }] }
@@ -192,6 +202,8 @@
         ratsnest: o.ratsnest,
         highlight: new Set(o.highlight ?? []),
         violations: o.violations,
+        layers: o.layers ? new Set(o.layers) : undefined,
+        active: o.layers?.[0],
       })
       return { images: [{ mime: 'image/png', data }] }
     }
@@ -199,24 +211,46 @@
 
   onDestroy(() => {
     ro?.disconnect()
+    cancelAnimationFrame(drawFrame)
+    clearTimeout(previewTimer)
+    session.boardRenderer = undefined
   })
 
   export function frame() {
     if (session.board) view = fitView(session.board, size.w, size.h)
   }
 
+  // The whole board is drawn again for every change of the view: a pan or a zoom sends more pointer and wheel
+  // events than the screen has frames, so the drawing waits for the next frame and takes the newest state.
+  // A view that is not on screen (another mode, a background tab) draws when it is shown again.
+  let drawFrame = 0
   $effect(() => {
     const st = session.board
     const pcb = session.doc.pcb
-    if (!canvas || !st || !pcb || !size.w) return
-    const dpr = window.devicePixelRatio || 1
-    canvas.width = size.w * dpr
-    canvas.height = size.h * dpr
-    if (!view) view = fitView(st, size.w, size.h)
-    const ctx = canvas.getContext('2d')!
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawBoard(ctx, size.w, size.h, pcb, st, view, { side, ratsnest: true, selected: session.selected, highlight: new Set([...(session.selected ? [session.selected] : []), ...(session.focusTarget?.objects ?? []), ...(wire ? [wire.net] : [])]), violations: session.focusTarget?.view === 'pcb' && session.focusTarget.at ? [{ at: session.focusTarget.at }] : [] })
-    if (wire) drawWire(ctx, view)
+    const v = view
+    const opts = { side, layers: hidden.length ? new Set(layers.filter((l) => !hidden.includes(l))) : undefined, active: front, ratsnest: true, selected: session.selected, highlight: new Set([...(session.selected ? [session.selected] : []), ...(session.focusTarget?.objects ?? []), ...(wire ? [wire.net] : [])]), violations: session.focusTarget?.view === 'pcb' && session.focusTarget.at ? [{ at: session.focusTarget.at }] : [] }
+    // Read here so a new leg, via or preview draws.
+    const routed = wire ? { legs: wire.legs, vias: wire.vias, preview } : undefined
+    const { w, h } = size
+    if (!canvas || !st || !pcb || !w || !active || !session.visible) return
+    if (!v) {
+      view = fitView(st, w, h)
+      return
+    }
+    const target = canvas
+    drawFrame = requestAnimationFrame(() => {
+      const dpr = window.devicePixelRatio || 1
+      // Setting the size clears and reallocates the canvas: only when it changed.
+      if (target.width !== Math.round(w * dpr) || target.height !== Math.round(h * dpr)) {
+        target.width = Math.round(w * dpr)
+        target.height = Math.round(h * dpr)
+      }
+      const ctx = target.getContext('2d')!
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      drawBoard(ctx, w, h, pcb, st, v, opts)
+      if (routed) drawWire(ctx, v)
+    })
+    return () => cancelAnimationFrame(drawFrame)
   })
 
   function drawWire(ctx: CanvasRenderingContext2D, v: View) {
@@ -225,7 +259,7 @@
     const X = (x: number) => size.w / 2 + (x - v.cx) * v.scale * flip
     const Y = (y: number) => size.h / 2 - (y - v.cy) * v.scale
     const stroke = (l: Leg, dash: boolean) => {
-      ctx.strokeStyle = l.layer === 'F.Cu' ? 'rgba(232, 160, 60, 0.95)' : l.layer === 'B.Cu' ? 'rgba(90, 150, 230, 0.95)' : 'rgba(120, 200, 120, 0.95)'
+      ctx.strokeStyle = LAYER_COLORS[l.layer] ?? 'rgba(120, 200, 120, 0.95)'
       ctx.lineWidth = Math.max(1.5, wire!.width * v.scale)
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
@@ -343,7 +377,7 @@
       {#if access.canEdit && session.doc.pcb.nets.length}
         <button class={['btn py-[3px] text-xs', routing && 'on']} aria-pressed={routing} title="Route by hand (R): click a pad, click on, V for a via, double-click or Enter to finish, Esc cancels" onclick={() => { routing = !routing; cancelRoute() }}>Route</button>
         {#if routing}
-          <select class="input py-[2px] text-xs" aria-label="Routing layer" value={wire?.layer ?? (side === 'bottom' ? 'B.Cu' : 'F.Cu')} onchange={(e) => { if (wire) { wire.layer = e.currentTarget.value; preview = undefined } }}>
+          <select class="input py-[2px] text-xs" aria-label="Routing layer" value={wire?.layer ?? front} onchange={(e) => { if (wire) { wire.layer = e.currentTarget.value; preview = undefined } }}>
             {#each layers as l (l)}<option value={l}>{l}</option>{/each}
           </select>
         {/if}
@@ -351,6 +385,20 @@
       <button class={['btn py-[3px] text-xs', showAppearance && 'on']} aria-pressed={showAppearance} onclick={() => { showAppearance = !showAppearance; showBom = false; placing = '' }}><Palette size={13} /> Appearance</button>
     </div>
     {#if showAppearance}<BoardArtworkPanel {session} {side} onclose={() => { showAppearance = false; placing = '' }} onplace={(name) => { placing = name; side = session.doc.pcb?.artwork?.find((art) => art.name === name)?.side ?? side; showAppearance = false }} />{/if}
+    {#if layers.length}
+      <div class="theme-dark absolute top-2 right-2 flex flex-col gap-px border border-line bg-surface/90 p-1 text-[11px]" role="group" aria-label="Copper layers">
+        {#each layers as l (l)}
+          {@const on = !hidden.includes(l)}
+          {@const n = session.doc.pcb.tracks.filter((t) => t.layer === l).length}
+          <div class={['flex items-center gap-1.5 px-1 py-px', front === l && 'bg-white/10']}>
+            <button class="grid size-3.5 place-items-center border border-line" style="background: {on ? LAYER_COLORS[l] : 'transparent'}" aria-pressed={on} aria-label="{on ? 'Hide' : 'Show'} {l}" title="Show or hide {l} (Alt-click: only this layer)" onclick={(e) => toggleLayer(l, e.altKey)}></button>
+            <button class={['font-mono text-left', on ? 'text-ink' : 'text-ink-3 line-through']} title="Bring {l} to the front" onclick={() => { if (!on) hidden = hidden.filter((x) => x !== l); activeLayer = l; if (l === 'F.Cu') side = 'top'; else if (l === 'B.Cu') side = 'bottom' }} ondblclick={() => toggleLayer(l, true)}>{l}</button>
+            <span class="num ml-auto pl-2 text-ink-3">{n}</span>
+          </div>
+        {/each}
+        {#if hidden.length}<button class="mt-0.5 text-ink-3 hover:text-ink" onclick={() => (hidden = [])}>show all</button>{/if}
+      </div>
+    {/if}
     {#if showBom && session.doc.pcb.components.length}<BomPanel {session} onclose={() => (showBom = false)} />{/if}
     <div class="theme-dark num pointer-events-none absolute bottom-2 left-2 border border-line bg-surface/90 px-2 py-0.5 font-mono text-[11px] text-ink-2">
       {#if placing}<span class="text-ink">Click board to place {placing} · Esc cancels · </span>{/if}

@@ -17,6 +17,7 @@ import { namesIn, num, resolveParameters } from './expr'
 import { explodeOffset } from './explode'
 import { boardStyle } from './pcb/artwork'
 import { boardDrills } from './pcb/drills'
+import { distSegSeg } from './pcb/geometry'
 import { type GearState, GearError, describeGear, gearLocalShape, gearOptions, gearStates, localKey, placeGear } from './gears'
 import { type MotionPlan, motionPlan } from './motion'
 import { type Mechanisms, mechanismReport, mechanismStates } from './mechanisms'
@@ -42,7 +43,7 @@ import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
-import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, overlapRegions, r3, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
+import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, overlapRegions, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
 import type { BBox, BuildResult, CheckResult, EdgeInfo, FaceInfo, FeatureStatus, MeshData, ResolvedDecal, SketchFrame, SketchLines, SketchStatus, V3 } from './kernel/types'
 import { BOARD, PART_PREFIX } from './kernel/types'
 
@@ -449,48 +450,81 @@ export class Kernel {
     const b = resolveBoard(doc, this.params, (n) => this.sketch(n))
     this.board = b
     const drills = boardDrills(doc.pcb, b)
-    const key = JSON.stringify([
-      b.outline,
-      b.cutouts,
-      b.thickness,
-      b.z,
-      b.holes,
-      drills,
-      b.components.map((c) => [c.ref, c.at, c.rotation, c.side, c.courtyard, c.height, c.model, c.model && this.imported.get(c.model.url) instanceof Error]),
-      [...new Set(b.components.flatMap((c) => (c.model ? [c.model.url] : [])))].map((u) => this.imported.has(u)),
-      // Model placement may be expressions: the values they take now.
-      b.components.some((c) => c.model) ? [...this.params] : 0,
-    ])
+    // The board and each part block have their own key: moving a via rebuilds (and re-meshes) the board, not 80 parts.
+    const boardSolidKey = JSON.stringify([b.outline, b.cutouts, b.thickness, b.z, b.holes, drills])
+    const partKeys = b.components.map((c) =>
+      JSON.stringify([
+        c.ref,
+        c.at,
+        c.rotation,
+        c.side,
+        c.courtyard,
+        c.height,
+        b.z,
+        b.thickness,
+        c.model,
+        c.model ? [this.imported.get(c.model.url) instanceof Error, this.imported.has(c.model.url), [...this.params]] : 0,
+      ]),
+    )
+    const key = boardSolidKey + '|' + partKeys.join('|')
     if (key !== this.boardKey) {
       this.boardKey = key
-      for (const n of [...this.cache.keys()]) if (n === BOARD || n.startsWith(PART_PREFIX)) this.drop(n)
-      if (b.outline.length >= 3) {
-        try {
+      const parts = new Set(b.components.map((c) => PART_PREFIX + c.ref))
+      const flat = b.outline.length < 3
+      for (const [n, c] of [...this.cache]) {
+        if (n === BOARD ? flat || c.key !== boardSolidKey : n.startsWith(PART_PREFIX) && (flat || !parts.has(n))) this.drop(n)
+      }
+      if (!flat) {
+        if (!this.cache.has(BOARD)) try {
           let d = polyDrawing(b.outline)
           for (const c of b.cutouts) d = d.cut(polyDrawing(c))
           let solid = (d.sketchOnPlane('XY', b.z) as R.Sketch).extrude(b.thickness) as Shape3D
           // Holes as one compound of cylinders (and slot prisms) cut in a single pass: a 2D cut per
           // hole is quadratic and runs out of memory on boards with hundreds of drills.
           if (drills.length) {
-            const tools: Shape3D[] = drills.map((h) => {
+            const tool3 = (h: (typeof drills)[number]) => {
               const length = Math.hypot(h.to.x - h.from.x, h.to.y - h.from.y)
               const prof = length < 1e-9 ? R.drawCircle(h.d / 2) : R.drawRoundedRectangle(length + h.d, h.d, h.d / 2 - 1e-6).rotate((Math.atan2(h.to.y - h.from.y, h.to.x - h.from.x) * 180) / Math.PI)
               return (prof.translate((h.from.x + h.to.x) / 2, (h.from.y + h.to.y) / 2).sketchOnPlane('XY', b.z - 0.1) as R.Sketch).extrude(b.thickness + 0.2) as Shape3D
-            })
-            solid = solid.cut(tools.length === 1 ? tools[0] : (R.makeCompound(tools) as Shape3D))
+            }
+            // Drills that touch or overlap (two vias on one spot, a via in a slot) make a compound
+            // OpenCascade cannot cut in one pass: it fails with "memory access out of bounds". They go
+            // into separate passes, each a compound of holes that keep clear of one another.
+            const gap = (h: (typeof drills)[number], o: (typeof drills)[number]) => distSegSeg(h.from, h.to, o.from, o.to) - h.d / 2 - o.d / 2
+            const passes: (typeof drills)[] = []
+            for (const h of drills) {
+              const pass = passes.find((ps) => ps.every((o) => gap(h, o) > 1e-3))
+              if (pass) pass.push(h)
+              else passes.push([h])
+            }
+            for (const pass of passes) {
+              const tools = pass.map(tool3)
+              const tool = tools.length === 1 ? tools[0] : (R.makeCompound(tools) as Shape3D)
+              // cut keeps its inputs: free the slab and the drills now, not whenever the GC finalizes them.
+              const slab = solid
+              try {
+                solid = slab.cut(tool)
+              } finally {
+                slab.delete()
+                tool.delete()
+              }
+            }
           }
-          this.cache.set(BOARD, { key, shape: solid, status: this.describe({ name: BOARD, type: 'extrude' } as Feature, solid, []) })
+          this.cache.set(BOARD, { key: boardSolidKey, shape: solid, status: this.describe({ name: BOARD, type: 'extrude' } as Feature, solid, []) })
         } catch (e) {
           result.ok = false
           result.features.push({ name: BOARD, type: 'extrude', ok: false, error: `board: ${kernelMessage(e)}` })
         }
-        for (const c of b.components) {
+        b.components.forEach((c, i) => {
           const name = PART_PREFIX + c.ref
+          const partKey = partKeys[i]
+          if (this.cache.get(name)?.key === partKey) return
+          this.drop(name)
           if (c.model) {
             try {
               const solid = this.partModel(c, b)
-              this.cache.set(name, { key, shape: solid, status: this.describe({ name, type: 'import' } as Feature, solid, []) })
-              continue
+              this.cache.set(name, { key: partKey, shape: solid, status: this.describe({ name, type: 'import' } as Feature, solid, []) })
+              return
             } catch (e) {
               result.ok = false
               result.features.push({ name, type: 'import', ok: false, error: `${c.ref} model: ${kernelMessage(e)}; the part shows as its courtyard block` })
@@ -500,11 +534,11 @@ export class Kernel {
             const top = c.side === 'top'
             const z0 = top ? b.z + b.thickness : b.z - c.height
             const solid = (polyDrawing(c.courtyard).sketchOnPlane('XY', z0) as R.Sketch).extrude(c.height) as Shape3D
-            this.cache.set(name, { key, shape: solid, status: this.describe({ name, type: 'extrude' } as Feature, solid, []) })
+            this.cache.set(name, { key: partKey, shape: solid, status: this.describe({ name, type: 'extrude' } as Feature, solid, []) })
           } catch {
             // A degenerate courtyard only costs the 3D block.
           }
-        }
+        })
       }
     }
     for (const n of [BOARD, ...b.components.map((c) => PART_PREFIX + c.ref)]) {
@@ -533,29 +567,36 @@ export class Kernel {
     return shape.translate(c.at.x, c.at.y, z)
   }
 
-  private zoneCache: { key: string; fills: ZoneFill[] } | undefined
+  private zoneCache: { key: string; fills: ZoneFill[] }[] = []
+  private stateCache: { key: string; state: BoardState }[] = []
 
   boardState(doc: Doc, opts?: { drc?: boolean }): BoardState | undefined {
     if (!doc.pcb || !this.board) return undefined
     // Everything a fill depends on: the copper, and the resolved pads and layer count (a swapped footprint
     // keeps its place and courtyard but not its pads).
     const key = JSON.stringify([doc.pcb.zones, doc.pcb.tracks, doc.pcb.vias, this.boardKey, doc.pcb.nets, doc.pcb.classes, doc.pcb.keepouts, doc.pcb.teardrops, this.board.layers, this.board.pads.map((p) => [p.outline, p.layers, p.net])])
-    if (this.zoneCache?.key !== key) this.zoneCache = { key, fills: fillZones(doc.pcb, this.board) }
-    const zones = this.zoneCache.fills
-    const drops = teardrops(doc.pcb, this.board)
-    return {
-      board: this.board,
-      zones,
-      ratsnest: ratsnest(doc.pcb, this.board, zones),
-      teardrops: drops,
-      drc: opts?.drc ? drc(doc.pcb, this.board, zones, drops) : undefined,
+    // A build, the board view, get_problems and render_board all ask for the same revision: ratsnest and DRC
+    // take seconds on a routed board, so the answer is kept. Two entries, so a preview or an undo that builds
+    // another revision in between does not throw away the current one.
+    const full = key + JSON.stringify([doc.pcb, this.board])
+    let hit = this.stateCache.find((c) => c.key === full)
+    if (!hit) {
+      let fills = this.zoneCache.find((c) => c.key === key)
+      if (!fills) this.zoneCache = [(fills = { key, fills: fillZones(doc.pcb, this.board) }), ...this.zoneCache.slice(0, 1)]
+      const zones = fills.fills
+      hit = { key: full, state: { board: this.board, zones, ratsnest: ratsnest(doc.pcb, this.board, zones), teardrops: teardrops(doc.pcb, this.board) } }
+      this.stateCache = [hit, ...this.stateCache.slice(0, 1)]
     }
+    const st = hit.state
+    if (opts?.drc && !st.drc) st.drc = drc(doc.pcb, this.board, st.zones, st.teardrops)
+    return { board: this.board, zones: st.zones, ratsnest: st.ratsnest, teardrops: st.teardrops, drc: opts?.drc ? st.drc : undefined }
   }
 
   private drop(name: string) {
     const c = this.cache.get(name)
     if (c) {
       if (isMesh(c.shape)) for (const id of c.shape.ownPaint ?? []) forgetPaint(id)
+      else releaseTriangulation(c.shape)
       c.shape.delete()
       c.meshed?.delete()
       this.cache.delete(name)
@@ -618,13 +659,27 @@ export class Kernel {
     // Rerouting some nets: their old copper goes, everything else stays as an obstacle.
     const pcb = only ? { ...doc.pcb, tracks: doc.pcb.tracks.filter((t) => !only.has(t.net)), vias: doc.pcb.vias.filter((v) => !only.has(v.net)) } : doc.pcb
     const rules = new Set(['clearance', 'short', 'hole_to_hole', 'copper_to_edge', 'outside_board', 'track_width', 'via', 'keepout'])
-    const before = new Set(drc(pcb, board, fillZones(pcb, board), teardrops(pcb, board)).map((v) => v.message))
+    const fills = fillZones(pcb, board)
+    const before = new Set(drc(pcb, board, fills, teardrops(pcb, board)).map((v) => v.message))
     // Only problems the new copper brings in, and only copper rules (silk, placement are not the router's).
     const check = (r: { tracks: Track[]; vias: Via[] }) => {
       const next = { ...pcb, tracks: [...pcb.tracks, ...r.tracks], vias: [...pcb.vias, ...r.vias] }
       return drc(next, board, fillZones(next, board), teardrops(next, board)).filter((v) => !before.has(v.message) && rules.has(v.rule))
     }
-    return autorouteBoard(pcb, board, { skip: new Set(opts.skip ?? []), only, timeout: opts.timeout, check })
+    // Nets with a pour are routed to it (a stub and a via per pin), not pin to pin. The fill is taken
+    // as it would be with this net's old copper gone (a rerouted net leaves its pour floating): the
+    // regions that hold copper of the net, else its largest one, so all pins land on joined copper.
+    const area = (r: { x: number; y: number }[]) => Math.abs(r.reduce((s, q, i) => s + q.x * r[(i + 1) % r.length].y - r[(i + 1) % r.length].x * q.y, 0)) / 2
+    const held = new Set(fills.filter((f) => f.regions.length).map((f) => `${f.net}\u0000${f.layer}`))
+    const pours = fillZones(pcb, board, { floating: true })
+      .filter((f) => f.regions.length)
+      .map((f) => {
+        if (held.has(`${f.net}\u0000${f.layer}`)) return { net: f.net, layer: f.layer, regions: fills.filter((x) => x.net === f.net && x.layer === f.layer).flatMap((x) => x.regions) }
+        return { net: f.net, layer: f.layer, regions: [f.regions.reduce((a, c) => (area(c[0]) > area(a[0]) ? c : a))] }
+      })
+    // Blocking copper is named by its number in the document, not in the filtered copy.
+    const numbers = { tracks: new Map(doc.pcb.tracks.map((t, i) => [t, i + 1])), vias: new Map(doc.pcb.vias.map((v, i) => [v, i + 1])) }
+    return autorouteBoard(pcb, board, { skip: new Set(opts.skip ?? []), only, timeout: opts.timeout, check, pours, numbers })
   }
 
   motion(doc: Doc): MotionPlan {

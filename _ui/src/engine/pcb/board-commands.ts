@@ -10,6 +10,8 @@ import { parsePart } from './easyeda'
 import { footprintFromName } from './footprints'
 import { placeParts } from './place'
 import { parseOBJ, placeModel } from './model3d'
+import { insideXY } from './geom2d'
+import { type Placed, distSegPoly, worldPads } from './geometry'
 import { clone, comp, nextRef, pcbOf, refRe, tidy } from './shared'
 
 const partModel = z
@@ -72,6 +74,10 @@ define({
       .optional(),
     thickness: expr.optional().describe('Default 1.6'),
     layers: z.union([z.literal(2), z.literal(4), z.literal(6)]).optional().describe('Copper layers: 2, 4 or 6'),
+    rules: z
+      .enum(['jlcpcb', 'jlcpcb-multilayer'])
+      .optional()
+      .describe('Fab limits for DRC, router and fanout: jlcpcb (standard: 0.3/0.5 mm vias, 0.127 mm tracks/spacing) or jlcpcb-multilayer (4+ layers: vias down to 0.15/0.25 mm, 0.2 mm via-to-via holes, 0.09 mm tracks/spacing; 0.2 mm and smaller via holes cost extra). Pick small vias per net class with set_net_class'),
     z: expr.optional().describe('Height of the bottom face, default 0'),
     teardrops: z
       .union([z.literal(false), z.literal(true), z.object({ length: z.number().min(0.3).max(3).optional(), width: z.number().min(0.3).max(1).optional() })])
@@ -99,6 +105,11 @@ define({
       if (pcb.stackup && pcb.stackup.copper.length !== a.layers) delete pcb.stackup
       for (const v of pcb.vias) if (v.span && v.span.some((l) => !keep.includes(l))) delete v.span
     }
+    if (a.rules) {
+      if (a.rules === 'jlcpcb-multilayer' && (a.layers ?? pcb.layers) < 4) throw new Error('jlcpcb-multilayer limits are for 4 or more copper layers; set layers: 4 or 6 first')
+      pcb.rules = a.rules
+    }
+    if (a.layers && a.layers < 4 && pcb.rules === 'jlcpcb-multilayer') pcb.rules = 'jlcpcb'
     if (a.z !== undefined) pcb.placement = { ...pcb.placement, z: a.z }
     if (a.teardrops === false) delete pcb.teardrops
     else if (a.teardrops) pcb.teardrops = a.teardrops === true ? {} : a.teardrops
@@ -303,8 +314,50 @@ define({
         }),
       )
       .min(1),
-    unroute: z.boolean().optional().describe('Remove the tracks and vias of the nets of parts that changed place (default false)'),
+    unroute: z.boolean().optional().describe('Remove the tracks and vias of the nets of parts that changed place (default false). Nets with a pour lose only the copper on the moved pads (their stubs and vias); their tracks elsewhere stay'),
+    touching: z.array(z.object({ tracks: z.array(z.number()), vias: z.array(z.number()) })).optional().describe('(filled in automatically)'),
   }),
+  internal: ['touching'],
+  async prepare(ctx, a) {
+    if (!a.unroute || a.touching) return a
+    const pcb = ctx.doc.pcb
+    const st = pcb ? await ctx.kernel.board() : undefined
+    if (!pcb || !st) return a
+    // Poured nets are joined through the plane: of their copper, only the pieces that reach a moved
+    // part's pads (a stub, its via, a track to a neighbour) lose their pad.
+    const refs = new Set(a.moves.map((m) => m.ref))
+    const pads = st.board.pads.filter((p) => refs.has(p.ref))
+    const on = (x: number, y: number, net: string) => pads.some((p) => p.net === net && insideXY(x, y, p.outline))
+    const tracks: number[] = []
+    const vias: number[] = []
+    pcb.tracks.forEach((t, i) => { if (t.points.some((q) => on(q[0], q[1], t.net))) tracks.push(i) })
+    const ends = tracks.flatMap((i) => pcb.tracks[i].points.map((q) => ({ q, net: pcb.tracks[i].net })))
+    pcb.vias.forEach((v, i) => { if (!v.stitch && ends.some((e) => e.net === v.net && Math.hypot(e.q[0] - v.at[0], e.q[1] - v.at[1]) < 1e-3)) vias.push(i) })
+    // Copper the parts land on at their new place: another net's track or via under a moved pad
+    // would short it, and a via of the pad's own net inside it is an open via-in-pad. Both go too.
+    const after = a.moves.map((m) => {
+      const c = pcb.components.find((x) => x.ref === m.ref)
+      if (!c) return undefined
+      const num = (e: unknown, fb: number) => (typeof e === 'number' ? e : Number(e ?? fb))
+      const at = m.at ?? c.at
+      const placed: Placed = { ref: c.ref, at: { x: num(at[0], 0), y: num(at[1], 0) }, rotation: num(m.rotation ?? c.rotation, 0), side: m.side ?? c.side ?? 'top', footprint: c.footprint }
+      return worldPads(placed, pcb.layers)
+    }).flat().filter((p): p is NonNullable<typeof p> => !!p)
+    const keep = Math.max(0.1, ...pcb.classes.map((c) => c.clearance))
+    const clash = (layer: string, x: number, y: number, x2: number, y2: number, r: number) =>
+      after.some((p) => p.layers.includes(layer) && distSegPoly({ x, y }, { x: x2, y: y2 }, p.outline) < r + keep)
+    pcb.tracks.forEach((t, i) => {
+      if (tracks.includes(i)) return
+      for (let j = 1; j < t.points.length; j++) if (clash(t.layer, t.points[j - 1][0], t.points[j - 1][1], t.points[j][0], t.points[j][1], t.width / 2)) { tracks.push(i); break }
+    })
+    const all = copperLayersOf(pcb.layers)
+    // Stitching vias too: one left under a moved pad shorts it (or sits open in its own pad).
+    pcb.vias.forEach((v, i) => {
+      if (vias.includes(i)) return
+      if (all.some((l) => clash(l, v.at[0], v.at[1], v.at[0], v.at[1], v.diameter / 2))) vias.push(i)
+    })
+    return { ...a, touching: [{ tracks, vias }] }
+  },
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
@@ -329,13 +382,22 @@ define({
     }
     // Replaying older logs must give the same board, so copper is only removed when asked.
     const nets = new Set(moved.size ? pcb.nets.filter((n) => n.pins.some((pin) => moved.has(pin.slice(0, pin.indexOf('.'))))).map((n) => n.name) : [])
-    const stale = pcb.tracks.filter((t) => nets.has(t.net)).length + pcb.vias.filter((v) => !v.stitch && nets.has(v.net)).length
+    // With touching (prepared from the pads): a net with a pour keeps its copper away from the moved pads.
+    const poured = a.touching ? new Set((pcb.zones ?? []).map((z) => z.net)) : new Set<string>()
+    const nearT = new Set(a.touching?.[0]?.tracks ?? [])
+    const nearV = new Set(a.touching?.[0]?.vias ?? [])
+    // touching also lists other nets' copper the moved pads now land on: it goes as well.
+    const goT = (t: Pcb['tracks'][number], i: number) => nearT.has(i) || (nets.has(t.net) && !poured.has(t.net))
+    const goV = (v: Pcb['vias'][number], i: number) => nearV.has(i) || (!v.stitch && nets.has(v.net) && !poured.has(v.net))
+    const stale = pcb.tracks.filter(goT).length + pcb.vias.filter(goV).length
     let note = ''
     if (stale && a.unroute) {
-      pcb.tracks = pcb.tracks.filter((t) => !nets.has(t.net))
+      pcb.tracks = pcb.tracks.filter((t, i) => !goT(t, i))
       // Stitching vias of a pour stay: stitch_vias replaces them.
-      pcb.vias = pcb.vias.filter((v) => v.stitch || !nets.has(v.net))
-      note = `; removed ${stale} tracks/vias of their nets (autoroute again)`
+      pcb.vias = pcb.vias.filter((v, i) => !goV(v, i))
+      const kept = [...nets].filter((n) => poured.has(n))
+      const hit = [...new Set([...doc.pcb!.tracks.filter((t, i) => !nets.has(t.net) && nearT.has(i)).map((t) => t.net), ...doc.pcb!.vias.filter((v, i) => !nets.has(v.net) && nearV.has(i)).map((v) => v.net)])]
+      note = `; removed ${stale} tracks/vias of their nets${hit.length ? ` and of ${hit.join(', ')} under the new pads` : ''} (autoroute again${kept.length ? `; ${kept.join(', ')} kept their copper away from these parts: fanout their pins` : ''})`
     } else if (stale) {
       note = `; ${stale} tracks/vias of ${[...nets].join(', ')} were routed to the old position: unroute these nets (or move with unroute: true) and autoroute again`
     }

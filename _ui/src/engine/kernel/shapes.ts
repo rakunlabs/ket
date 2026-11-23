@@ -42,6 +42,20 @@ export function brepToMesh(s: Shape3D, what: string): MeshBody {
   return meshFromTriangles(m.vertices, m.triangles, what)
 }
 
+/**
+ * Frees the triangulation meshing stored on a solid's faces. OpenCascade
+ * keeps it with the topology, and a deleted shape does not always release
+ * it, so a board re-meshed on every routing change grows the WASM heap.
+ * Shapes that share the faces mesh them again when they need to.
+ */
+export function releaseTriangulation(s: Shape3D) {
+  try {
+    R.getOC().BRepTools.Clean(s.wrapped, true)
+  } catch {
+    // Already deleted: nothing to free.
+  }
+}
+
 /** True when two boxes are more than tol apart on some axis. */
 export function boxesApart(a: BBox, b: BBox, tol = 0): boolean {
   return a[0].some((lo, k) => lo > b[1][k] + tol || b[0][k] > a[1][k] + tol)

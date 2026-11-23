@@ -142,12 +142,15 @@ export function area(r: Ring): number {
 export function polygons(rings: Ring[]): Ring[][] {
   const outers = rings.filter((r) => area(r) > 0)
   const holes = rings.filter((r) => area(r) < 0)
-  const groups = outers.map((o) => [o])
+  const groups = outers.map((o) => ({ rings: [o], size: area(o) }))
+  // Islands nest (an island in a hole of a larger fill, with holes of its own): a hole belongs to
+  // the smallest outer around it, not to the first one that contains it.
+  const bySize = [...groups].sort((a, b) => a.size - b.size)
   for (const h of holes) {
-    const g = groups.find((grp) => pointIn(h[0], grp[0]))
-    if (g) g.push(h)
+    const g = bySize.find((grp) => grp.size > -area(h) && pointIn(h[0], grp.rings[0]))
+    if (g) g.rings.push(h)
   }
-  return groups
+  return groups.map((g) => g.rings)
 }
 
 export function pointIn(p: P, poly: Ring): boolean {

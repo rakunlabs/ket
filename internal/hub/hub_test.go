@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -71,5 +72,25 @@ func TestCallOnProposalWithoutBrowser(t *testing.T) {
 	p := &store.Project{ID: "p1", MainBranch: "main"}
 	if _, err := h.Call(context.Background(), p, "b1", "box", nil, "mcp"); err == nil {
 		t.Fatal("a call on a branch nobody has open must fail")
+	}
+}
+
+func TestCallBudget(t *testing.T) {
+	base := 60 * time.Second
+	for _, c := range []struct {
+		name string
+		args string
+		want time.Duration
+	}{
+		{"no timeout", `{"nets":["A"]}`, base},
+		{"own timeout", `{"timeout":120}`, 180 * time.Second},
+		{"steps add up", `{"steps":[{"cmd":"autoroute","args":{"timeout":30}},{"cmd":"autoroute","args":{"timeout":25}},{"cmd":"add_via","args":{}}]}`, 115 * time.Second},
+		{"capped", `{"timeout":100000}`, maxCallBudget},
+		{"not an object", `[1,2]`, base},
+		{"negative", `{"timeout":-5}`, base},
+	} {
+		if got := callBudget(base, json.RawMessage(c.args)); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
 	}
 }

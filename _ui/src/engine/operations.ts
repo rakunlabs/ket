@@ -35,24 +35,35 @@ export interface ReplayFailure {
   last_good_seq: number
 }
 
+export interface ReplayOptions {
+  /** The document at an earlier revision of the same log: replay goes on from there instead of from operation 1. */
+  from?: { seq: number; doc: Doc }
+  /** Also return the documents of this many last revisions, to start a later replay from. */
+  trail?: number
+}
+
 /** Stop at the first bad op. Never silently construct a different design by skipping it. */
-export function replayOperations(operations: { seq: number; op: Op }[], head: number) {
-  let doc = emptyDoc(), lastGood = 0
+export function replayOperations(operations: { seq: number; op: Op }[], head: number, options: ReplayOptions = {}) {
+  const from = options.from && options.from.seq <= head ? options.from : undefined
+  let doc = from?.doc ?? emptyDoc(), lastGood = from?.seq ?? 0
   const summaries: { seq: number; summary: string }[] = []
+  const trail: { seq: number; doc: Doc }[] = []
   let failure: ReplayFailure | undefined
   for (const item of operations) {
     if (item.seq > head) break
+    if (from && item.seq <= from.seq) continue
     try {
       if (item.seq !== lastGood + 1) throw new Error(`missing operation ${lastGood + 1}; reload the project history`)
       const result = applyOp(doc, item.op)
       doc = result.doc
       lastGood = item.seq
       summaries.push({ seq: item.seq, summary: result.summary })
+      if (options.trail && item.seq > head - options.trail) trail.push({ seq: item.seq, doc })
     } catch (error) {
       failure = { seq: item.seq, cmd: item.op.cmd, error: (error as Error).message, last_good_seq: lastGood }
       break
     }
   }
   if (!failure && lastGood < head) failure = { seq: lastGood + 1, cmd: '(missing)', error: `missing operation ${lastGood + 1}; reload the project history`, last_good_seq: lastGood }
-  return { doc, summaries, failure }
+  return { doc, summaries, failure, trail }
 }

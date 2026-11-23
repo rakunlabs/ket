@@ -1,6 +1,6 @@
 // 2D board drawing on a canvas: used by the PCB view and by render_board.
 
-import type { Pcb } from '../engine/doc'
+import { type Pcb, copperLayersOf, viaLayers } from '../engine/doc'
 import type { BoardState } from '../engine/pcb/state'
 import { boardStyle } from '../engine/pcb/artwork'
 import { drillRing } from '../engine/pcb/drills'
@@ -20,6 +20,25 @@ export interface DrawOptions {
   violations?: { at?: [number, number] }[]
   selected?: string
   grid?: boolean
+  /** Copper layers to draw (default all). Hidden layers draw none of their tracks, pours, pads or teardrops. */
+  layers?: Set<string>
+  /** The layer in front: full strength, the others faded behind it (default the side's outer layer). */
+  active?: string
+}
+
+/** Copper colour of a layer: top red, bottom blue, inner layers their own hues. */
+export const LAYER_COLORS: Record<string, string> = {
+  'F.Cu': '#c8584a',
+  'In1.Cu': '#c9a23a',
+  'In2.Cu': '#9b6ad0',
+  'In3.Cu': '#3fae9a',
+  'In4.Cu': '#d07aa8',
+  'B.Cu': '#4f7cc4',
+}
+
+/** Copper layers of a board, top to bottom. */
+export function copperLayers(pcb: Pcb): string[] {
+  return copperLayersOf(pcb.layers ?? 2)
 }
 
 // The board view is dark in both themes, like every EDA tool: copper and
@@ -32,8 +51,6 @@ const COLORS = {
   edge: '#fbff81',
   padTop: '#c9a64a',
   padBottom: '#6f93c9',
-  trackTop: '#c8584a',
-  trackBottom: '#4f7cc4',
   via: '#b4b4ae',
   silk: '#e8e8e4',
   rats: '#e8e8e4aa',
@@ -102,15 +119,20 @@ export function drawBoard(ctx: CanvasRenderingContext2D, w: number, h: number, p
   }
 
   const near = o.side === 'top' ? 'F.Cu' : 'B.Cu'
-  const far = o.side === 'top' ? 'B.Cu' : 'F.Cu'
-  const trackColor = (l: string) => (l === 'F.Cu' ? COLORS.trackTop : l === 'B.Cu' ? COLORS.trackBottom : '#9b59b6')
+  const stack = copperLayers(pcb)
+  const active = o.active && stack.includes(o.active) ? o.active : near
+  const shown = (l: string) => !o.layers || o.layers.has(l)
+  // Back to front: the layers farthest from the viewer first, the active layer last and on top.
+  const order = (o.side === 'top' ? [...stack].reverse() : stack).filter((l) => l !== active && shown(l))
+  if (shown(active)) order.push(active)
+  const trackColor = (l: string) => LAYER_COLORS[l] ?? '#9b59b6'
   const hl = o.highlight ?? new Set<string>()
 
-  // Pours under everything, far layer fainter.
-  for (const layer of [far, near]) {
+  // Pours under everything, the active layer strongest.
+  for (const layer of order) {
     for (const z of st.zones ?? []) {
       if (z.layer !== layer) continue
-      ctx.globalAlpha = layer === near ? 0.45 : 0.22
+      ctx.globalAlpha = layer === active ? 0.45 : 0.16
       ctx.fillStyle = hl.has(z.net) ? COLORS.hl : trackColor(layer)
       for (const reg of z.regions) {
         ctx.beginPath()
@@ -121,9 +143,10 @@ export function drawBoard(ctx: CanvasRenderingContext2D, w: number, h: number, p
   }
   ctx.globalAlpha = 1
 
-  // Far layer first, faded.
-  for (const layer of [far, 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', near]) {
-    ctx.globalAlpha = layer === near ? 1 : 0.55
+  // Through-hole pads are drawn once, on the frontmost of their layers that is shown.
+  const padLayer = (p: { layers: string[] }) => [...order].reverse().find((l) => p.layers.includes(l))
+  for (const layer of order) {
+    ctx.globalAlpha = layer === active ? 1 : 0.5
     for (const t of pcb.tracks) {
       if (t.layer !== layer) continue
       ctx.strokeStyle = hl.has(t.net) ? COLORS.hl : trackColor(t.layer)
@@ -141,9 +164,9 @@ export function drawBoard(ctx: CanvasRenderingContext2D, w: number, h: number, p
       ctx.fill()
     }
     for (const p of b.pads) {
-      if (!p.layers.includes(layer) || (p.layers.length > 1 && layer !== near)) continue
+      if (!p.layers.includes(layer) || (p.layers.length > 1 && layer !== padLayer(p))) continue
       path(p.outline)
-      ctx.fillStyle = hl.has(p.ref) || (p.net && hl.has(p.net)) ? COLORS.hl : layer === 'F.Cu' ? COLORS.padTop : COLORS.padBottom
+      ctx.fillStyle = hl.has(p.ref) || (p.net && hl.has(p.net)) ? COLORS.hl : layer === 'F.Cu' ? COLORS.padTop : layer === 'B.Cu' ? COLORS.padBottom : trackColor(layer)
       ctx.fill()
       if (p.drill) {
         path(drillRing({ from: p.drillSlot?.[0] ?? p.center, to: p.drillSlot?.[1] ?? p.center, d: p.drill }))
@@ -155,6 +178,8 @@ export function drawBoard(ctx: CanvasRenderingContext2D, w: number, h: number, p
   ctx.globalAlpha = 1
 
   for (const v of pcb.vias) {
+    // A blind or buried via only where one of its layers is shown.
+    if (o.layers && !viaLayers(v, pcb.layers ?? 2).some(shown)) continue
     ctx.beginPath()
     ctx.arc(X(v.at[0]), Y(v.at[1]), (v.diameter / 2) * s, 0, Math.PI * 2)
     ctx.fillStyle = hl.has(v.net) ? COLORS.hl : COLORS.via
@@ -229,10 +254,9 @@ export function drawBoard(ctx: CanvasRenderingContext2D, w: number, h: number, p
     }
   }
 
-  // Keep-outs on this side's layer (or on inner layers): hatched outline.
-  const sideLayer = o.side === 'bottom' ? 'B.Cu' : 'F.Cu'
+  // Keep-outs on a shown layer: hatched outline.
   for (const k of b.keepouts ?? []) {
-    if (!k.layers.includes(sideLayer) && !k.layers.some((l) => l.startsWith('In'))) continue
+    if (o.layers ? !k.layers.some(shown) : !k.layers.includes(near) && !k.layers.some((l) => l.startsWith('In'))) continue
     ctx.save()
     path(k.polygon)
     ctx.clip()

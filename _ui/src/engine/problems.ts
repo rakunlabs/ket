@@ -47,7 +47,12 @@ export async function designProblems(ctx: Ctx) {
   if (build.features.length && !ctx.doc.checks.length) add({ domain: 'cad', severity: 'warning', rule: 'requirements_missing', message: 'No explicit design requirements have been added.', objects: [], fix: 'Translate fit, wall and clearance requirements into set_checks before treating this design as verified.', suggested_commands: ['set_checks', 'run_checks'] })
   if (ctx.doc.pcb && !board) add({ domain: 'pcb', severity: 'error', rule: 'board_unavailable', message: 'The PCB could not be resolved.', objects: ['board'], fix: 'Correct the board outline, sketches and parameters first.', suggested_commands: ['get_board', 'set_board', 'solve_sketch'] })
   for (const v of board?.drc ?? []) add({ domain: v.rule.startsWith('silk_') ? 'manufacturing' : 'pcb', severity: 'error', rule: v.rule, message: v.message, objects: v.objects ?? [], fix: v.fix ?? 'Read the affected geometry in get_board and move/reroute or resize it to satisfy the reported rule.', suggested_commands: commandsFor(v.rule), measured: v.measured, required: v.required, ...(v.at ? { location: { at: v.at } } : {}) })
-  for (const line of board?.ratsnest.lines ?? []) add({ domain: 'pcb', severity: 'error', rule: 'unrouted', message: `${line.net}: ${line.from} is not connected to ${line.to}`, objects: [line.net, line.from, line.to], fix: 'Route this net, then refill zones and run_drc. Move crowded components if no legal route exists.', suggested_commands: ['get_board', 'autoroute', 'move_component', 'run_drc'], location: { at: line.a } })
+  for (const line of board?.ratsnest.lines ?? []) {
+    // Other pads already joined to either end: connecting any of them closes the gap as well.
+    const alt = (line.islands ?? []).map((g, i) => g.filter((p) => p !== (i ? line.to : line.from)).slice(0, 6))
+    const also = alt.some((g) => g.length) ? ` (or join any pad of each side: ${line.from} with ${alt[0]?.join(', ') || 'nothing else'}; ${line.to} with ${alt[1]?.join(', ') || 'nothing else'})` : ''
+    add({ domain: 'pcb', severity: 'error', rule: 'unrouted', message: `${line.net}: ${line.from} is not connected to ${line.to}${also}`, objects: [line.net, line.from, line.to], fix: 'Route this net, then refill zones and run_drc. When a pin is walled in, connect another pad of its side instead (a pad with room for a via, fanout for a poured net). Move crowded components if no legal route exists.', suggested_commands: ['get_board', 'autoroute', 'move_component', 'run_drc'], location: { at: line.a } })
+  }
   for (const issue of erc?.issues ?? []) add({ domain: 'electrical', ...issue, suggested_commands: ['get_board', 'set_pin_rules', 'connect', 'disconnect', 'run_erc'] })
   if (erc?.coverage.unknown) add({ domain: 'electrical', severity: 'warning', rule: 'pin_types_unknown', message: `${erc.coverage.unknown}/${erc.coverage.total} pads have no declared electrical type; ERC coverage is incomplete.`, objects: [], fix: 'Read the datasheets and declare pin types with set_pin_rules. Do not guess from pin names.', suggested_commands: ['get_board', 'set_pin_rules', 'run_erc'] })
   for (const c of ctx.doc.pcb?.components ?? []) if (!c.model && !c.footprint.model) add({ domain: 'manufacturing', severity: 'warning', rule: 'proxy_model', message: `${c.ref} has only a proxy body; physical fit is not verified.`, objects: [c.ref], fix: 'Provide a real part model or measure the physical part before approving enclosure fit.', suggested_commands: ['move_component', 'measure_between', 'render'] })
@@ -63,7 +68,7 @@ define({
   async run(ctx) {
     if (!ctx.interrupt) throw new Error('cancel_operation requires an open Ket project session')
     const build = await ctx.interrupt()
-    return { ok: !!build, interrupted: true, saved_operations_preserved: true, build_ok: build?.ok, hint: 'Read get_document and get_problems before continuing. This did not stop any server-side conversation.' }
+    return { ok: true, interrupted: true, saved_operations_preserved: true, build_ok: build?.ok ?? 'rebuilding', hint: 'Read get_document and get_problems before continuing (they wait for the rebuild). This did not stop any server-side conversation.' }
   },
 })
 define({

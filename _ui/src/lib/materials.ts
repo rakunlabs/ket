@@ -8,6 +8,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 
 import type { Material, TextureMap, TexturePattern, UVMapping } from '../engine/doc'
 import type { ResolvedDecal } from '../engine/kernel'
+import { Recent } from './recent'
 
 // ── UV mapping ─────────────────────────────────────────────────────────
 
@@ -220,7 +221,7 @@ function heightField(pattern: TexturePattern, seed: number): Float32Array {
   return h
 }
 
-const fieldCache = new Map<string, Float32Array>()
+const fieldCache = new Recent<Float32Array>(24)
 function field(pattern: TexturePattern, seed: number): Float32Array {
   const key = `${pattern}:${seed}`
   let f = fieldCache.get(key)
@@ -308,7 +309,9 @@ function patternTexture(kind: Kind, m: TextureMap, mat: Material): THREE.Texture
   return dataTexture(data, kind === 'albedo')
 }
 
-const mapCache = new Map<string, THREE.Texture>()
+// Bounded: every edit of a material's color or roughness is a new texture, and a session edits many. An
+// evicted texture that is still on a body is uploaded again by three when it is drawn next.
+const mapCache = new Recent<THREE.Texture>(48, (t) => t.dispose())
 
 function mapTexture(kind: Kind, m: TextureMap, mat: Material): THREE.Texture {
   const key = JSON.stringify([kind, m, mat.color, mat.roughness, mat.metalness, mat.uv?.scale])
@@ -342,11 +345,19 @@ export function environment(renderer: THREE.WebGLRenderer): THREE.Texture {
   let t = envs.get(renderer)
   if (!t) {
     const pm = new THREE.PMREMGenerator(renderer)
-    t = pm.fromScene(new RoomEnvironment(), 0.04).texture
+    const room = new RoomEnvironment()
+    t = pm.fromScene(room, 0.04).texture
     pm.dispose()
+    room.dispose()
     envs.set(renderer, t)
   }
   return t
+}
+
+/** Frees a renderer's environment (before the renderer itself is disposed). */
+export function disposeEnvironment(renderer: THREE.WebGLRenderer) {
+  envs.get(renderer)?.dispose()
+  envs.delete(renderer)
 }
 
 /** True when the material needs UVs on the geometry. */
@@ -405,7 +416,7 @@ export function disposeMaterial(mat: THREE.Material) {
 
 // ── Decals ─────────────────────────────────────────────────────────────
 
-const decalTextures = new Map<string, THREE.Texture>()
+const decalTextures = new Recent<THREE.Texture>(64, (t) => t.dispose())
 
 function decalKey(d: ResolvedDecal) {
   return JSON.stringify([d.text, d.image, d.color, d.background, d.font, d.weight, d.align, d.valign, d.size, d.font_size])

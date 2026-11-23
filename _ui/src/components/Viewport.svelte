@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
 
   import { Box, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Sparkles, Square, X } from '@lucide/svelte'
 
@@ -11,7 +11,7 @@
   import type { Session } from '../lib/session.svelte'
   import { toasts } from '../lib/toasts'
 
-  let { session }: { session: Session } = $props()
+  let { session, active = true }: { session: Session; active?: boolean } = $props()
   const access = projectAccess()
 
   const SHADING_KEY = 'ket.shading'
@@ -157,7 +157,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (!session.visible || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return
+    if (!active || !session.visible || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return
     if (e.key === 'Escape' && ruler) {
       if (points.length) clearRuler()
       else ruler = false
@@ -205,7 +205,8 @@
   })
 
   $effect(() => {
-    if (scene) scene.paused = !session.visible
+    // The 3D view stays mounted behind the board and schematic views: it must not draw 60 frames a second there.
+    if (scene) scene.paused = !session.visible || !active
   })
 
   $effect(() => {
@@ -217,8 +218,11 @@
     scene?.setSketches(session.sketchLines)
   })
 
+  // Every board change comes with a new board state: following the document too would extrude all the
+  // copper twice per change (once against the stale state), and again for changes that leave the board alone.
   $effect(() => {
-    scene?.setCopper(session.doc.pcb, session.board)
+    const st = session.board
+    scene?.setCopper(untrack(() => session.doc.pcb), st)
   })
 
   $effect(() => {

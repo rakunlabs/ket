@@ -40,4 +40,22 @@ describe('AI operation boundaries', () => {
     expect(replayOperations(ops, 1).failure).toBeUndefined()
     expect(replayOperations([ops[0], ops[2]], 3).failure?.error).toContain('missing operation 2')
   })
+
+  it('replays from a kept revision to the same document as from the start', () => {
+    const ops: { seq: number; op: Op }[] = [{ seq: 1, op: { cmd: 'set_parameters', args: { parameters: [{ name: 'w', expr: 4 }] } } }]
+    for (let i = 0; i < 20; i++) ops.push({ seq: i + 2, op: { cmd: 'box', args: { name: `b${i}`, size: [10, 'w + 2', 5], translate: [i * 12, 0, 0] } } })
+    const full = replayOperations(ops, 21, { trail: 3 })
+    expect(full.trail.map((t) => t.seq)).toEqual([19, 20, 21])
+    expect(full.trail[2].doc).toBe(full.doc)
+
+    // Undo by one: nothing is applied again, the kept document is the answer.
+    const undo = replayOperations(ops, 20, { from: full.trail[0] })
+    expect(undo.summaries.map((s) => s.seq)).toEqual([20])
+    expect(undo.doc).toEqual(replayOperations(ops, 20).doc)
+    // A kept revision past the head cannot be used, and a broken log still stops.
+    expect(replayOperations(ops, 10, { from: full.trail[0] }).doc).toEqual(replayOperations(ops, 10).doc)
+    const broken = [...ops.slice(0, 20), { seq: 21, op: { cmd: 'newer_unknown_command', args: {} } }]
+    expect(replayOperations(broken, 21, { from: full.trail[0] }).failure).toMatchObject({ seq: 21, last_good_seq: 20 })
+    expect(replayOperations(ops.slice(0, 19), 21, { from: full.trail[0] }).failure?.error).toContain('missing operation 20')
+  })
 })

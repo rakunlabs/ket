@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 import type { Component } from '../doc'
 import { command, configKernel, define } from '../registry'
-import { withConfiguration } from '../doc'
+import { copperLayersOf, withConfiguration } from '../doc'
 import { requireHealthyHistory } from '../operations'
 import { boardStyle } from './artwork'
 import { boardDrills } from './drills'
@@ -111,20 +111,24 @@ define({
   name: 'render_board',
   group: 'pcb',
   kind: 'query',
-  description: 'Draw the board from above (or below): outline, pads, tracks (top red, bottom blue), vias, refs, ratsnest lines for missing connections and red markers at DRC violations. highlight draws parts or nets in orange.',
+  description: 'Draw the board from above (or below): outline, pads, tracks (each copper layer in its colour: top red, In1 amber, In2 violet, In3 teal, In4 pink, bottom blue), vias, refs, ratsnest lines for missing connections and red markers at DRC violations. highlight draws parts or nets in orange. layers draws only those copper layers (e.g. ["In2.Cu"] to inspect an inner layer); the first is drawn in front.',
   args: z.object({
     side: z.enum(['top', 'bottom']).optional(),
     size: z.number().int().min(256).max(1400).optional(),
     highlight: z.array(z.string()).optional().describe('Refs or net names'),
     drc: z.boolean().optional().describe('Mark DRC violations (default true)'),
+    layers: z.array(z.enum(['F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu'])).min(1).optional().describe('Copper layers to draw (default all); the first is in front'),
   }),
   async run(ctx, a) {
     if (!ctx.renderBoard) throw new Error('render_board is only available in the browser')
     const st = await ctx.kernel.board({ drc: a.drc !== false })
     if (!st) throw new Error('the project has no board yet; start with set_board')
-    const out = await ctx.renderBoard({ size: a.size ?? 800, side: a.side ?? 'top', ratsnest: true, highlight: a.highlight, violations: st.drc })
+    const have = new Set<string>(copperLayersOf(st.board.layers))
+    const missing = a.layers?.filter((l) => !have.has(l))
+    if (missing?.length) throw new Error(`the board has no ${missing.join(', ')}; it has ${[...have].join(', ')}`)
+    const out = await ctx.renderBoard({ size: a.size ?? 800, side: a.side ?? 'top', ratsnest: true, highlight: a.highlight, violations: st.drc, layers: a.layers })
     return {
-      text: `Board seen from the ${a.side ?? 'top'}; grid 1 mm, X right, Y up. ${st.ratsnest.routed}/${st.ratsnest.total} nets routed${st.drc?.length ? `; ${st.drc.length} DRC marker(s) in red` : ''}.`,
+      text: `Board seen from the ${a.side ?? 'top'}${a.layers ? `, copper ${a.layers.join(', ')} only` : ''}; grid 1 mm, X right, Y up. ${st.ratsnest.routed}/${st.ratsnest.total} nets routed${st.drc?.length ? `; ${st.drc.length} DRC marker(s) in red` : ''}.`,
       images: out.images,
     }
   },

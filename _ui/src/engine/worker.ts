@@ -23,6 +23,17 @@ let kernel: Kernel | undefined
 let doc: Doc | undefined
 let last: BuildResult | undefined
 
+// A board state the page already holds is not sent again: it is the largest answer of a build on a routed
+// board, and most builds (a parameter, a body, an appearance) do not change it. Revisions are per worker.
+const boardNonce = Math.random().toString(36).slice(2)
+const boardRevs = new WeakMap<object, string>()
+let boardRevCount = 0
+function boardRev(state: { ratsnest: object }): string {
+  let rev = boardRevs.get(state.ratsnest)
+  if (!rev) boardRevs.set(state.ratsnest, (rev = `${boardNonce}:${++boardRevCount}`))
+  return rev
+}
+
 const fontUrls: Record<keyof typeof FONT_FILES, string> = { regular: fontRegular, bold: fontBold }
 
 const ready = (async () => {
@@ -49,7 +60,7 @@ const ready = (async () => {
 })()
 
 export type WorkerRequest =
-  | { id: number; type: 'build'; doc: Doc; assets?: string }
+  | { id: number; type: 'build'; doc: Doc; assets?: string; have?: { meshes?: string[]; board?: string } }
   | { id: number; type: 'faces'; name: string; selector?: Selector }
   | { id: number; type: 'edges'; name: string; selector?: Selector }
   | { id: number; type: 'measure'; name: string; other?: string }
@@ -107,7 +118,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         last = k.build(doc)
         timing.build = Math.round(performance.now() - t0)
         t0 = performance.now()
-        const { meshes: out, transfer: meshBuffers } = meshTransfer(k.meshes(last))
+        const { meshes: out, transfer: meshBuffers } = meshTransfer(k.meshes(last), new Set(req.have?.meshes))
         timing.mesh = Math.round(performance.now() - t0)
         transfer.push(...meshBuffers)
         const sketches = k.sketchLines(doc)
@@ -116,7 +127,8 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         const board = k.boardState(doc)
         timing.board = Math.round(performance.now() - t0)
         last.timing = timing
-        result = { build: last, meshes: out, sketches, board }
+        const rev = board ? boardRev(board) : undefined
+        result = { build: last, meshes: out, sketches, board: rev && rev === req.have?.board ? undefined : board, boardRev: rev, heap: (R.getOC() as unknown as { wasmMemory?: WebAssembly.Memory }).wasmMemory?.buffer.byteLength }
         break
       }
       case 'faces':

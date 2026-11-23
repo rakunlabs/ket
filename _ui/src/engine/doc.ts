@@ -787,6 +787,8 @@ export interface Via {
   span?: [CopperLayer, CopperLayer]
   /** Placed by stitch_vias (replaced when it runs again). */
   stitch?: boolean
+  /** In a pad of its net on purpose: the fab must fill and cap it (via-in-pad, POFV). */
+  in_pad?: boolean
 }
 
 /**
@@ -862,7 +864,8 @@ export interface Pcb {
   outline: { sketch: string } | { rect: { w: Expr; h: Expr; r?: Expr; center?: Vec2E } }
   thickness: Expr
   layers: LayerCount
-  rules: 'jlcpcb'
+  /** Fab limits it is checked against: jlcpcb (standard) or jlcpcb-multilayer (small vias, 4+ layers). */
+  rules: 'jlcpcb' | 'jlcpcb-multilayer'
   /** Physical layer build-up (set_stackup); thickness follows it when set. */
   stackup?: Stackup
   placement?: { z?: Expr }

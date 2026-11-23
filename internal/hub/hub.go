@@ -416,6 +416,35 @@ func (h *Hub) waitExecutor(ctx context.Context, p *store.Project, branchID strin
 	}
 }
 
+// maxCallBudget caps how long one command may ask the server to wait for it.
+const maxCallBudget = 15 * time.Minute
+
+// callBudget is how long to wait for a command: the configured round trip,
+// plus the time the command itself was told it may take. A command says so
+// with a "timeout" argument in seconds (autoroute), and a batch or preview
+// with the timeouts of its steps, which run one after the other.
+func callBudget(base time.Duration, args json.RawMessage) time.Duration {
+	var a struct {
+		Timeout float64 `json:"timeout"`
+		Steps   []struct {
+			Args struct {
+				Timeout float64 `json:"timeout"`
+			} `json:"args"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(args, &a) != nil {
+		return base
+	}
+	asked := a.Timeout
+	for _, st := range a.Steps {
+		asked += st.Args.Timeout
+	}
+	if asked <= 0 {
+		return base
+	}
+	return min(base+time.Duration(asked*float64(time.Second)), max(base, maxCallBudget))
+}
+
 // Call runs a command in a browser that has the branch open and waits for
 // its result. The result is the command's JSON answer; a failed command
 // returns its error message as err.
@@ -455,14 +484,15 @@ func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, 
 		return nil, fmt.Errorf("send to browser; %w", err)
 	}
 
-	timer := time.NewTimer(h.cfg.CallTimeout)
+	wait := callBudget(h.cfg.CallTimeout, args)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("the browser did not answer %s within %s", cmd, h.cfg.CallTimeout)
+		return nil, fmt.Errorf("the browser did not answer %s within %s; it may still be working: call cancel_operation, then read get_document before trying again (a long autoroute or a preview of several of them needs smaller steps or a smaller timeout)", cmd, wait)
 	case r := <-ch:
 		if !r.OK {
 			if r.Error == "" {

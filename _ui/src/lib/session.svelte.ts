@@ -27,6 +27,10 @@ export interface Activity {
   at: number
 }
 
+/** Revisions whose document is kept, and how many of the last ones a replay leaves behind for the next undo. */
+const SNAPSHOTS = 6
+const SNAPSHOT_TRAIL = 4
+
 export type Renderer = (opts: RenderOptions) => Promise<{ images: { mime: string; data: string }[]; views: string[] }>
 export type BoardRenderer = (opts: BoardRenderOptions) => Promise<{ images: { mime: string; data: string }[] }>
 
@@ -45,8 +49,10 @@ export class Session {
   recovery = $state<import('../engine/operations').ReplayFailure>()
   focusTarget = $state<import('../engine/registry').FocusTarget>()
   assistantRequest = $state<{ prompt: string }>()
-  doc = $state<Doc>(emptyDoc())
-  build = $state<BuildResult | undefined>(undefined)
+  // The document, build result and log are replaced as a whole, never edited in place: raw state. A deep
+  // proxy makes every read of a large document (a routed board) a tracked one, in drawing and in JSON alike.
+  doc = $state.raw<Doc>(emptyDoc())
+  build = $state.raw<BuildResult | undefined>(undefined)
   meshes = $state.raw<MeshData[]>([])
   sketchLines = $state.raw<SketchLines[]>([])
   board = $state.raw<BoardState | undefined>(undefined)
@@ -54,7 +60,7 @@ export class Session {
   schematicRenderer: ((size: number, sheet?: string) => Promise<{ images: { mime: string; data: string }[] }>) | undefined
   head = $state(0)
   top = $state(0)
-  log = $state<LogEntry[]>([])
+  log = $state.raw<LogEntry[]>([])
   connected = $state(false)
   building = $state(false)
   /** The log is replayed and the first build is on screen (or failed). */
@@ -166,19 +172,47 @@ export class Session {
     const all = await api.ops(this.projectID, 0, true, this.branch)
     this.ops = all.ops
     this.top = all.top
+    // The log may be another one now (a branch, a peer's history).
+    this.snapshots.clear()
+    this.summaries.clear()
     this.replayTo(all.head)
+  }
+
+  /** Documents at recently shown revisions, newest last. Undo and redo replay from the nearest one: every
+   *  operation copies the document, so replaying a long log from operation 1 freezes the page. */
+  private snapshots = new Map<number, Doc>()
+  /** Replay summaries by revision, for log lines of operations stored without a message. */
+  private summaries = new Map<number, string>()
+
+  private remember(seq: number, doc: Doc) {
+    this.snapshots.delete(seq)
+    this.snapshots.set(seq, doc)
+    for (const old of this.snapshots.keys()) {
+      if (this.snapshots.size <= SNAPSHOTS) break
+      this.snapshots.delete(old)
+    }
+  }
+
+  /** A new operation at seq replaces what was stored from there on. */
+  private forgetFrom(seq: number) {
+    for (const s of [...this.snapshots.keys()]) if (s >= seq) this.snapshots.delete(s)
+    for (const s of [...this.summaries.keys()]) if (s >= seq) this.summaries.delete(s)
   }
 
   private replayTo(head: number) {
     this.focusTarget = undefined
-    const replay = replayOperations(this.ops.map((o) => ({ seq: o.seq, op: o.op as Op })), head)
-    const summaries = new Map(replay.summaries.map((s) => [s.seq, s.summary]))
+    let from: { seq: number; doc: Doc } | undefined
+    for (const [seq, doc] of this.snapshots) if (seq <= head && seq > (from?.seq ?? 0)) from = { seq, doc }
+    const replay = replayOperations(this.ops.map((o) => ({ seq: o.seq, op: o.op as Op })), head, { from, trail: SNAPSHOT_TRAIL })
+    for (const s of replay.summaries) this.summaries.set(s.seq, s.summary)
+    for (const s of replay.trail) this.remember(s.seq, s.doc)
+    if (from) this.remember(from.seq, from.doc)
     this.recovery = replay.failure
-    this.log = this.ops.filter((o) => o.seq <= head).map((o) => ({ seq: o.seq, cmd: o.op.cmd, summary: o.seq === replay.failure?.seq ? `recovery required: ${replay.failure.error}` : o.seq > (replay.failure?.last_good_seq ?? head) ? 'not replayed: recover the failed operation first' : o.message || summaries.get(o.seq) || '', author: o.author, at: o.created_at }))
+    this.log = this.ops.filter((o) => o.seq <= head).map((o) => ({ seq: o.seq, cmd: o.op.cmd, summary: o.seq === replay.failure?.seq ? `recovery required: ${replay.failure.error}` : o.seq > (replay.failure?.last_good_seq ?? head) ? 'not replayed: recover the failed operation first' : o.message || this.summaries.get(o.seq) || '', author: o.author, at: o.created_at }))
     this.doc = replay.doc
     this.head = head
     this.replayed = true
-    void this.rebuild()
+    this.refresh()
   }
 
   private connect() {
@@ -268,17 +302,20 @@ export class Session {
 
   private applyLocal(op: Op, seq: number, author: string, message?: string) {
     this.focusTarget = undefined
+    this.forgetFrom(seq)
     if (this.recovery) { this.replayTo(seq); return }
     try {
       const out = applyOp(this.doc, op)
       this.doc = out.doc
+      this.remember(seq, out.doc)
+      this.summaries.set(seq, out.summary)
       this.log = [...this.log, { seq, cmd: op.cmd, summary: message || out.summary, author, at: new Date().toISOString() }]
     } catch (e) {
       this.recovery = { seq, cmd: op.cmd, error: (e as Error).message, last_good_seq: this.head }
       this.log = [...this.log, { seq, cmd: op.cmd, summary: `recovery required: ${(e as Error).message}`, author, at: new Date().toISOString() }]
     }
     this.head = seq
-    void this.rebuild()
+    this.refresh()
   }
 
   private async commit(op: Op, base: number, author: string, message: string): Promise<number> {
@@ -292,6 +329,25 @@ export class Session {
   private rebuildSeq = 0
   /** The stored log has been applied: a build from here on shows the real design. */
   private replayed = false
+
+  private refreshing = false
+  private refreshAgain = false
+
+  /** Shows the newest document after undo, redo or a peer's change. Changes that arrive during a build (a held
+   *  Ctrl+Z, a burst of operations) share the next one: the revisions in between are never built. */
+  private refresh() {
+    if (this.refreshing) {
+      this.refreshAgain = true
+      return
+    }
+    this.refreshing = true
+    void this.rebuild().finally(() => {
+      this.refreshing = false
+      if (!this.refreshAgain) return
+      this.refreshAgain = false
+      if (!this.closed) this.refresh()
+    })
+  }
 
   /** Builds the current doc in the worker and publishes meshes. */
   async rebuild(): Promise<Built | undefined> {
@@ -387,6 +443,11 @@ export class Session {
     }
     this.ops = this.ops.filter((o) => o.seq < seq)
     this.ops.push({ seq, op: op as StoredOp['op'], author, message: summary, created_at: new Date().toISOString() })
+    this.forgetFrom(seq)
+    if (seq === base + 1) {
+      this.remember(base, prev)
+      this.remember(seq, next)
+    }
     this.head = seq
     this.top = seq
     this.log = [...this.log, { seq, cmd: op.cmd, summary, author, at: new Date().toISOString() }]
@@ -404,7 +465,12 @@ export class Session {
     this.operationEpoch++
     this.kernel.restart()
     this.chain = Promise.resolve()
-    return (await this.rebuild())?.build
+    // Answer at once: a cold rebuild of a large board takes long enough for the caller to give up
+    // on the cancel too. The rebuild goes on, and the next command waits for it in the queue.
+    const rebuilt = this.rebuild()
+    this.chain = rebuilt.then(() => undefined, () => undefined)
+    const quick = await Promise.race([rebuilt, new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))])
+    return quick?.build
   }
 
   undo() {
