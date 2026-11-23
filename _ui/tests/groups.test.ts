@@ -12,7 +12,7 @@ const kernelFor = (doc: Doc) => localKernel(new Kernel(), doc)
 
 async function exportNames(doc: Doc, args: unknown): Promise<string[]> {
   const def = command('export')!
-  const ctx: Ctx = { doc, kernel: kernelFor(doc), kernelFor, download: async () => {} }
+  const ctx: Ctx = { doc, kernel: kernelFor(doc), kernelFor, download: async () => '' }
   const r = (await def.run!(ctx, parseArgs(def, args) as never)) as { bodies: string[] }
   return r.bodies
 }
