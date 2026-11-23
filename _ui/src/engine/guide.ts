@@ -291,6 +291,93 @@ it changes, so every dimension can be an expression over parameters.
   clutch and buildability are not verified, and LEGO® is a trademark of
   the LEGO Group, which does not endorse Ket.
 
+## Technic mechanics (gears, drivetrains)
+- Gear pitch radius = teeth / 16 studs, so two gears side by side sit
+  (t1 + t2) / 16 studs apart. A whole number fits one beam: 8+24, 16+16,
+  12+20 (2 studs); 8+40, 12+36, 20+28, 24+24 (3 studs). A .5 needs a
+  half-stud offset (6541, 32000); .25/.75 (8+16, 12+16) only goes
+  diagonally or across bricks + plates (3 plates = 1 brick = 1.2 studs).
+- Families: spur 8, 16, 24, 40 (old pattern, chain fits 16+) and double
+  bevel 12, 20, 28, 36 (also mesh at 90° with each other). Mixing families
+  side by side works at the spacing above. Single bevels (12, 20) only
+  mesh at 90°. 24 crown (old) meshes a spur gear at 90°.
+- Ratio = follower teeth / driver teeth; multiply the stages; idlers only
+  flip direction. Worm: teeth : 1, self-locking, lossy, pushes along its
+  axle (box it in). Fewer and bevel gears waste less and have less backlash;
+  8T is weak and loose under load (prefer 12/20 for torque).
+- 90° drive: two equal double bevels (12+12, 20+20) on axles in crossing
+  holes; for printed bevels use the gear command (kind bevel, pair_teeth)
+  and mesh: { with, toward }.
+- Skid steer (tank): each side one motor, both wheels of a side tied by a
+  chain of equal gears (16T every 2 holes) or a chain/tread. Count every
+  gear in the row including both wheel gears: an odd count turns front and
+  rear the same way, an even count turns them opposite.
+- Motor to Technic: a printed coupler (motor D-shaft bore + axle_holes) on
+  a short axle; a printed cradle with pin_holes (8 mm grid) that takes the
+  motor face screws. N20: 12 × 10 mm, Ø3 D-shaft 2.5 over the flat,
+  M1.6 × 2 holes 9 mm apart; bore +0.1 mm.
+- Units: stud 8 mm, brick 9.6, plate 3.2, axle cross 4.8, pin hole 4.8.
+  Common parts: axles 3704(2) 4519(3) 3705(4) 32073(5) 3706(6) 44294(7)
+  3707(8) 3737(10) 3708(12); pins 2780 (friction), 6558 (long), 43093
+  (axle pin); bushes 3713, half 32123; gears 3647(8) 4019/94925(16)
+  3648b(24) 3649(40) 32270(12 DB) 32269(20 DB) 32498(36 DB); worm 4716;
+  beams 32524(7) 40490(9) 32525(11); Technic brick 1×6 3894.
+- In Ket: many gears (3648b, 4019) carry no connectors in LDraw, so place
+  them by translate on the axle center (axle axis, rotate to phase teeth:
+  half a tooth = 180/teeth degrees). Their collision bodies overlap a few
+  mm³ when meshed: give those no_overlap checks a small allow and say so.
+  Pins in holes and axles in printed cross holes show similar overlaps.
+- Further reading for the user: Sariel's gears tutorial
+  (sariel.pl/2009/09/gears-tutorial), The Unofficial LEGO Technic
+  Builder's Guide (No Starch), technicbrickpower.com, rebrickable.com/help/gears.
+
+## Technic vehicles (differential, steering, suspension, tracks)
+- Differential: lets the left and right wheel of one driven axle turn at
+  different speeds in a turn. 62821 (28T bevel ring, 3 studs long, holds
+  three 12T single bevels 6589 inside) is driven by a 12T or 20T double
+  bevel at 90° or a 28T double bevel side by side; old 6573 has 16T + 24T
+  spur rings. Wheel half-axles go in from both sides. An open differential
+  stalls when one wheel slips: lock it (driving ring, or skip it on trial
+  trucks), or drive each side with its own motor (skid steer).
+- Steering, simplest to best: a steering arm on a vertical pin each side
+  joined by one link (parallel, no Ackermann) → rack and pinion: a rack
+  (3743 1×4 on studs, 32185 1×14 with holes) moved by a small pinion
+  (8T/12T) on the steering axle, with a guide that holds the rack on
+  three sides → Ackermann: steering arms angled inward so the inner wheel
+  turns more (link narrower than the kingpins, rack behind the axle).
+  Parts: 32069 steering arm, 32293 steering link 9L, 92909 portal hub,
+  32496 spindle, 61903 universal joint 3L for a driven steered wheel.
+  Motor steering: a servo, or a slip clutch (24T clutch gear) so a plain
+  motor can push to the end stop; small positive caster self-centres.
+- Suspension: pendular (whole axle swings on one central pivot, simple,
+  most travel, chassis tilts; good for a front or rear axle, add springs
+  if both swing) → trailing arm / floating axle (links keep the axle
+  square) → independent double wishbone (each wheel on its own arms,
+  best handling, hardest to drive and steer). Springs: 731 6.5L (1 stud
+  of travel; soft, normal, hard), 32181 10L damped (3 studs), an 11L with
+  2 studs (not in LDraw yet). Mount the spring near the middle of the arm, never sideways
+  to it; closer to the pivot = more travel, less force. Keep steering
+  links parallel to the arm they sit next to, or the wheel steers on
+  bumps. Drive a suspended wheel through a universal joint or along the
+  pivot axis (pendular: a turntable 99009/99010 on the pivot carries the
+  weight off the drive axle).
+- Tracks: sprockets 32007 (with 3873 2.5-wide links) or 57519 (with
+  57518 5-wide links); one driven sprocket per side, an idler at the
+  other end, road wheels between. Wheeled skid steer (4 wheels per side
+  geared together) is the easy substitute. Sariel's subtractor steers a
+  tracked vehicle like a car with one drive and one steer motor (two
+  differentials).
+- Loads: the 8T gear and single bevels break first; under real torque use
+  20T/36T double bevels, 24T, 40T, and support each axle in two holes as
+  close to the gear as possible. Worm drives hold a load (cranes, arms).
+- Check in Ket: get_bricks for what turns about which axis; set_motion or
+  a parameter in an attach.angle to swing steering and suspension, then
+  sweep_motion so wheels, arms and the chassis never collide over the
+  whole travel and steering lock.
+- More: The Unofficial LEGO Technic Builder's Guide (chapters on steering,
+  suspension, tracks), Eurobricks "Offroad vehicle design bible",
+  technicopedia.com (fundamentals), HispaBrick Magazine steering articles.
+
 ## Rules of thumb
 - Save editable source with export_project (.ket); open it in another empty
   project with import_project. Prepared footprints/routes travel with it,
