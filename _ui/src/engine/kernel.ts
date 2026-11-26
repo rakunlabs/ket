@@ -31,7 +31,7 @@ import { teardrops } from './pcb/teardrops'
 import type { BoardState } from './pcb/state'
 import { type SolvedSketch, solveSketch } from './sketch'
 import { drawSection } from './section-draw'
-import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, composeBodies } from './mesh-body'
+import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
 import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
@@ -1464,8 +1464,17 @@ export class Kernel {
         let mesh: TriMesh
         if (isMesh(c.shape)) mesh = c.shape.triMesh()
         else {
+          // OpenCascade meshes each face on its own: the corners along a shared
+          // edge are repeated, so the file would have open edges (slicers show
+          // them as cracks or fail to fill thin walls). Rebuild it as one closed
+          // manifold solid, the same way imported meshes are checked.
           const m = (c.shape as Shape3D).mesh({ tolerance: 0.01, angularTolerance: 0.1 })
-          mesh = { positions: Float32Array.from(m.vertices), triangles: Uint32Array.from(m.triangles) }
+          const body = meshFromTriangles(m.vertices, m.triangles, `exporting "${n}"`)
+          try {
+            mesh = body.triMesh()
+          } finally {
+            body.delete()
+          }
         }
         const f = this.doc?.features.find((x) => x.name === n)
         const material = f?.material ? this.doc?.materials?.find((x) => x.name === f.material) : undefined

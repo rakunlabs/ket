@@ -51,7 +51,38 @@ function denseBox(lo: [number, number, number], s: [number, number, number], g: 
 
 const buf = async (b: Blob) => b.arrayBuffer()
 
+/** How many triangle edges are used once (open) and more than twice (non-manifold). */
+function edgeUse(m: TriMesh): { open: number; over: number } {
+  const count = new Map<string, number>()
+  const t = m.triangles
+  for (let i = 0; i < t.length; i += 3)
+    for (const [a, b] of [[t[i], t[i + 1]], [t[i + 1], t[i + 2]], [t[i + 2], t[i]]]) {
+      const key = a < b ? `${a},${b}` : `${b},${a}`
+      count.set(key, (count.get(key) ?? 0) + 1)
+    }
+  let open = 0
+  let over = 0
+  for (const c of count.values()) {
+    if (c === 1) open++
+    if (c > 2) over++
+  }
+  return { open, over }
+}
+
 describe('mesh bodies (STL, 3MF)', () => {
+  it('exports B-rep bodies as closed meshes that share their corners', async () => {
+    const k = new Kernel()
+    let doc = emptyDoc()
+    doc = run(doc, 'box', { name: 'plate', size: [30, 20, 4] })
+    doc = run(doc, 'cylinder', { name: 'hole', r: 3, h: 10, translate: [0, 0, -2] })
+    doc = run(doc, 'boolean', { name: 'part', op: 'cut', target: 'plate', tools: ['hole'] })
+    expect(k.build(doc).features.find((f) => f.name === 'part')!.ok).toBe(true)
+    const f = await read3MF(await buf(await k.export('3mf', ['part'])))
+    const mesh = await f.mesh(f.objects[0].id)
+    // OpenCascade meshes face by face; without welding every face border is an open edge.
+    expect(edgeUse(mesh)).toEqual({ open: 0, over: 0 })
+  }, 60_000)
+
   it('reads 3MF objects by id and name, in plate coordinates', async () => {
     const blob = await write3MF([
       { name: 'Cover', mesh: boxMesh([0, 0, 0], [10, 20, 5]) },
