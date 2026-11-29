@@ -464,6 +464,8 @@ describe('pcb', () => {
 
     doc = await run(doc, k, 'remove_zones', { net: 'GND' })
     expect(doc.pcb!.zones).toEqual([])
+    await expect(run(doc, k, 'remove_zones', {})).rejects.toThrow(/give numbers/)
+    expect((await runSummary(doc, k, 'remove_zones', { net: 'GND' })).summary).toMatch(/no pour on net "GND"/)
     await expect(run(doc, k, 'add_zone', { net: 'NOPE', layer: 'F.Cu' })).rejects.toThrow(/no net "NOPE"/)
 
     // A pour with a small clearance still keeps the other net's (larger) class clearance, as DRC asks.

@@ -4,13 +4,10 @@
 
 import { z } from 'zod'
 
-import { type Doc, type Motion, normalizeDoc } from './doc'
+import { type Doc, type Motion, cloneDoc } from './doc'
 import { define } from './registry'
 import { expr, featureRef, ident, vec3 } from './schema'
 
-function clone(doc: Doc): Doc {
-  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
-}
 
 const v3n = z.tuple([z.number(), z.number(), z.number()])
 
@@ -69,7 +66,7 @@ define({
     { physics: { bodies: [{ name: 'ball', density: 7.8, restitution: 0.4 }] } },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const m: Motion = { ...(next.motion ?? {}) }
     for (const key of ['drive', 'joints', 'physics'] as const) {
       const v = a[key]

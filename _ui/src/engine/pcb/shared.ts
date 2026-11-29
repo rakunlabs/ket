@@ -1,11 +1,9 @@
 // Helpers shared by the PCB commands: document access, parts by ref, pins by name, net tidying.
 
 import type { Component, Doc, Pcb } from '../doc'
-import { normalizeDoc } from '../doc'
+import { cloneDoc } from '../doc'
 
-export function clone(doc: Doc): Doc {
-  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
-}
+export const clone = cloneDoc
 
 export function pcbOf(doc: Doc): Pcb {
   if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')

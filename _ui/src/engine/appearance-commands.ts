@@ -6,13 +6,10 @@
 
 import { z } from 'zod'
 
-import { type Decal, type Doc, type Material, findFeature, normalizeDoc } from './doc'
+import { type Decal, type Doc, type Material, cloneDoc, findFeature } from './doc'
 import { define } from './registry'
 import { expr, featureRef, ident, vec2, vec3 } from './schema'
 
-function clone(doc: Doc): Doc {
-  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
-}
 
 function compact<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T
@@ -99,7 +96,7 @@ define({
     { name: 'grip', color: '#202020', roughness: 0.9, uv: { projection: 'cylindrical', axis: 'Z', scale: 2 }, maps: { normal: { pattern: 'knurl', strength: 0.9 }, displacement: { pattern: 'knurl', strength: 0.15 } } },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     next.materials ??= []
     const i = next.materials.findIndex((m) => m.name === a.name)
     const base: Partial<Material> = a.preset ? JSON.parse(JSON.stringify(PRESETS[a.preset])) : i >= 0 ? next.materials[i] : {}
@@ -125,7 +122,7 @@ define({
   }),
   examples: [{ names: ['base', 'lid'], material: 'case_alu' }],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     if (a.material !== null && !next.materials?.some((m) => m.name === a.material)) {
       throw new Error(`no material "${a.material}"; materials are: ${next.materials?.map((m) => m.name).join(', ') || '(none; create one with set_material)'}`)
     }
@@ -148,7 +145,7 @@ define({
   description: 'Delete materials; bodies that used them go back to their plain color.',
   args: z.object({ names: z.array(ident).min(1) }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     for (const n of a.names) if (!next.materials?.some((m) => m.name === n)) throw new Error(`no material "${n}"`)
     const drop = new Set(a.names)
     next.materials = (next.materials ?? []).filter((m) => !drop.has(m.name))
@@ -202,7 +199,7 @@ define({
     if (!a.text && !a.image) throw new Error('give text or image')
     if (a.text && a.image) throw new Error('give text or image, not both; use two decals')
     if (!a.normal.some((v) => v !== 0)) throw new Error('normal must not be [0, 0, 0]')
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     if (!findFeature(next, a.target)) throw new Error(`no feature "${a.target}"; features are: ${next.features.map((f) => f.name).join(', ') || '(none)'}`)
     next.decals ??= []
     const { replace, ...rest } = a
@@ -226,7 +223,7 @@ define({
     replace: z.boolean().optional(),
   }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     next.decals ??= []
     for (const [k, item] of a.decals.entries()) {
       const r = decalArgs.safeParse({ ...a.defaults, ...item })
@@ -252,7 +249,7 @@ define({
   args: z.object({ names: z.array(ident).optional(), target: featureRef.optional() }),
   apply(doc, a) {
     if (!a.names?.length && !a.target) throw new Error('give names or target')
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const before = next.decals?.length ?? 0
     for (const n of a.names ?? []) if (!next.decals?.some((d) => d.name === n)) throw new Error(`no decal "${n}"`)
     const drop = new Set(a.names ?? [])
@@ -280,7 +277,7 @@ define({
   }),
   examples: [{ steps: [{ names: ['lid'], offset: [0, 0, 30] }, { names: ['board', 'part_*'], offset: [0, 0, 15] }] }],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const known = new Set([...next.features.map((f) => f.name), 'board', ...(next.pcb?.components ?? []).map((c) => `part_${c.ref}`)])
     for (const st of a.steps)
       for (const n of st.names) {

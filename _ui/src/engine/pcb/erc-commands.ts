@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { Doc } from '../doc'
+import { type Doc, cloneDoc } from '../doc'
 import { define } from '../registry'
 import { resolvePin } from './commands'
 import { electricalCheck } from './erc'
@@ -11,7 +11,7 @@ define({
   args: z.object({ rules: z.array(z.object({ pin: z.string(), type: z.enum(['input', 'output', 'bidirectional', 'passive', 'power_in', 'power_out', 'open_drain', 'no_connect']).nullable(), required: z.boolean().optional() })).min(1).max(1024) }),
   apply(doc, a) {
     if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
-    const next = JSON.parse(JSON.stringify(doc)) as Doc
+    const next = cloneDoc(doc)
     for (const rule of a.rules) {
       if (rule.type === 'no_connect' && rule.required) throw new Error(`${rule.pin}: no_connect cannot be required; choose a real electrical type or remove required`)
       const dot = rule.pin.indexOf('.')

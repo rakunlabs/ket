@@ -907,6 +907,15 @@ export function normalizeDoc(doc: Doc): Doc {
   return doc
 }
 
+/**
+ * A deep copy of the document for a command to change. JSON, not
+ * structuredClone: the doc may be a Svelte state proxy, and it is plain
+ * data by design.
+ */
+export function cloneDoc(doc: Doc): Doc {
+  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
+}
+
 /** Sketches a feature uses. */
 export function sketchesOf(f: Feature): string[] {
   if ((f.type === 'extrude' || f.type === 'revolve' || f.type === 'sweep') && f.sketch) return [f.sketch]

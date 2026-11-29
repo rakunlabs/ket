@@ -1,13 +1,13 @@
 import { z } from 'zod'
 
-import { normalizeDoc, type Doc } from '../doc'
+import { cloneDoc, type Doc } from '../doc'
 import { define } from '../registry'
 import { expr, ident, vec2 } from '../schema'
 import { bitmapRegions, MASK_COLORS, textRegions } from './artwork'
 
 function edit(doc: Doc) {
   if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
-  const next = normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
+  const next = cloneDoc(doc)
   return { next, pcb: next.pcb! }
 }
 

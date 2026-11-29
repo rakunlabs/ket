@@ -238,14 +238,23 @@ define({
   name: 'remove_zones',
   group: 'pcb',
   kind: 'mutate',
-  description: 'Remove copper pours by number (1-based, as get_board lists them), or all of a net.',
-  args: z.object({ numbers: z.array(z.number().int().positive()).optional(), net: z.string().optional() }),
+  description: 'Remove copper pours by number (1-based, as get_board lists them), or all of a net, or all of them.',
+  args: z.object({ numbers: z.array(z.number().int().positive()).optional(), net: z.string().optional(), all: z.boolean().optional() }),
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const before = (pcb.zones ?? []).length
-    pcb.zones = (pcb.zones ?? []).filter((zn, i) => !(a.numbers?.includes(i + 1) || (a.net && zn.net === a.net)))
-    return { doc: next, summary: `removed ${before - pcb.zones.length} pour(s)` }
+    const zones = pcb.zones ?? []
+    if (!a.all && !a.numbers?.length && !a.net) throw new Error('give numbers (from get_board zones), net, or all: true')
+    const bad = (a.numbers ?? []).filter((n) => n > zones.length)
+    if (bad.length) throw new Error(`no pour ${bad.join(', ')}; there are ${zones.length}`)
+    const before = zones.length
+    pcb.zones = a.all ? [] : zones.filter((zn, i) => !(a.numbers?.includes(i + 1) || (a.net && zn.net === a.net)))
+    const removed = before - pcb.zones.length
+    if (!removed && a.net) {
+      const nets = [...new Set(zones.map((zn) => zn.net))]
+      return { doc: next, summary: `no pour on net "${a.net}"; pours are on: ${nets.join(', ') || '(none)'}` }
+    }
+    return { doc: next, summary: `removed ${removed} pour(s)` }
   },
 })
 

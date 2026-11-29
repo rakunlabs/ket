@@ -10978,7 +10978,7 @@
       "name": "remove_zones",
       "group": "pcb",
       "kind": "mutate",
-      "description": "Remove copper pours by number (1-based, as get_board lists them), or all of a net.",
+      "description": "Remove copper pours by number (1-based, as get_board lists them), or all of a net, or all of them.",
       "schema": {
         "type": "object",
         "properties": {
@@ -10992,6 +10992,9 @@
           },
           "net": {
             "type": "string"
+          },
+          "all": {
+            "type": "boolean"
           }
         }
       }

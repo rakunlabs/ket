@@ -7,7 +7,7 @@
 
 import { z } from 'zod'
 
-import { type Doc, type Feature, inputsOf } from './doc'
+import { type Doc, type Feature, cloneDoc, inputsOf } from './doc'
 import { namesIn } from './expr'
 import { readProjectFile, PROJECT_FILE_LIMIT } from './project-file'
 import { define } from './registry'
@@ -95,7 +95,7 @@ export function insertBlock(doc: Doc, block: Doc, prefix: string, offset: [numbe
   clash('part', refs.values(), (doc.pcb?.components ?? []).map((c) => c.ref))
   for (const v of [...params.values(), ...feats.values(), ...sketches.values()]) if (!ident.test(v)) throw new Error(`"${v}" is not a valid name; use a prefix of letters, digits and _`)
 
-  const next = structuredClone(doc)
+  const next = cloneDoc(doc)
   const pin = (s: string) => {
     const i = s.indexOf('.')
     return i < 0 ? s : `${refs.get(s.slice(0, i)) ?? s.slice(0, i)}${s.slice(i)}`

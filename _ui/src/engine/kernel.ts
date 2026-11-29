@@ -61,6 +61,8 @@ interface CacheEntry {
 export class Kernel {
   /** @internal */
   cache = new Map<string, CacheEntry>()
+  /** Counts build keys that could not be computed (see build). */
+  private uncached = 0
   private meshCache = new Map<string, MeshData>()
   private params = new Map<string, number>()
   /** @internal */
@@ -371,6 +373,7 @@ export class Kernel {
       // The key covers the definition with parameters substituted and the
       // keys of the inputs, so any upstream change rebuilds this feature.
       let key: string
+      let keyError: string | undefined
       try {
         const sk = sketchesOf(f).map((n) => doc.sketches.find((x) => x.name === n))
         // A gear's place depends on the gears it follows: key on its solved state.
@@ -383,7 +386,10 @@ export class Kernel {
         const bk = bp instanceof Error ? bp.message : bp ? [bp.part?.part, bp.pose] : undefined
         key = JSON.stringify([f, this.usedParams(f), sk, gk, mk, bk]) + '|' + inputs.filter((i) => f.type !== 'brick').map((i) => keys.get(i)).join('|')
       } catch (e) {
-        key = String(Math.random())
+        // A key that never matches: this feature and everything after it
+        // rebuild every time. Say why, so it does not go unnoticed.
+        key = `uncached:${++this.uncached}`
+        keyError = `not cached, it rebuilds on every change (${kernelMessage(e)})`
       }
 
       const cached = this.cache.get(f.name)
@@ -400,6 +406,7 @@ export class Kernel {
       const t0 = Date.now()
       try {
         const warnings: string[] = []
+        if (keyError) warnings.push(keyError)
         shape = this.make(f, warnings)
         status = this.describe(f, shape, warnings)
         const placed = f.type === 'brick' ? this.bricks.get(f.name) : undefined

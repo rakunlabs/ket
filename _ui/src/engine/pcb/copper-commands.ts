@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { type Doc, COPPER_LAYERS, copperLayersOf } from '../doc'
+import { type Doc, COPPER_LAYERS, cloneDoc, copperLayersOf } from '../doc'
 import { define } from '../registry'
 
 const point = z.tuple([z.number().finite(), z.number().finite()])
@@ -31,7 +31,7 @@ define({
   apply(doc, a) {
     if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
     if (!a.tracks.length && !a.vias.length && !a.remove_tracks.length && !a.remove_vias.length) throw new Error('no copper edits supplied; use get_copper and specify tracks/vias or removals')
-    const next = JSON.parse(JSON.stringify(doc)) as Doc, pcb = next.pcb!
+    const next = cloneDoc(doc), pcb = next.pcb!
     for (const [kind, changes, removals, items] of [['track', a.tracks, a.remove_tracks, pcb.tracks], ['via', a.vias, a.remove_vias, pcb.vias]] as const) {
       const all = [...changes.map((c) => c.number), ...removals]
       if (new Set(all).size !== all.length) throw new Error(`${kind} numbers are duplicated or both edited and removed; specify each original number once`)

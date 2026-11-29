@@ -6,6 +6,7 @@
 import { z } from 'zod'
 
 import type { Doc, Sketch, SketchConstraint, SketchEntity, SketchPoint } from './doc'
+import { cloneDoc } from './doc'
 import { define } from './registry'
 import { expr, featureRef, ident, plane, selector, vec2 } from './schema'
 import { CONSTRAINT_KINDS, summarizeConstraint } from './sketch'
@@ -98,11 +99,6 @@ function toConstraint(c: z.infer<typeof constraint>, i: number): SketchConstrain
   return out as SketchConstraint
 }
 
-function clone(doc: Doc): Doc {
-  const d = JSON.parse(JSON.stringify(doc)) as Doc
-  if (!d.sketches) d.sketches = []
-  return d
-}
 
 function getSketch(doc: Doc, name: string): Sketch {
   const s = doc.sketches.find((x) => x.name === name)
@@ -177,7 +173,7 @@ define({
     },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     if (!a.plane && !a.on) throw new Error('give a plane (XY, XZ or YZ) or on: { feature, face } to sketch on a face')
     if (a.on && !next.features.some((f) => f.name === a.on!.feature)) throw new Error(`on.feature: no feature "${a.on.feature}"; features are: ${next.features.map((f) => f.name).join(', ') || '(none yet)'}`)
     const s: Sketch = {
@@ -252,7 +248,7 @@ define({
     { sketch: 'bracket', constraints: [{ kind: 'fix', point: 'o', x: 0, y: 0 }] },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const s = getSketch(next, a.sketch)
     const before = s.constraints.length
     for (const p of a.points ?? []) s.points.push(p as SketchPoint)
@@ -385,7 +381,7 @@ define({
     constraints: z.array(z.number().int().positive()).optional().describe('1-based constraint numbers'),
   }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const s = getSketch(next, a.sketch)
     const drop = new Set(a.ids ?? [])
     for (const id of drop) {
@@ -415,7 +411,7 @@ define({
   description: 'Delete a sketch. Fails while a feature uses it.',
   args: z.object({ name: z.string() }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     getSketch(next, a.name)
     const users = next.features.filter((f) => (f as { sketch?: string }).sketch === a.name).map((f) => f.name)
     if (users.length) throw new Error(`sketch ${a.name} is used by ${users.join(', ')}; delete or change them first`)

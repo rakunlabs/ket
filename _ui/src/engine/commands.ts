@@ -4,7 +4,7 @@
 
 import { z } from 'zod'
 
-import { type Doc, type Feature, dependsOn, findFeature, inputsOf, normalizeDoc, refsOf, sketchesOf, withConfiguration } from './doc'
+import { type Doc, type Feature, cloneDoc, dependsOn, findFeature, inputsOf, refsOf, sketchesOf, withConfiguration } from './doc'
 import { namesIn, num } from './expr'
 import { pruneLDrawFiles } from './ldraw-files'
 import { define, applyOp } from './registry'
@@ -17,14 +17,9 @@ const replace = z
 
 const anchor = z.enum(['min', 'center', 'max'])
 
-function clone(doc: Doc): Doc {
-  // JSON, not structuredClone: the doc may be a Svelte state proxy, and it
-  // is plain data by design.
-  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
-}
 
 export function upsert(doc: Doc, f: Feature, replaceIt: boolean | undefined): { doc: Doc; summary: string } {
-  const next = clone(doc)
+  const next = cloneDoc(doc)
   for (const s of sketchesOf(f)) {
     if (!next.sketches.some((x) => x.name === s)) {
       throw new Error(`sketch "${s}" does not exist; sketches are: ${next.sketches.map((x) => x.name).join(', ') || '(none yet; create one with sketch)'}`)
@@ -105,7 +100,7 @@ define({
     },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const changed: string[] = []
     for (const p of a.parameters) {
       const entry = compact({ name: p.name, expr: p.expr, unit: p.unit, description: p.description })
@@ -125,7 +120,7 @@ define({
   description: 'Delete parameters. Fails while a parameter, feature or check still uses one of them.',
   args: z.object({ names: z.array(z.string()).min(1) }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const drop = new Set(a.names)
     const users: string[] = []
     const scan = (owner: string, v: unknown) => {
@@ -166,7 +161,7 @@ define({
   }),
   examples: [{ name: 'large', values: { board_w: 80, wall: 2.4 }, note: 'Bigger board, thicker walls' }],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const unknown = Object.keys(a.values).filter((k) => !next.parameters.some((p) => p.name === k))
     if (unknown.length) throw new Error(`no parameter ${unknown.join(', ')}; a configuration only overrides existing parameters (add them with set_parameters first)`)
     next.configurations ??= []
@@ -187,7 +182,7 @@ define({
   description: 'Build the design with a configuration (its values replace the base parameters), or with the base parameters when name is omitted. Everything rebuilds: features, the board, checks. Exports use it too.',
   args: z.object({ name: z.string().optional().describe('Configuration name; omit for the base parameters') }),
   apply(doc, a) {
-    const next = withConfiguration(clone(doc), a.name)
+    const next = withConfiguration(cloneDoc(doc), a.name)
     return { doc: next, summary: a.name ? `building with configuration ${a.name}` : 'building with the base parameters' }
   },
 })
@@ -199,7 +194,7 @@ define({
   description: 'Delete configurations. When the active one goes, the design builds with the base parameters again.',
   args: z.object({ names: z.array(z.string()).min(1) }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const missing = a.names.filter((n) => !next.configurations?.some((c) => c.name === n))
     if (missing.length) throw new Error(`no configuration ${missing.join(', ')}`)
     next.configurations = next.configurations!.filter((c) => !a.names.includes(c.name))
@@ -224,7 +219,7 @@ define({
   }),
   examples: [{ name: 'top_print', bodies: ['front_shell', 'eye_cap_l', 'eye_cap_r'], note: 'orange shell with clear eyes, printed together' }],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const known = new Set([...next.features.map((f) => f.name), ...(next.pcb ? ['board', ...next.pcb.components.map((c) => `part_${c.ref}`)] : [])])
     const unknown = a.bodies.filter((b) => !known.has(b))
     if (unknown.length) throw new Error(`no body ${unknown.join(', ')}; get_document lists the bodies`)
@@ -247,7 +242,7 @@ define({
   description: 'Delete body groups by name. The bodies stay.',
   args: z.object({ names: z.array(z.string()).min(1) }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const missing = a.names.filter((n) => !next.groups?.some((g) => g.name === n))
     if (missing.length) throw new Error(`no group ${missing.join(', ')}; groups are: ${next.groups?.map((g) => g.name).join(', ') || '(none)'}`)
     next.groups = next.groups!.filter((g) => !a.names.includes(g.name))
@@ -755,7 +750,7 @@ define({
   }),
   examples: [{ name: 'case_body', set: { size: ['case_w', 'case_d', 30] } }],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     let i = next.features.findIndex((f) => f.name === a.name)
     if (i < 0) throw new Error(`no feature "${a.name}"; features are: ${next.features.map((f) => f.name).join(', ') || '(none)'}`)
     if ('type' in a.set || 'name' in a.set) throw new Error('set cannot change type or name; use rename_feature or the feature command with replace: true')
@@ -821,7 +816,7 @@ define({
   examples: [{ names: ['case_body'], opacity: 0.3 }, { names: ['button_cap'], color: '#d6a100' }],
   apply(doc, a) {
     if (a.color === undefined && a.opacity === undefined) throw new Error('set color, opacity or both (null resets one)')
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     for (const n of a.names) {
       const i = next.features.findIndex((f) => f.name === n)
       if (i < 0) throw new Error(`no feature "${n}"; features are: ${next.features.map((f) => f.name).join(', ') || '(none)'}`)
@@ -849,7 +844,7 @@ define({
     keep_checks: z.boolean().optional().describe('Leave checks, decals and groups on the old name (the body that will replace it), default false'),
   }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     if (!findFeature(next, a.name)) throw new Error(`no feature "${a.name}"`)
     if (findFeature(next, a.to)) throw new Error(`"${a.to}" exists already`)
     const ren = (n: string) => (n === a.name ? a.to : n)
@@ -891,7 +886,7 @@ define({
   description: 'Delete features. Fails while another feature or a check uses one of them, unless cascade is true (then the users are deleted too).',
   args: z.object({ names: z.array(featureRef).min(1), cascade: z.boolean().optional() }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const drop = new Set(a.names)
     for (const n of a.names) if (!findFeature(next, n)) throw new Error(`no feature "${n}"`)
     // Grow the set with every feature that (transitively) uses a dropped one.
@@ -952,7 +947,7 @@ define({
     },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     for (const c of a.checks) {
       const i = next.checks.findIndex((x) => x.name === c.name)
       if (i >= 0) next.checks[i] = compact(c) as never
@@ -969,7 +964,7 @@ define({
   description: 'Delete design checks by name.',
   args: z.object({ names: z.array(z.string()).min(1) }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const missing = a.names.filter((n) => !next.checks.some((c) => c.name === n))
     if (missing.length) throw new Error(`no check ${missing.join(', ')}`)
     next.checks = next.checks.filter((c) => !a.names.includes(c.name))
@@ -984,7 +979,7 @@ define({
   description: 'Set the design brief: what is being built and the key requirements, in a few lines. It is shown to every agent that opens the project.',
   args: z.object({ description: z.string() }),
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     next.meta = { ...next.meta, description: a.description }
     return { doc: next, summary: 'updated description' }
   },

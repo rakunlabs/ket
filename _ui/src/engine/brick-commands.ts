@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { BRICK_CATALOG, BRICK_CATEGORIES, searchCatalog } from './brick-catalog'
 import { brickColor, codeColor } from './brick-colors'
 import { assemblies, bundleOf, connectorNames, connects, findJoints, ldrModel, readMechanism, type Placed } from './bricks'
-import { type Doc, type Feature, findFeature, inputsOf, normalizeDoc } from './doc'
+import { type Doc, type Feature, cloneDoc, findFeature, inputsOf } from './doc'
 import { LDRAW_ATTRIBUTION, cleanRef, connectorSummary, ldrawPart } from './ldraw'
 import type { Connector, LDrawPart } from './ldraw'
 import { pruneLDrawFiles } from './ldraw-files'
@@ -17,9 +17,6 @@ import { define } from './registry'
 import { common, expr, featureRef, placement, vec3 } from './schema'
 import { compact, upsert } from './commands'
 
-function clone(doc: Doc): Doc {
-  return normalizeDoc(JSON.parse(JSON.stringify(doc)) as Doc)
-}
 
 const partNumber = z
   .string()
@@ -135,7 +132,7 @@ define({
     return { ...a, part, files }
   },
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const part = a.part.toLowerCase().replace(/\.dat$/, '')
     if (a.files && Object.keys(a.files).length) next.ldraw = { files: { ...(next.ldraw?.files ?? {}), ...a.files } }
     if (next.ldraw?.files[`parts/${part}.dat`] === undefined) throw new Error(`add_brick needs the part files of ${part}; call it through Ket so the part is fetched`)
@@ -185,7 +182,7 @@ define({
     { name: 'wall_1', color: 'Blue' },
   ],
   apply(doc, a) {
-    const next = clone(doc)
+    const next = cloneDoc(doc)
     const i = next.features.findIndex((f) => f.name === a.name)
     const f = next.features[i]
     if (!f || f.type !== 'brick') throw new Error(`no brick "${a.name}"; bricks are: ${next.features.filter((x) => x.type === 'brick').map((x) => x.name).join(', ') || '(none)'}`)
