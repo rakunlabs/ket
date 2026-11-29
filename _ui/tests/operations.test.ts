@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest'
 
-import { applyOp, emptyDoc, localKernel, prepareOperation, replayOperations, type Op } from '../src/engine'
+import { applyOp, emptyDoc, localKernel, mutationReport, prepareOperation, replayOperations, touchedNames, type Op } from '../src/engine'
 import { Kernel } from '../src/engine/kernel'
 import './setup'
 
 describe('AI operation boundaries', () => {
+  it('reports the features an op names, also through names and batch steps', () => {
+    const op: Op = { cmd: 'batch', args: { steps: [{ cmd: 'box', args: { name: 'a' } }, { cmd: 'set_appearance', args: { names: ['b', 'c'] } }] } }
+    expect([...touchedNames(op)].sort()).toEqual(['a', 'b', 'c'])
+    const doc = applyOp(applyOp(emptyDoc(), { cmd: 'box', args: { name: 'a', size: [10, 10, 10] } }).doc, { cmd: 'box', args: { name: 'b', size: [5, 5, 5] } }).doc
+    const build = new Kernel().build(doc)
+    const r = mutationReport('ok', 2, build, { cmd: 'set_appearance', args: { names: ['b'], color: '#ff0000' } })
+    expect(r.features?.map((f) => f.name)).toEqual(['b'])
+    expect(r.ok).toBe(true)
+    expect(mutationReport('x', 1, undefined, op)).toMatchObject({ ok: false, error: /failed to build/ })
+  })
+
   it('prepares dependent steps against the preceding scratch document', async () => {
     const doc = emptyDoc(), kernel = new Kernel()
     const kernelFor = (d: typeof doc) => localKernel(kernel, d)

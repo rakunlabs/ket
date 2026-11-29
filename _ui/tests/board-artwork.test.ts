@@ -132,6 +132,14 @@ describe('PCB colors and printed artwork', () => {
     expect(rules.some((v) => v.rule === 'silk_to_pad' && v.objects?.includes('pad_logo'))).toBe(true)
     expect(rules.some((v) => v.rule === 'silk_to_edge' && v.objects?.includes('edge_logo'))).toBe(true)
     expect(rules.some((v) => v.rule === 'silk_to_hole' && v.objects?.includes('hole_logo'))).toBe(true)
+    // run_drc rules: only the artwork checks, as the board appearance panel asks.
+    const k = new Kernel()
+    k.build(doc)
+    const def = command('run_drc')!
+    const silk = (await def.run!({ doc, kernel: localKernel(k, doc) }, parseArgs(def, { rules: ['silk_'] }) as never)) as { violations: { rule: string }[]; unrouted?: string[] }
+    expect(silk.violations.length).toBeGreaterThanOrEqual(3)
+    expect(silk.violations.every((v) => v.rule.startsWith('silk_'))).toBe(true)
+    expect(silk.unrouted).toBeUndefined()
     doc = await run(doc, 'update_board_artwork', { name: 'pad_logo', side: 'bottom' })
     expect(board(doc, true).drc!.some((v) => v.rule === 'silk_to_pad' && v.objects?.includes('pad_logo'))).toBe(false)
   })

@@ -100,6 +100,9 @@ define({
       }
     }
     target.objects = [...new Set([...target.objects, ...problem.objects.filter((o) => ctx.doc.pcb?.components.some((c) => c.ref === o)).map((o) => `part_${o}`)])]
+    target.select = target.view === 'pcb'
+      ? target.objects.map((o) => o.replace(/^part_/, '').split('.')[0]).find((o) => ctx.doc.pcb?.components.some((c) => c.ref === o))
+      : target.objects.find((o) => ctx.doc.features.some((f) => f.name === o) || o === 'board' || o.startsWith('part_'))
     ctx.focus?.(target)
     return { ok: true, focused: !!ctx.focus, target, problem }
   },

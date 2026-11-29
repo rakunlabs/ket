@@ -1,5 +1,6 @@
 <script lang="ts">
   import { RefreshCw, X } from '@lucide/svelte'
+  import { untrack } from 'svelte'
 
   import type { Session } from '../lib/session.svelte'
 
@@ -32,23 +33,28 @@
   let busy = $state(false)
   let error = $state('')
 
+  // Only the newest request may show its answer: an older one can come back later.
+  let request = 0
   async function load() {
+    const mine = ++request
     busy = true
     error = ''
     try {
-      bom = (await session.run('check_bom', { boards })) as Bom
+      const out = (await session.run('check_bom', { boards })) as Bom
+      if (mine === request) bom = out
     } catch (e) {
-      error = (e as Error).message
+      if (mine === request) error = (e as Error).message
     } finally {
-      busy = false
+      if (mine === request) busy = false
     }
   }
 
-  // Reload when the parts change.
+  // Reload when the parts change (not on each keystroke in boards: that
+  // reloads on change).
   const partsKey = $derived(JSON.stringify(session.doc.pcb?.components.map((c) => [c.ref, c.lcsc]) ?? []))
   $effect(() => {
     void partsKey
-    void load()
+    untrack(() => void load())
   })
 
   const usd = (v: number | undefined, d = 2) => (v === undefined ? '—' : `$${v.toFixed(d)}`)

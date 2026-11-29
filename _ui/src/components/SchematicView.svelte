@@ -107,7 +107,10 @@
     }
     const ro = new ResizeObserver(() => (size = { w: host.clientWidth, h: host.clientHeight }))
     ro.observe(host)
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      session.schematicRenderer = undefined
+    }
   })
 
   export function frame() {
@@ -126,8 +129,11 @@
       view = fitSch(sch, size.w, size.h)
     }
     const dpr = window.devicePixelRatio || 1
-    canvas.width = size.w * dpr
-    canvas.height = size.h * dpr
+    // Setting the size clears and reallocates the canvas: only when it changed.
+    if (canvas.width !== Math.round(size.w * dpr) || canvas.height !== Math.round(size.h * dpr)) {
+      canvas.width = Math.round(size.w * dpr)
+      canvas.height = Math.round(size.h * dpr)
+    }
     if (!view) view = fitSch(sch, size.w, size.h)
     const ctx = canvas.getContext('2d')!
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)

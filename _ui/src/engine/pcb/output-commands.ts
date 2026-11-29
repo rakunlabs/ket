@@ -88,14 +88,16 @@ define({
   kind: 'query',
   description:
     "Design rule check against JLCPCB's standard capabilities: parts inside the outline and not overlapping, track width, clearance and shorts between nets, copper to edge, drills and hole spacing, printed artwork to exposed pads/edges/holes, plus unrouted nets. Each violation names the objects and the measured value. Fine artwork details still need manufacturer DFM review.",
-  args: z.object({}),
-  async run(ctx) {
+  args: z.object({
+    rules: z.array(z.string().min(1)).max(50).optional().describe('Only violations whose rule starts with one of these, e.g. ["silk_"] for the artwork checks or ["clearance", "short"]; unrouted nets are then left out'),
+  }),
+  async run(ctx, a) {
     const st = await ctx.kernel.board({ drc: true })
     if (!st) throw new Error(NO_BOARD)
-    const v = st.drc!
+    const v = a.rules?.length ? st.drc!.filter((x) => a.rules!.some((r) => x.rule.startsWith(r))) : st.drc!
     const byRule: Record<string, number> = {}
     for (const x of v) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
-    const unrouted = st.ratsnest.unrouted
+    const unrouted = a.rules?.length ? [] : st.ratsnest.unrouted
     return {
       ok: v.length === 0 && unrouted.length === 0,
       summary: `${v.length} violation(s)${unrouted.length ? `, ${unrouted.length} unrouted net(s)` : ''}; routed ${st.ratsnest.routed}/${st.ratsnest.total} nets`,

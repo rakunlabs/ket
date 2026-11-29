@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Bot, ChevronLeft, Download, Focus, Redo2, Undo2, Upload } from '@lucide/svelte'
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
 
   import Chat from '../components/Chat.svelte'
   import AccountMenu from '../components/AccountMenu.svelte'
@@ -61,13 +61,14 @@
   let schView = $state<SchematicView>()
   const modes = ['3d', 'pcb', 'sch'] as const
 
+  // Only a new focus target switches the view and selection, not a rebuild.
   $effect(() => {
     const target = session.focusTarget
     if (!target) return
-    mode = target.view
-    session.selected = target.view === 'pcb'
-      ? target.objects.map((o) => o.replace(/^part_/, '').split('.')[0]).find((o) => session.doc.pcb?.components.some((c) => c.ref === o))
-      : target.objects.find((o) => session.build?.bodies.includes(o))
+    untrack(() => {
+      mode = target.view
+      session.selected = target.select
+    })
   })
 
   function requestRepair(problem: DesignProblem) {

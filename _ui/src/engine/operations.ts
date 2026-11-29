@@ -1,5 +1,6 @@
 // Shared execution boundaries for the browser, agents, imports and tests.
 import { emptyDoc, type Doc } from './doc'
+import type { BuildResult } from './kernel/types'
 import { applyOp, command, parseArgs, type Ctx, type KernelAPI, type Op } from './registry'
 
 export function requireHealthyHistory(ctx: Pick<Ctx, 'recovery'>) {
@@ -66,4 +67,36 @@ export function replayOperations(operations: { seq: number; op: Op }[], head: nu
   }
   if (!failure && lastGood < head) failure = { seq: lastGood + 1, cmd: '(missing)', error: `missing operation ${lastGood + 1}; reload the project history`, last_good_seq: lastGood }
   return { doc, summaries, failure, trail }
+}
+
+/** Feature names an op names directly (name, names), in every step of a batch. */
+export function touchedNames(op: Op): Set<string> {
+  const out = new Set<string>()
+  const steps = op.cmd === 'batch' ? ((op.args as { steps?: { args?: unknown }[] })?.steps ?? []) : [{ args: op.args }]
+  for (const s of steps) {
+    const a = s.args as { name?: unknown; names?: unknown } | undefined
+    if (typeof a?.name === 'string') out.add(a.name)
+    if (Array.isArray(a?.names)) for (const n of a.names) if (typeof n === 'string') out.add(n)
+  }
+  return out
+}
+
+/** The answer of a mutation: what changed and how the model builds now. */
+export function mutationReport(summary: string, seq: number, build: BuildResult | undefined, op: Op) {
+  if (!build) return { ok: false, change: summary, seq, error: 'the kernel failed to build' }
+  const touched = touchedNames(op)
+  const failed = build.features.filter((f) => !f.ok)
+  const others = build.features.filter((f) => f.warnings?.length && !touched.has(f.name))
+  return {
+    ok: build.ok,
+    change: summary,
+    seq,
+    parameter_error: build.parameterError,
+    features: build.features
+      .filter((f) => touched.has(f.name))
+      .map((f) => ({ name: f.name, ok: f.ok, bbox: f.bbox, volume: f.volume, error: f.error, warnings: f.warnings })),
+    failed: failed.length ? failed.map((f) => ({ name: f.name, error: f.error })) : undefined,
+    warnings: others.length ? others.map((f) => ({ name: f.name, warnings: f.warnings })) : undefined,
+    bodies: build.bodies,
+  }
 }

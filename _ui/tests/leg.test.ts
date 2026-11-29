@@ -75,3 +75,34 @@ describe('route_leg', () => {
     expect(end.note).toMatch(/the end \[-6,3\.1\] is too close to track 1 \(B\) on F\.Cu/)
   }, 60_000)
 })
+
+describe('route_start and commit_route', () => {
+  it('starts on a pad and lays the legs as joined tracks and vias', async () => {
+    const k = new Kernel()
+    let doc = await run(emptyDoc(), k, 'set_board', { outline: { rect: { w: 40, h: 20 } } })
+    doc = await run(doc, k, 'add_component', { footprint_name: '0603', ref: 'R1', at: [-12, 0] })
+    doc = await run(doc, k, 'add_component', { footprint_name: '0603', ref: 'R2', at: [12, 0] })
+    doc = await run(doc, k, 'set_net_class', { name: 'pwr', track: 0.5 })
+    doc = await run(doc, k, 'connect', { nets: [{ name: 'A', class: 'pwr', pins: ['R1.2', 'R2.1'] }] })
+    k.build(doc)
+    const b = k.boardState(doc)!.board
+    const p1 = b.pads.find((p) => p.ref === 'R1' && p.pin === '2')!.center
+    const p2 = b.pads.find((p) => p.ref === 'R2' && p.pin === '1')!.center
+
+    const s = await query(doc, k, 'route_start', { at: [p1.x + 0.1, p1.y] })
+    expect(s).toMatchObject({ ok: true, net: 'A', pad: 'R1.2', at: [p1.x, p1.y], layer: 'F.Cu', width: 0.5 })
+    expect((await query(doc, k, 'route_start', { at: [0, 8] })).ok).toBe(false)
+
+    const legs = [
+      { layer: 'F.Cu', points: [[p1.x, p1.y], [0, p1.y]] },
+      { layer: 'F.Cu', points: [[0, p1.y], [0, 4]] },
+      { layer: 'B.Cu', points: [[0, 4], [p2.x, 4], [p2.x, p2.y]] },
+    ]
+    await expect(run(doc, k, 'commit_route', { net: 'NOPE', legs })).rejects.toThrow(/no net "NOPE"; nets are: A/)
+    doc = await run(doc, k, 'commit_route', { net: 'A', legs, vias: [[0, 4]] })
+    const pcb = doc.pcb!
+    expect(pcb.tracks.map((t) => [t.layer, t.points.length, t.width])).toEqual([['F.Cu', 3, 0.5], ['B.Cu', 3, 0.5]])
+    expect(pcb.vias).toHaveLength(1)
+    expect(pcb.vias[0]).toMatchObject({ net: 'A', at: [0, 4] })
+  }, 60_000)
+})

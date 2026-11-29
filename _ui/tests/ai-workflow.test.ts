@@ -101,5 +101,15 @@ describe('AI diagnose → preview → repair → verify', () => {
     expect(result.focused).toBe(true)
     expect(target).toMatchObject({ view: 'pcb', at: [100, 100] })
     await expect(query(doc, 'focus_problem', { id: 'old' })).rejects.toThrow(/no longer exists/)
+
+    // A part outside the board: the view selects the part by its ref.
+    const parts = applyOp(emptyDoc(), await prepareOperation(ctxFor(emptyDoc()), { cmd: 'batch', args: { steps: [
+      { cmd: 'set_board', args: {} },
+      { cmd: 'add_component', args: { ref: 'R1', footprint_name: '0603', at: [200, 0] } },
+    ] } }, kernelFor)).doc
+    const off = (await query(parts, 'get_problems')).problems.find((p: any) => p.objects.includes('R1'))
+    expect(off).toBeTruthy()
+    await query(parts, 'focus_problem', { id: off.id }, { focus: (t) => { target = t } })
+    expect(target).toMatchObject({ view: 'pcb', select: 'R1' })
   })
 })

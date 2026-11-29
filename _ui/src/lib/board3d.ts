@@ -172,5 +172,9 @@ export function boardCopper(pcb: Pcb, st: BoardState): THREE.Group {
 }
 
 export function disposeCopper(g: THREE.Object3D) {
-  g.traverse((o) => (o as THREE.Mesh).geometry?.dispose())
+  g.traverse((o) => {
+    ;(o as THREE.Mesh).geometry?.dispose()
+    // Instance matrices live in their own GPU buffer.
+    if (o instanceof THREE.InstancedMesh) o.dispose()
+  })
 }

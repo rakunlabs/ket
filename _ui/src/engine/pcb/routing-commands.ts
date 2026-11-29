@@ -13,6 +13,8 @@ import { type FanoutPlan, planFanout } from './fanout'
 import { insideXY } from './geom2d'
 import { NO_BOARD, clone, netOf, notPrepared, pcbOf, requireNets } from './shared'
 
+const vec2n = z.tuple([z.number(), z.number()])
+
 // ── Copper ─────────────────────────────────────────────────────────────
 
 define({
@@ -73,6 +75,44 @@ define({
     return { doc: next, summary: `${span ? (span[0] === 'F.Cu' || span[1] === 'B.Cu' ? 'blind' : 'buried') : ''} via on ${a.net}${span ? ` (${span.join('–')})` : ''}`.trim() }
   },
 })
+
+define({
+  name: 'commit_route',
+  group: 'pcb',
+  kind: 'mutate',
+  description:
+    'Lay a hand-routed connection in one step: the legs planned with route_leg (each on one layer, in order) and the vias where the route changes layer. Consecutive legs on one layer join into one track. Width defaults to the net class; vias take the net class size. The board view commits interactive routing with this; check with run_drc.',
+  args: z.object({
+    net: z.string(),
+    legs: z.array(z.object({ layer: z.enum(COPPER_LAYERS), points: z.array(vec2n).min(2) })).min(1).max(1000),
+    vias: z.array(vec2n).max(1000).default([]),
+    width: z.number().positive().optional(),
+  }),
+  apply(doc, a) {
+    const next = clone(doc)
+    const pcb = pcbOf(next)
+    const net = netOf(pcb, a.net)
+    const all = copperLayersOf(pcb.layers)
+    const bad = [...new Set(a.legs.map((l) => l.layer).filter((l) => !all.includes(l)))]
+    if (bad.length) throw new Error(`${bad.join(', ')} is not on a ${pcb.layers}-layer board; layers are ${all.join(', ')}`)
+    const cls = pcb.classes.find((c) => c.name === net.class) ?? pcb.classes.find((c) => c.name === 'default') ?? DEFAULT_CLASS
+    const tracks = joinLegs(a.legs)
+    for (const t of tracks) pcb.tracks.push({ net: a.net, layer: t.layer, width: a.width ?? cls.track, points: t.points })
+    for (const at of a.vias) pcb.vias.push({ net: a.net, at, drill: cls.via_drill, diameter: cls.via_diameter })
+    return { doc: next, summary: `${tracks.length} track(s)${a.vias.length ? ` and ${a.vias.length} via(s)` : ''} on ${a.net}` }
+  },
+})
+
+/** Consecutive legs on one layer as one polyline (the shared point once). */
+export function joinLegs<L extends string>(legs: { layer: L; points: [number, number][] }[]): { layer: L; points: [number, number][] }[] {
+  const out: { layer: L; points: [number, number][] }[] = []
+  for (const l of legs) {
+    const last = out[out.length - 1]
+    if (last && last.layer === l.layer) last.points = [...last.points, ...l.points.slice(1)]
+    else out.push({ layer: l.layer, points: [...l.points] })
+  }
+  return out
+}
 
 define({
   name: 'stitch_vias',
@@ -282,7 +322,6 @@ function netsIn(pcb: Pcb, box: [[number, number], [number, number]], pads: { cen
   return [...out]
 }
 
-const vec2n = z.tuple([z.number(), z.number()])
 const region = z
   .tuple([vec2n, vec2n])
   .describe('A box [[x0, y0], [x1, y1]] on the board, mm: the nets with copper or pads in it')
@@ -480,7 +519,7 @@ define({
   group: 'pcb',
   kind: 'query',
   description:
-    'Plan one leg of a track for net on layer from a to b (board mm), around everything on the board, as the autorouter would: straight when clear, else 0/45/90° around obstacles. Returns the points (nothing is changed); commit them with add_track. The board view uses it for interactive routing: click a pad, click on, double-click to finish.',
+    'Plan one leg of a track for net on layer from a to b (board mm), around everything on the board, as the autorouter would: straight when clear, else 0/45/90° around obstacles. Returns the points (nothing is changed); commit the legs with commit_route. The board view uses it for interactive routing: click a pad (route_start), click on, double-click to finish.',
   args: z.object({ net: z.string(), layer: z.enum(COPPER_LAYERS), a: vec2n, b: vec2n, width: z.number().positive().optional() }),
   async run(ctx, a) {
     const st = await ctx.kernel.board()
@@ -500,5 +539,30 @@ define({
       return { ok: false, note: ends.length ? `no way for ${a.net}: ${ends.join('; ')}; move that point or that copper` : `no way for ${a.net} from [${a.a}] to [${a.b}] on ${a.layer}: both ends are clear but copper closes every path between them; try another layer (a via), or a point in between` }
     }
     return { ok: true, ...r }
+  },
+})
+
+define({
+  name: 'route_start',
+  group: 'pcb',
+  kind: 'query',
+  description:
+    'Where a hand route starting at [x, y] begins: the pad with a net there (preferring one on layer), its net, the layer to route on (layer when the pad is on it, else side\'s outer layer, else the pad\'s first) and the net class track width. ok false with a note when no pad with a net is there. Plan the legs with route_leg and lay them with commit_route.',
+  args: z.object({
+    at: vec2n,
+    layer: z.enum(COPPER_LAYERS).optional().describe('The layer in front (default the side\'s outer layer)'),
+    side: z.enum(['top', 'bottom']).optional().describe('The side the board is seen from (default top)'),
+  }),
+  async run(ctx, a) {
+    const st = await ctx.kernel.board()
+    if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
+    const outer = a.side === 'bottom' ? 'B.Cu' : 'F.Cu'
+    const front = a.layer ?? outer
+    const under = st.board.pads.filter((p) => p.net && insideXY(a.at[0], a.at[1], p.outline))
+    const pad = under.find((p) => p.layers.includes(outer)) ?? under[0]
+    if (!pad?.net) return { ok: false, note: `no pad with a net at [${a.at}]; start on a pad that has a net` }
+    const layer = pad.layers.includes(front) ? front : pad.layers.includes(outer) ? outer : pad.layers[0]
+    const cls = st.board.netClass.get(pad.net) ?? st.board.classes.get('default')
+    return { ok: true, net: pad.net, pad: `${pad.ref}.${pad.pin}`, at: [pad.center.x, pad.center.y], layer, width: cls?.track ?? DEFAULT_CLASS.track }
   },
 })

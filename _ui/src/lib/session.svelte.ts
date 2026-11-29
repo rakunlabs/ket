@@ -6,7 +6,7 @@
 // optimistically, then committed; when the server refuses (someone else
 // committed first), the session reloads and re-applies the op on top.
 
-import { type Doc, type Op, applyOp, command, emptyDoc, parseArgs, prepareOperation, replayOperations } from '../engine'
+import { type Doc, type Op, applyOp, command, emptyDoc, mutationReport, parseArgs, prepareOperation, replayOperations } from '../engine'
 import type { BuildResult, MeshData, SketchLines } from '../engine/kernel'
 import type { BoardRenderOptions, RenderOptions, Services } from '../engine/registry'
 import type { BoardState } from '../engine/pcb/state'
@@ -453,7 +453,7 @@ export class Session {
     this.log = [...this.log, { seq, cmd: op.cmd, summary, author, at: new Date().toISOString() }]
 
     const built = await this.rebuild()
-    return report(summary, seq, built?.build, op)
+    return mutationReport(summary, seq, built?.build, op)
   }
 
   /** The current board state (with DRC on request), for drawing. */
@@ -490,33 +490,6 @@ export class Session {
     } catch (e) {
       this.sendFrame({ t: 'result', id: f.id, ok: false, error: (e as Error).message })
     }
-  }
-}
-
-/** The answer of a mutation: what changed and how the model builds now. */
-function report(summary: string, seq: number, build: BuildResult | undefined, op: Op) {
-  if (!build) return { ok: false, change: summary, seq, error: 'the kernel failed to build' }
-  const touched = new Set<string>()
-  const steps = op.cmd === 'batch' ? (op.args as { steps: { args: unknown }[] }).steps : [{ args: op.args }]
-  for (const s of steps) {
-    const n = (s.args as { name?: string })?.name
-    if (n) touched.add(n)
-  }
-  const failed = build.features.filter((f) => !f.ok)
-  const warned = build.features.filter((f) => f.warnings?.length)
-  return {
-    ok: build.ok,
-    change: summary,
-    seq,
-    parameter_error: build.parameterError,
-    features: build.features
-      .filter((f) => touched.has(f.name))
-      .map((f) => ({ name: f.name, ok: f.ok, bbox: f.bbox, volume: f.volume, error: f.error, warnings: f.warnings })),
-    failed: failed.length ? failed.map((f) => ({ name: f.name, error: f.error })) : undefined,
-    warnings: warned.filter((f) => !touched.has(f.name)).length
-      ? warned.filter((f) => !touched.has(f.name)).map((f) => ({ name: f.name, warnings: f.warnings }))
-      : undefined,
-    bodies: build.bodies,
   }
 }
 

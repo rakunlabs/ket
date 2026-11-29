@@ -299,14 +299,15 @@
 
   let opacityTimer: ReturnType<typeof setTimeout> | undefined
   let opacityDraft = $state<number>()
+  const commitOpacity = (v: number) => void appearance({ opacity: v >= 1 ? null : v }).then(() => (opacityDraft = undefined))
   function onOpacity(v: number) {
     opacityDraft = v
     clearTimeout(opacityTimer)
     // One op per gesture, not one per slider step.
-    opacityTimer = setTimeout(() => {
-      void appearance({ opacity: v >= 1 ? null : v }).then(() => (opacityDraft = undefined))
-    }, 250)
+    opacityTimer = setTimeout(() => commitOpacity(v), 250)
   }
+  // Not after the viewport is gone: the selection it would apply to may be too.
+  onDestroy(() => clearTimeout(opacityTimer))
 
   const empty = $derived(session.doc.features.length === 0 && (session.doc.sketches?.length ?? 0) === 0 && !session.doc.pcb)
 </script>

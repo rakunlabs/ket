@@ -9,7 +9,6 @@
   import BoardArtworkPanel from './BoardArtworkPanel.svelte'
   import { projectAccess } from '../lib/access.svelte'
   import { toasts } from '../lib/toasts'
-  import { insideXY } from '../engine/pcb/geom2d'
 
   let { session, active = true }: { session: Session; active?: boolean } = $props()
 
@@ -44,13 +43,8 @@
     if (only) activeLayer = l
   }
 
-  function padAt(x: number, y: number) {
-    const st = session.board
-    if (!st) return undefined
-    const inside = (poly: { x: number; y: number }[]) => insideXY(x, y, poly)
-    const want = side === 'bottom' ? 'B.Cu' : 'F.Cu'
-    return st.board.pads.find((p) => p.net && inside(p.outline) && p.layers.includes(want)) ?? st.board.pads.find((p) => p.net && inside(p.outline))
-  }
+  type Start = { ok: boolean; note?: string; net?: string; at?: [number, number]; layer?: string; width?: number }
+  const startAt = (at: [number, number]) => session.run('route_start', { at, layer: front, side }) as Promise<Start>
 
   // Each plan belongs to the wire and layer it started on: a late answer for a dropped
   // or changed route is thrown away.
@@ -84,21 +78,20 @@
   async function routeClick(at: [number, number]) {
     if (!session.doc.pcb) return
     if (!wire) {
-      const pad = padAt(at[0], at[1])
-      if (!pad?.net) return toasts.show('Start on a pad that has a net', 'error')
-      const layer = pad.layers.includes(front) ? front : pad.layers.includes(side === 'bottom' ? 'B.Cu' : 'F.Cu') ? (side === 'bottom' ? 'B.Cu' : 'F.Cu') : pad.layers[0]
-      const cls = session.doc.pcb.classes.find((c) => c.name === session.doc.pcb!.nets.find((n) => n.name === pad.net)?.class)
-      const at0: [number, number] = [pad.center.x, pad.center.y]
-      wire = { net: pad.net, layer, width: cls?.track ?? 0.25, legs: [], vias: [], at: at0, busy: false, starts: [{ at: at0, layer, vias: 0 }] }
+      const s = await startAt(at).catch((e) => ({ ok: false, note: (e as Error).message }) as Start)
+      if (!s.ok || !s.net || !s.at || !s.layer) return toasts.show(s.note ?? 'Start on a pad that has a net', 'error')
+      wire = { net: s.net, layer: s.layer, width: s.width ?? 0.25, legs: [], vias: [], at: s.at, busy: false, starts: [{ at: s.at, layer: s.layer, vias: 0 }] }
       return
     }
     // Ending on a pad of the net: snap to its centre and finish.
-    const pad = padAt(at[0], at[1])
-    const end: [number, number] = pad && pad.net === wire.net ? [pad.center.x, pad.center.y] : at
     const w = wire
     w.busy = true
     clearTimeout(previewTimer)
     generation++
+    const hit = await startAt(at).catch(() => undefined)
+    if (wire !== w) return
+    const onNet = !!hit?.ok && hit.net === w.net && !!hit.at
+    const end: [number, number] = onNet ? hit!.at! : at
     const leg = await plan(end).catch((e) => (toasts.show((e as Error).message, 'error'), undefined))
     w.busy = false
     if (wire !== w || !leg) return
@@ -106,7 +99,7 @@
     w.at = leg.points[leg.points.length - 1]
     w.starts = [...w.starts, { at: w.at, layer: w.layer, vias: w.vias.length }]
     preview = undefined
-    if (pad && pad.net === wire.net) await commit()
+    if (onNet) await commit()
   }
 
   function addVia() {
@@ -125,19 +118,8 @@
     generation++
     clearTimeout(previewTimer)
     if (!w || !w.legs.length) return
-    // Consecutive legs on one layer join into one track.
-    const tracks: Leg[] = []
-    for (const l of w.legs) {
-      const last = tracks[tracks.length - 1]
-      if (last && last.layer === l.layer) last.points = [...last.points, ...l.points.slice(1)]
-      else tracks.push({ layer: l.layer, points: [...l.points] })
-    }
-    const steps = [
-      ...tracks.map((t) => ({ cmd: 'add_track', args: { net: w.net, layer: t.layer, width: w.width, points: t.points } })),
-      ...w.vias.map((at) => ({ cmd: 'add_via', args: { net: w.net, at } })),
-    ]
     try {
-      await session.run('batch', { steps })
+      await session.run('commit_route', { net: w.net, legs: w.legs, vias: w.vias, width: w.width })
     } catch (e) {
       toasts.show((e as Error).message, 'error')
     }

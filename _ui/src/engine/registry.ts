@@ -171,6 +171,8 @@ export interface Ctx {
 export interface FocusTarget {
   view: '3d' | 'pcb' | 'sch'
   objects: string[]
+  /** What the view selects: a component ref on the PCB, a body in 3D. */
+  select?: string
   at?: [number, number]
   side?: 'top' | 'bottom'
 }

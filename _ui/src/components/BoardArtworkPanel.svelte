@@ -126,8 +126,8 @@
     busy = true
     const pcb = session.doc.pcb
     try {
-      const state = await session.boardForRender(true)
-      if (pcb === session.doc.pcb) issues = state?.drc?.filter((v) => v.rule.startsWith('silk_')) ?? []
+      const r = (await session.run('run_drc', { rules: ['silk_'] })) as { violations: Violation[] }
+      if (pcb === session.doc.pcb) issues = r.violations
     } catch (e) { toasts.show((e as Error).message, 'error') }
     finally { busy = false }
   }
