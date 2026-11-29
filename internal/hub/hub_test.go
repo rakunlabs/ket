@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,4 +198,39 @@ func TestSlowSessionDoesNotBlockOthers(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	h.Leave(quick)
+}
+
+// A read-only tab cannot commit, and no tab can pass itself off as an agent:
+// an agent author is trusted only while the hub has a call of that agent running there.
+func TestViewerAndAuthor(t *testing.T) {
+	h := New(nil, config.Hub{})
+	pr := &project{id: "p1", branch: "main"}
+	conn := &fakeConn{}
+	s := &Session{ID: "s1", project: pr, hub: h, conn: conn, Viewer: true, User: "user:vic"}
+	pr.sessions = []*Session{s}
+	if err := s.Handle(context.Background(), []byte(`{"t":"commit","id":"c1","base":0,"op":{"cmd":"box"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if f := conn.last(); f["t"] != "nack" || f["id"] != "c1" {
+		t.Fatalf("viewer commit answered %v, want a nack", f)
+	}
+	for _, d := range []string{"undo", "redo"} {
+		_ = s.Handle(context.Background(), []byte(`{"t":"`+d+`","id":"u1"}`))
+		if f := conn.last(); f["t"] != "nack" {
+			t.Fatalf("viewer %s answered %v", d, f)
+		}
+	}
+
+	if got := s.authorOf("ai:mcp:x"); got != "user:vic" {
+		t.Fatalf("claimed agent without a call = %q, want the signed-in user", got)
+	}
+	n := new(atomic.Int32)
+	n.Add(1)
+	s.agents.Store("ai:mcp:x", n)
+	if got := s.authorOf("ai:mcp:x"); got != "ai:mcp:x" {
+		t.Fatalf("agent with a running call = %q", got)
+	}
+	if got := (&Session{}).authorOf(""); got != "user" {
+		t.Fatalf("no account = %q", got)
+	}
 }

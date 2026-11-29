@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/rakunlabs/ada"
 
 	"github.com/rakunlabs/ket/internal/access"
+	"github.com/rakunlabs/ket/internal/auth/users"
 )
 
 type memberOut struct {
@@ -67,14 +69,9 @@ func (s *Server) setMember(c *ada.Context) error {
 		return err
 	}
 
-	userID := c.Request.PathValue("user")
-	u, err := s.guard.kit.Users.Store().GetUser(ctx, userID)
+	u, err := s.userOf(ctx, c.Request.PathValue("user"))
 	if err != nil {
-		// Accept a username too.
-		u, err = s.guard.kit.Users.Store().GetUserByUsername(ctx, userID)
-		if err != nil {
-			return ada.NewHTTPError(http.StatusNotFound, "no such user")
-		}
+		return err
 	}
 	if p.OwnerID != nil && *p.OwnerID == u.ID {
 		return ada.NewHTTPError(http.StatusBadRequest, "that user owns the project")
@@ -97,11 +94,29 @@ func (s *Server) setMember(c *ada.Context) error {
 	return c.SendNoContent()
 }
 
+// userOf finds the user in a path by id or username.
+func (s *Server) userOf(ctx context.Context, ref string) (*users.User, error) {
+	st := s.guard.kit.Users.Store()
+	u, err := st.GetUser(ctx, ref)
+	if err == nil {
+		return u, nil
+	}
+	if u, err = st.GetUserByUsername(ctx, ref); err == nil {
+		return u, nil
+	}
+
+	return nil, ada.NewHTTPError(http.StatusNotFound, "no such user")
+}
+
 // removeMember unshares a project: the owner removes anyone, a member may
 // leave.
 func (s *Server) removeMember(c *ada.Context) error {
 	ctx := c.Request.Context()
+	// A deleted account's membership can still be removed by its id.
 	userID := c.Request.PathValue("user")
+	if u, err := s.userOf(ctx, userID); err == nil {
+		userID = u.ID
+	}
 	level := access.Owner
 	if userID == s.access.Subject(ctx) {
 		level = access.Viewer

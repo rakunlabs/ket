@@ -64,21 +64,33 @@ type Server struct {
 func Start(ctx context.Context, cfg *config.Config, deps Deps) error {
 	s := &Server{cfg: cfg, Deps: deps}
 
-	kit, ast, err := s.setupAuth(ctx)
+	srv, closeAuth, err := s.setup(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = kit.Close() }()
+	defer closeAuth()
+
+	return srv.StartWithContext(ctx, cfg.Server.Host+":"+cfg.Server.Port)
+}
+
+// setup wires accounts, permissions and routes; the caller serves the
+// result and calls the returned close when done.
+func (s *Server) setup(ctx context.Context) (*ada.Server, func(), error) {
+	kit, ast, err := s.setupAuth(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	s.guard = guard{kit: kit}
 	s.access = access.New(s.Store, kit.Users)
 	s.Tools.SetAccess(s.access)
 
 	srv, err := s.build(ast)
 	if err != nil {
-		return err
+		_ = kit.Close()
+		return nil, nil, err
 	}
 
-	return srv.StartWithContext(ctx, cfg.Server.Host+":"+cfg.Server.Port)
+	return srv, func() { _ = kit.Close() }, nil
 }
 
 func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
@@ -167,7 +179,8 @@ func (s *Server) routes(api *ada.Mux) {
 
 	api.GET("/projects/{id}/members", s.listMembers, read)
 	api.PUT("/projects/{id}/members/{user}", s.setMember, write)
-	api.DELETE("/projects/{id}/members/{user}", s.removeMember, write)
+	// Read is enough to leave a project shared with you; removing others needs the owner.
+	api.DELETE("/projects/{id}/members/{user}", s.removeMember, read)
 	api.GET("/users", s.listUsers, read)
 	api.PUT("/projects/{id}/groups/{group}", s.setProjectGroup, write)
 	api.DELETE("/projects/{id}/groups/{group}", s.removeProjectGroup, write)
