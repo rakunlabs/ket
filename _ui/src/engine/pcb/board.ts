@@ -7,7 +7,7 @@ import { type Doc, type LayerCount, type NetClass, type Pcb, type PartModel, cop
 import { num } from '../expr'
 import { resolveArtwork, type ResolvedArtwork } from './artwork'
 import type { SolvedSketch } from '../sketch'
-import { type Placed, type Poly, type WorldPad, bboxOf, courtyard, polyArea, rot, worldPads } from './geometry'
+import { type Placed, type Poly, type WorldPad, courtyard, polyArea, rot, worldPads } from './geometry'
 
 export const DEFAULT_CLASS: NetClass = { name: 'default', track: 0.25, clearance: 0.2, via_drill: 0.3, via_diameter: 0.6 }
 
@@ -206,8 +206,4 @@ export function resolveBoard(doc: Doc, params: Map<string, number>, sketch: (nam
       forbid: new Set(k.forbid),
     })),
   }
-}
-
-export function boardBox(b: ResolvedBoard) {
-  return bboxOf(b.outline.length ? b.outline : [{ x: 0, y: 0 }])
 }

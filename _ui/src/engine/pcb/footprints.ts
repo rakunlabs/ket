@@ -11,12 +11,6 @@ type Elem = Record<string, unknown> & { type: string }
 
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4
 
-/** The footprinter's footprint families, for error messages and the tool description. */
-export async function footprintNames(): Promise<string[]> {
-  const m = await import('@tscircuit/footprinter')
-  return m.getFootprintNames()
-}
-
 /** A Ket footprint from a footprinter name. Pins are numbered as the footprinter numbers them (1, 2, ...). */
 export async function footprintFromName(name: string, pinNames: Record<string, string> = {}): Promise<Footprint> {
   const m = await import('@tscircuit/footprinter')

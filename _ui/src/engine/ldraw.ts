@@ -32,8 +32,6 @@ export interface LDrawBundle {
  */
 export type ConnectorKind = 'stud' | 'antistud' | 'pin_hole' | 'axle_hole' | 'pin' | 'axle'
 
-export const MALE: ConnectorKind[] = ['stud', 'pin', 'axle']
-
 /**
  * A connection point in part coordinates (mm, Ket axes). Studs, antistuds
  * and pins: at is the face they stand on, dir points out of the part (a
