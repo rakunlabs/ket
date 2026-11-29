@@ -1,13 +1,41 @@
 // Helpers shared by the PCB commands: document access, parts by ref, pins by name, net tidying.
 
-import type { Component, Doc, Pcb } from '../doc'
+import type { Component, Doc, Net, Pcb } from '../doc'
 import { cloneDoc } from '../doc'
 
 export const clone = cloneDoc
 
 export function pcbOf(doc: Doc): Pcb {
-  if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
+  if (!doc.pcb) throw new Error(NO_BOARD)
   return doc.pcb
+}
+
+export const NO_BOARD = 'the project has no board yet; start with set_board'
+
+/** The named net, or an error that lists the nets there are. */
+export function netOf(pcb: Pcb, name: string): Net {
+  const n = pcb.nets.find((x) => x.name === name)
+  if (!n) throw new Error(`no net "${name}"; ${netList(pcb)}`)
+  return n
+}
+
+/** Fails unless every name is a net of the board. */
+export function requireNets(pcb: Pcb, names: string[]) {
+  const missing = names.filter((x) => !pcb.nets.some((n) => n.name === x))
+  if (missing.length) throw new Error(`no net ${missing.map((n) => `"${n}"`).join(', ')}; ${netList(pcb)}`)
+}
+
+function netList(pcb: Pcb): string {
+  const names = pcb.nets.map((n) => n.name)
+  return names.length ? `nets are: ${names.join(', ')}` : 'there are no nets yet; connect pins first'
+}
+
+/**
+ * The error of a command whose apply runs on data its prepare step fetches
+ * or computes, when that data is missing from the op.
+ */
+export function notPrepared(cmd: string): Error {
+  return new Error(`${cmd} has no prepared result: call it as a command through Ket (MCP or the session), which computes it first; a hand-written op cannot carry it`)
 }
 
 export const refRe = /^[A-Z]+[0-9]+$/

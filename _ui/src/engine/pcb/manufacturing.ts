@@ -6,6 +6,7 @@ import { boardStyle } from './artwork'
 import { boardDrills } from './drills'
 import { requireHealthyHistory } from '../operations'
 import { electricalCheck } from './erc'
+import { NO_BOARD } from './shared'
 
 export const MANUFACTURERS = {
   jlcpcb: { name: 'JLCPCB', quote: 'https://jlcpcb.com/quote', api: 'https://api.jlcpcb.com/docs/api-list' },
@@ -20,7 +21,7 @@ const options = z.object({
 export async function manufacturingReport(ctx: Ctx, a: z.output<typeof options>) {
   requireHealthyHistory(ctx)
   const st = await ctx.kernel.board({ drc: true })
-  if (!st || !ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+  if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
   const build = await ctx.kernel.build()
   const checks = await ctx.kernel.checks()
   const erc = electricalCheck(ctx.doc.pcb)

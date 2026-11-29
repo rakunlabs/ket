@@ -11,7 +11,7 @@ import { fillZones, stitchPoints } from './zones'
 import { blockerAt, routeLeg } from './leg'
 import { type FanoutPlan, planFanout } from './fanout'
 import { insideXY } from './geom2d'
-import { clone, pcbOf } from './shared'
+import { NO_BOARD, clone, netOf, notPrepared, pcbOf, requireNets } from './shared'
 
 // ── Copper ─────────────────────────────────────────────────────────────
 
@@ -29,8 +29,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const net = pcb.nets.find((n) => n.name === a.net)
-    if (!net) throw new Error(`no net "${a.net}"`)
+    const net = netOf(pcb, a.net)
     if (a.layer && !copperLayersOf(pcb.layers).includes(a.layer)) throw new Error(`${a.layer} is not on a ${pcb.layers}-layer board; layers are ${copperLayersOf(pcb.layers).join(', ')}`)
     const cls = pcb.classes.find((c) => c.name === net.class) ?? DEFAULT_CLASS
     pcb.tracks.push({ net: a.net, layer: a.layer ?? 'F.Cu', width: a.width ?? cls.track, points: a.points })
@@ -55,8 +54,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const net = pcb.nets.find((n) => n.name === a.net)
-    if (!net) throw new Error(`no net "${a.net}"`)
+    const net = netOf(pcb, a.net)
     const named = pcb.classes.find((c) => c.name === net.class) ?? pcb.classes.find((c) => c.name === 'default') ?? DEFAULT_CLASS
     const cls = { ...named, via_drill: a.drill ?? named.via_drill, via_diameter: a.diameter ?? named.via_diameter }
     if (cls.via_drill >= cls.via_diameter) throw new Error(`via drill ${cls.via_drill} mm must be smaller than its diameter ${cls.via_diameter} mm`)
@@ -90,12 +88,12 @@ define({
   internal: ['points'],
   async prepare(ctx, a) {
     if (a.points) return a
-    const pcb = ctx.doc.pcb
+    const pcb = pcbOf(ctx.doc)
     const net = a.net ?? 'GND'
-    if (!pcb?.nets.some((n) => n.name === net)) throw new Error(`no net "${net}"; nets are ${pcb?.nets.map((n) => n.name).join(', ') || 'none'}`)
+    netOf(pcb, net)
     // Fill the pours without this net's old stitching vias.
     const st = await ctx.kernel.board()
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     const cls = pcb.classes.find((c) => c.name === pcb.nets.find((n) => n.name === net)!.class) ?? DEFAULT_CLASS
     const mine = pcb.vias.filter((v) => v.net === net && v.stitch)
     const rest = { ...pcb, vias: pcb.vias.filter((v) => !mine.includes(v)) }
@@ -105,12 +103,11 @@ define({
     return { ...a, points }
   },
   apply(doc, a) {
-    if (!a.points) throw new Error('stitch_vias must be called through Ket')
+    if (!a.points) throw notPrepared('stitch_vias')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const net = a.net ?? 'GND'
-    const n = pcb.nets.find((x) => x.name === net)
-    if (!n) throw new Error(`no net "${net}"`)
+    const n = netOf(pcb, net)
     const cls = pcb.classes.find((c) => c.name === n.class) ?? DEFAULT_CLASS
     const before = pcb.vias.length
     pcb.vias = pcb.vias.filter((v) => !(v.net === net && v.stitch))
@@ -155,7 +152,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    if (!pcb.nets.some((n) => n.name === a.net)) throw new Error(`no net "${a.net}"; nets are: ${pcb.nets.map((n) => n.name).join(', ') || '(none)'}`)
+    netOf(pcb, a.net)
     if (!copperLayersOf(pcb.layers).includes(a.layer)) throw new Error(`${a.layer} is not on a ${pcb.layers}-layer board (set_board layers: 4 or 6); layers are ${copperLayersOf(pcb.layers).join(', ')}`)
     pcb.zones = [...(pcb.zones ?? []), Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) as never]
     return { doc: next, summary: `pour ${a.net} on ${a.layer}` }
@@ -306,7 +303,7 @@ define({
   async prepare(ctx, a) {
     if (a.result) return a
     const pcb = ctx.doc.pcb
-    if (!pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!pcb) throw new Error(NO_BOARD)
     if (!pcb.nets.some((n) => n.pins.length >= 2)) throw new Error('nothing to route: connect pins into nets first')
     let nets = a.nets
     if (a.region) {
@@ -318,8 +315,7 @@ define({
       if (!found.length && !nets?.length) throw new Error(`no net without a pour has copper or pads in [[${a.region[0]}], [${a.region[1]}]]; get_board shows the outline (x right, y up); poured nets go in nets (or use fanout)`)
       nets = [...new Set([...(nets ?? []), ...found])]
     }
-    const unknown = (nets ?? []).filter((n) => !pcb.nets.some((x) => x.name === n))
-    if (unknown.length) throw new Error(`no net ${unknown.map((n) => `"${n}"`).join(', ')}; nets are: ${pcb.nets.map((n) => n.name).join(', ')}`)
+    requireNets(pcb, nets ?? [])
     // Without nets or region the board's copper is kept and added to: route only the nets that still
     // miss a connection, replacing their copper (the router treats a net it routes as having none, so
     // routing a complete net again would lay a second copy over the first). Nets with a pour are left
@@ -337,7 +333,7 @@ define({
     return { ...a, nets, result: { ...(r as unknown as Record<string, unknown>), replaced: nets ?? null, ...(leftToPour.length ? { left_to_pour: leftToPour } : {}) } }
   },
   apply(doc, a) {
-    if (!a.result) throw new Error('autoroute must be called through Ket')
+    if (!a.result) throw notPrepared('autoroute')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const r = a.result as unknown as { tracks: Track[]; vias: Via[]; seconds?: number; unrouted?: string[]; partial?: Record<string, string[]>; blocked?: Record<string, string[]>; violations?: string[]; replaced?: string[] | null; left_to_pour?: string[] }
@@ -378,7 +374,7 @@ define({
     const pcb = ctx.doc.pcb
     if (!pcb?.tracks.length) throw new Error('there are no tracks to tidy; autoroute or add_track first')
     const st = await ctx.kernel.board()
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     let nets = a.nets
     if (a.region) nets = [...new Set([...(nets ?? []), ...netsIn(pcb, a.region, st.board.pads)])]
     const pick = (t: Track) => !nets || nets.includes(t.net)
@@ -392,7 +388,7 @@ define({
     return { ...a, nets, result: { tracks: tidy, nets: nets ?? null } }
   },
   apply(doc, a) {
-    if (!a.result) throw new Error('tidy_tracks must be called through Ket')
+    if (!a.result) throw notPrepared('tidy_tracks')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const r = a.result as unknown as { tracks: Track[]; nets: string[] | null }
@@ -446,11 +442,11 @@ define({
   internal: ['result'],
   async prepare(ctx, a) {
     if (a.result) return a
-    const pcb = ctx.doc.pcb
-    if (a.via_in_pad && pcb?.rules !== 'jlcpcb-multilayer') throw new Error('via_in_pad needs filled and capped vias: set_board rules jlcpcb-multilayer first (JLCPCB fills and caps vias on 6+ layer boards); check it with your fab')
-    if (!pcb?.nets.some((n) => n.name === a.net)) throw new Error(`no net "${a.net}"; nets are ${pcb?.nets.map((n) => n.name).join(', ') || 'none'}`)
+    const pcb = pcbOf(ctx.doc)
+    if (a.via_in_pad && pcb.rules !== 'jlcpcb-multilayer') throw new Error('via_in_pad needs filled and capped vias: set_board rules jlcpcb-multilayer first (JLCPCB fills and caps vias on 6+ layer boards); check it with your fab')
+    netOf(pcb, a.net)
     const st = await ctx.kernel.board()
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     // Pads that already have a track or via of the net on them are joined by that copper.
     const joined = new Set<string>()
     if (!a.pins)
@@ -465,7 +461,7 @@ define({
     return { ...a, result: plan as unknown as Record<string, unknown> }
   },
   apply(doc, a) {
-    if (!a.result) throw new Error('fanout must be called through Ket')
+    if (!a.result) throw notPrepared('fanout')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const plan = a.result as unknown as FanoutPlan
@@ -488,8 +484,8 @@ define({
   args: z.object({ net: z.string(), layer: z.enum(COPPER_LAYERS), a: vec2n, b: vec2n, width: z.number().positive().optional() }),
   async run(ctx, a) {
     const st = await ctx.kernel.board()
-    if (!st || !ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
-    if (!ctx.doc.pcb.nets.some((n) => n.name === a.net)) throw new Error(`no net "${a.net}"`)
+    if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
+    netOf(ctx.doc.pcb, a.net)
     if (!copperLayersOf(ctx.doc.pcb.layers).includes(a.layer)) throw new Error(`${a.layer} is not on a ${ctx.doc.pcb.layers}-layer board`)
     const r = routeLeg(ctx.doc.pcb, st.board, a.net, a.layer, a.a, a.b, a.width)
     if (!r) {

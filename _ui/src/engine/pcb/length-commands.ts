@@ -8,7 +8,7 @@ import { DEFAULT_CLASS } from './board'
 import type { Track } from '../doc'
 import { netLengths, pairReports } from './lengths'
 import { tuneLength } from './tune'
-import { clone, pcbOf } from './shared'
+import { NO_BOARD, clone, notPrepared, pcbOf, requireNets } from './shared'
 
 define({
   name: 'set_diff_pair',
@@ -29,7 +29,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    for (const net of [a.p, a.n]) if (!pcb.nets.some((x) => x.name === net)) throw new Error(`no net "${net}"; connect it first`)
+    requireNets(pcb, [a.p, a.n])
     if (a.p === a.n) throw new Error('p and n must be two different nets')
     const other = (pcb.diff_pairs ?? []).find((d) => d.name !== a.name && [d.p, d.n].some((x) => x === a.p || x === a.n))
     if (other) throw new Error(`${[a.p, a.n].find((x) => x === other.p || x === other.n)} is already in pair ${other.name}`)
@@ -62,8 +62,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const missing = a.nets.filter((x) => !pcb.nets.some((n) => n.name === x))
-    if (missing.length) throw new Error(`no net ${missing.join(', ')}`)
+    requireNets(pcb, a.nets)
     pcb.length_groups = [...(pcb.length_groups ?? []).filter((g) => g.name !== a.name), { name: a.name, nets: a.nets, tolerance: a.tolerance, ...(a.min !== undefined ? { min: a.min } : {}), ...(a.max !== undefined ? { max: a.max } : {}) }]
     return { doc: next, summary: `length group ${a.name}: ${a.nets.length} nets within ${a.tolerance} mm` }
   },
@@ -97,7 +96,7 @@ define({
   args: z.object({ nets: z.array(z.string()).optional() }),
   async run(ctx, a) {
     const st = await ctx.kernel.board()
-    if (!st || !ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
     const pcb = ctx.doc.pcb
     const ruled = [...new Set([...(pcb.diff_pairs ?? []).flatMap((d) => [d.p, d.n]), ...(pcb.length_groups ?? []).flatMap((g) => g.nets)])]
     const nets = a.nets ?? (ruled.length ? ruled : pcb.nets.map((n) => n.name))
@@ -135,7 +134,7 @@ define({
   internal: ['tracks', 'report'],
   async prepare(ctx, a) {
     const st = await ctx.kernel.board()
-    if (!st || !ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
     const pcb = ctx.doc.pcb
     let target = a.target
     if (a.match) {
@@ -155,7 +154,7 @@ define({
     const next = clone(doc)
     const pcb = pcbOf(next)
     const tracks = a.tracks as unknown as Track[] | undefined
-    if (!tracks) throw new Error('tune_length was not prepared; run it through the session')
+    if (!tracks) throw notPrepared('tune_length')
     pcb.tracks = [...pcb.tracks.filter((t) => t.net !== a.net), ...tracks]
     const r = a.report as { before: number; after: number; note?: string }
     return { doc: next, summary: `tuned ${a.net}: ${r.before.toFixed(3)} → ${r.after.toFixed(3)} mm${r.note ? ` (${r.note})` : ''}` }

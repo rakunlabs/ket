@@ -13,11 +13,10 @@ import { place } from './placement'
 import { finderOf, selectElements } from './selectors'
 import { bboxOf, volumeOf } from './shapes'
 import type { SketchFrame, V3 } from './types'
+import { add3 as add, mul3 as mul } from '../vec3'
 
 type F<T extends Feature['type']> = Extract<Feature, { type: T }>
 
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
 
 /** World points of (u, v) positions on a face frame. */
 function points(fr: SketchFrame, at: Vec2E[], params: Map<string, number>, what: string): V3[] {

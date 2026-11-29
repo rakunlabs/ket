@@ -6,7 +6,7 @@ import type { Net, Pcb, Wire } from '../doc'
 import { define } from '../registry'
 import { ident } from '../schema'
 import { DEFAULT_CLASS } from './board'
-import { AUTO_NET, clone, pcbOf, resolvePin, tidy } from './shared'
+import { AUTO_NET, clone, netOf, pcbOf, resolvePin, tidy } from './shared'
 
 // ── Nets ───────────────────────────────────────────────────────────────
 
@@ -218,8 +218,7 @@ define({
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const src = pcb.nets.find((n) => n.name === a.from)
-    if (!src) throw new Error(`no net "${a.from}"; nets are: ${pcb.nets.map((n) => n.name).join(', ') || '(none)'}`)
+    const src = netOf(pcb, a.from)
     if (a.from === a.to) return { doc: next, summary: 'unchanged' }
     const dst = pcb.nets.find((n) => n.name === a.to)
     if (dst) {

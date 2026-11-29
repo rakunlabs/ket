@@ -10,6 +10,8 @@
 // (x, y, z) in LDU is (0.4 x, 0.4 z, -0.4 y) in Ket, a proper rotation, so
 // triangles keep their winding.
 
+import { dot3 as dot, round as r3, sub3 as sub } from './vec3'
+
 export const LDU = 0.4
 
 /** Attribution the LDraw parts license asks for. */
@@ -192,7 +194,6 @@ export function parseLDraw(b: LDrawBundle): LDrawPart {
   return { part: b.part, title, positions, colors: Uint16Array.from(raw.cols), edges, hulls, connectors, bbox, licenses: [...raw.licenses] }
 }
 
-const r3 = (v: number) => Math.round(v * 1000) / 1000 || 0
 
 function walk(path: string, text: string, m: M, invert: boolean, color: number, raw: Raw, lookup: (r: string) => [string, string], depth: number, inPrim: boolean, noHull = false) {
   if (depth > 40) throw new Error(`${path}: the files reference each other too deeply`)
@@ -275,8 +276,6 @@ function addConnector(raw: Raw, prim: Prim, m: M) {
   })
 }
 
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 
 /**
  * Joins the two rims of each Technic hole into one hole through its middle,

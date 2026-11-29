@@ -11,6 +11,7 @@ import type { Shape3D } from 'replicad'
 
 import type { Doc, Feature } from './doc'
 import { num } from './expr'
+import { add3 as add, cross3 as cross, dot3 as dot, len3 as len, mul3 as scale, round as r3 } from './vec3'
 
 export type V3 = [number, number, number]
 export type GearFeature = Extract<Feature, { type: 'gear' }>
@@ -22,11 +23,6 @@ const R2D = 180 / Math.PI
 
 // ── Vectors and frames ─────────────────────────────────────────────────
 
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-const scale = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2])
 const unit = (a: V3): V3 => scale(a, 1 / (len(a) || 1))
 
 export const AXIS_DIRS: Record<AxisDir, V3> = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1], '-X': [-1, 0, 0], '-Y': [0, -1, 0], '-Z': [0, 0, -1] }
@@ -646,7 +642,6 @@ export function localKey(g: GearState, o: GearShapeOptions): string {
   return JSON.stringify([g.kind, g.z, g.m, g.mn, g.alpha, g.helix, g.shift, g.backlash, g.width, g.length, g.rp, g.cone, g.lead, o])
 }
 
-const r3 = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d
 
 /** Gear facts for the model. */
 export function describeGear(g: GearState): Record<string, unknown> {

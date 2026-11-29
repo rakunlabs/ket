@@ -12,15 +12,13 @@ import type { Shape3D } from 'replicad'
 import type { Doc, Feature, Plane } from './doc'
 import { evaluate, num } from './expr'
 import { AXIS_DIRS, type AxisDir, axisAngleOf, angleIn, dirIn, type Frame, frameOf, type V3 } from './gears'
+import { add3 as add, mul3 as scale, round as r3 } from './vec3'
 
 const D2R = Math.PI / 180
 const R2D = 180 / Math.PI
 type Params = Map<string, number>
 type P2 = [number, number]
 
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-const scale = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
-const r3 = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d
 
 /** Turns a local solid (axis +Z, centered at the origin) by rot degrees, onto the frame, to center. */
 function placeLocal(s: Shape3D, frame: Frame, center: V3, rot: number): Shape3D {

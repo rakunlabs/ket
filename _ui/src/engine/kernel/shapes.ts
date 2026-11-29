@@ -7,6 +7,9 @@ import type { Doc } from '../doc'
 import { MeshBody, meshFromTriangles } from '../mesh-body'
 import type { TriMesh } from '../model-files'
 import type { BBox, V3 } from './types'
+import { round } from '../vec3'
+
+export { add3, cross3, dot3, len3, mul3, norm3, round, sub3 } from '../vec3'
 
 export function meshCenter(m: { vertices: Float32Array }): [number, number, number] {
   let x = 0
@@ -79,7 +82,6 @@ export function bodyBox(b: Body): BBox {
 export function bodyVolume(b: Body): number {
   return isMesh(b) ? b.volume() : volumeOf(b)
 }
-export const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d
 export const r3 = (v: V3): V3 => [round(v[0]), round(v[1]), round(v[2])]
 
 /** Number of distinct faces or edges, without building wrapper objects for each. */
@@ -141,13 +143,6 @@ export function kernelMessage(e: unknown): string {
   if (typeof e === 'string') return e
   return 'OpenCascade could not compute this operation'
 }
-export const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-export const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-export const mul3 = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
-export const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-export const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-export const len3 = (a: V3) => Math.hypot(a[0], a[1], a[2])
-export const norm3 = (a: V3): V3 => mul3(a, 1 / (len3(a) || 1))
 /** Drops points within tol of the outline (Ramer–Douglas–Peucker on a closed ring). */
 export function simplifyRing(ring: [number, number][], tol: number): [number, number][] {
   const n = ring.length

@@ -13,7 +13,7 @@ import { writeKicadPcb } from './kicad'
 import { readKicadPcb } from './kicad-read'
 import { panelize } from './panel'
 import { MAIN_SHEET, schematic, sheetsOf } from './schematic'
-import { clone, comp, pcbOf } from './shared'
+import { NO_BOARD, clone, comp, pcbOf } from './shared'
 
 // ── Queries ────────────────────────────────────────────────────────────
 
@@ -91,7 +91,7 @@ define({
   args: z.object({}),
   async run(ctx) {
     const st = await ctx.kernel.board({ drc: true })
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     const v = st.drc!
     const byRule: Record<string, number> = {}
     for (const x of v) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
@@ -122,7 +122,7 @@ define({
   async run(ctx, a) {
     if (!ctx.renderBoard) throw new Error('render_board is only available in the browser')
     const st = await ctx.kernel.board({ drc: a.drc !== false })
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     const have = new Set<string>(copperLayersOf(st.board.layers))
     const missing = a.layers?.filter((l) => !have.has(l))
     if (missing?.length) throw new Error(`the board has no ${missing.join(', ')}; it has ${[...have].join(', ')}`)
@@ -167,7 +167,7 @@ define({
       }
     }
     const st = await ctx.kernel.board({ drc: true })
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     const problems = st.drc!.length + st.ratsnest.unrouted.length
     if (problems && !a.force) {
       throw new Error(`the board is not ready: ${st.drc!.length} DRC violation(s), ${st.ratsnest.unrouted.length} unrouted net(s). Fix them (run_drc) or pass force: true.`)
@@ -198,7 +198,7 @@ define({
   async run(ctx, a) {
     requireHealthyHistory(ctx)
     const st = await ctx.kernel.board()
-    if (!st || !ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!st || !ctx.doc.pcb) throw new Error(NO_BOARD)
     const r = writeKicadPcb(ctx.doc, st.board, st.zones)
     const out: Record<string, unknown> = { ok: true, format: 'KiCad 8 .kicad_pcb', counts: r.counts, notes: r.notes }
     if (ctx.download) {

@@ -11,6 +11,7 @@ import { type Doc, type Joint, bodies, effectiveParameters } from './doc'
 import { evaluate, num, resolveParameters } from './expr'
 import { type GearState, GearError, gearStates } from './gears'
 import { beltStates, camStates, genevaAngle, genevaStates } from './mechanisms'
+import { dot3 as dot, sub3 as sub } from './vec3'
 
 export type V3 = [number, number, number]
 
@@ -57,8 +58,6 @@ const unit = (a: V3): V3 => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1
   return [a[0] / l, a[1] / l, a[2] / l]
 }
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 
 function curveValue(c: Curve, x: number): number {
   switch (c.kind) {

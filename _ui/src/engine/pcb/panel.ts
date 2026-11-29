@@ -9,6 +9,7 @@ import type { ResolvedBoard } from './board'
 import type { Poly } from './geometry'
 import type { Teardrop } from './teardrops'
 import type { ZoneFill } from './zones'
+import { round as r3 } from '../vec3'
 
 export interface PanelOptions {
   nx: number
@@ -35,7 +36,6 @@ export interface Panel {
 
 const mv = (p: P, dx: number, dy: number): P => ({ x: p.x + dx, y: p.y + dy })
 const mvPoly = (poly: Poly, dx: number, dy: number) => poly.map((p) => mv(p, dx, dy))
-const r3 = (v: number) => Math.round(v * 1000) / 1000
 
 export function panelize(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[], drops: Teardrop[], o: PanelOptions): Panel {
   if (!(o.nx >= 1 && o.ny >= 1 && o.nx * o.ny <= 100)) throw new Error('nx and ny must be ≥ 1 with at most 100 boards per panel')

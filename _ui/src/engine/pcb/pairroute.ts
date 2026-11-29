@@ -11,6 +11,7 @@ import { netLengths } from './lengths'
 import { routeBoard } from './router'
 import { tuneLength } from './tune'
 import { type XY, joinPieces } from './geom2d'
+import { round as r3 } from '../vec3'
 
 export interface PairRoute {
   pair: string
@@ -20,7 +21,6 @@ export interface PairRoute {
   note?: string
 }
 
-const r3 = (v: number) => Math.round(v * 1000) / 1000
 
 /** The polyline offset by d to its left (miter joins). */
 function offsetPath(path: XY[], d: number): XY[] {

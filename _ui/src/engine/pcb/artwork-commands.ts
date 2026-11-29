@@ -4,9 +4,10 @@ import { cloneDoc, type Doc } from '../doc'
 import { define } from '../registry'
 import { expr, ident, vec2 } from '../schema'
 import { bitmapRegions, MASK_COLORS, textRegions } from './artwork'
+import { NO_BOARD, notPrepared } from './shared'
 
 function edit(doc: Doc) {
-  if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
+  if (!doc.pcb) throw new Error(NO_BOARD)
   const next = cloneDoc(doc)
   return { next, pcb: next.pcb! }
 }
@@ -38,14 +39,14 @@ define({
   args: z.object({ name: ident, ...position, text: z.string().trim().min(1).max(100).optional(), bitmap: z.array(z.string().min(1).max(256)).min(1).max(256).optional(), prepared: regions.optional(), replace: z.boolean().optional() }),
   internal: ['prepared'],
   async prepare(ctx, a) {
-    if (!ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!ctx.doc.pcb) throw new Error(NO_BOARD)
     if (!!a.text === !!a.bitmap) throw new Error('provide text or bitmap, not both')
     if (a.prepared) return a
     return { ...a, prepared: regions.parse(a.text ? await textRegions(a.text) : bitmapRegions(a.bitmap!)) }
   },
   apply(doc, a) {
     if (!!a.text === !!a.bitmap) throw new Error('provide text or bitmap, not both')
-    if (!a.prepared) throw new Error('artwork is not prepared; run add_board_artwork through prepare before replaying it')
+    if (!a.prepared) throw notPrepared('add_board_artwork')
     const { next, pcb } = edit(doc)
     const index = (pcb.artwork ?? []).findIndex((art) => art.name === a.name)
     if (index >= 0 && !a.replace) throw new Error(`artwork "${a.name}" already exists; use replace: true or choose another name`)

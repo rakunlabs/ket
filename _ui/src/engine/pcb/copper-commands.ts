@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { type Doc, COPPER_LAYERS, cloneDoc, copperLayersOf } from '../doc'
 import { define } from '../registry'
+import { NO_BOARD } from './shared'
 
 const point = z.tuple([z.number().finite(), z.number().finite()])
 const number = z.number().int().min(1)
@@ -12,7 +13,7 @@ define({
   args: z.object({ nets: z.array(z.string()).optional(), tracks: z.array(number).optional(), vias: z.array(number).optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(60) }),
   run(ctx, a) {
     const pcb = ctx.doc.pcb
-    if (!pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!pcb) throw new Error(NO_BOARD)
     const tracks = pcb.tracks.map((track, i) => ({ kind: 'track' as const, number: i + 1, ...track })).filter((t) => (!a.nets || a.nets.includes(t.net)) && (!a.tracks || a.tracks.includes(t.number)) && (!a.vias || a.tracks !== undefined))
     const vias = pcb.vias.map((via, i) => ({ kind: 'via' as const, number: i + 1, ...via })).filter((v) => (!a.nets || a.nets.includes(v.net)) && (!a.vias || a.vias.includes(v.number)) && (!a.tracks || a.vias !== undefined))
     const objects = [...tracks, ...vias]
@@ -29,7 +30,7 @@ define({
     remove_tracks: z.array(number).max(10000).default([]), remove_vias: z.array(number).max(10000).default([]),
   }),
   apply(doc, a) {
-    if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!doc.pcb) throw new Error(NO_BOARD)
     if (!a.tracks.length && !a.vias.length && !a.remove_tracks.length && !a.remove_vias.length) throw new Error('no copper edits supplied; use get_copper and specify tracks/vias or removals')
     const next = cloneDoc(doc), pcb = next.pcb!
     for (const [kind, changes, removals, items] of [['track', a.tracks, a.remove_tracks, pcb.tracks], ['via', a.vias, a.remove_vias, pcb.vias]] as const) {

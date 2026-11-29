@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 import { type Stackup, copperLayersOf } from '../doc'
 import { define } from '../registry'
-import { clone, pcbOf } from './shared'
+import { NO_BOARD, clone, pcbOf } from './shared'
 import { STACKUP_PRESETS, checkStackup, impedance, layerGeometry, stackupThickness, widthFor } from './stackup'
 
 const presetNames = Object.keys(STACKUP_PRESETS) as [string, ...string[]]
@@ -55,7 +55,7 @@ define({
   }),
   async run(ctx, a) {
     const pcb = ctx.doc.pcb
-    if (!pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!pcb) throw new Error(NO_BOARD)
     if (!pcb.stackup) throw new Error(`the board has no stackup; set_stackup first (e.g. preset ${presetNames.find((n) => STACKUP_PRESETS[n].layers === pcb.layers) ?? presetNames[0]})`)
     const layers = copperLayersOf(pcb.layers)
     const i = layers.indexOf(a.layer as never)

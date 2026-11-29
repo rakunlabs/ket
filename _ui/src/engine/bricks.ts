@@ -10,6 +10,7 @@
 import type { BrickAttach, Doc, Feature } from './doc'
 import { num } from './expr'
 import { type Connector, type ConnectorKind, type LDrawBundle, type LDrawPart, ldrawPart } from './ldraw'
+import { add3 as add, cross3 as cross, dot3 as dot, mul3 as scale, norm3 as norm, sub3 as sub } from './vec3'
 
 export type V3 = [number, number, number]
 /** Rotation (row-major 3×3) and translation, mm. */
@@ -56,15 +57,6 @@ export const mat = {
   },
 }
 
-export const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-export const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-export const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-export const scale = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-function norm(a: V3): V3 {
-  const l = Math.hypot(...a) || 1
-  return [a[0] / l, a[1] / l, a[2] / l]
-}
 
 /** The smallest rotation that turns unit a onto unit b (a fixed choice of axis when they are opposite). */
 function align(a: V3, b: V3): number[] {

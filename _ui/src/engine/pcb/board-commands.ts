@@ -12,7 +12,7 @@ import { placeParts } from './place'
 import { parseOBJ, placeModel } from './model3d'
 import { insideXY } from './geom2d'
 import { type Placed, distSegPoly, worldPads } from './geometry'
-import { clone, comp, nextRef, pcbOf, refRe, tidy } from './shared'
+import { NO_BOARD, clone, comp, nextRef, notPrepared, pcbOf, refRe, tidy } from './shared'
 
 const partModel = z
   .object({
@@ -254,7 +254,7 @@ define({
   async prepare(ctx, a) {
     if (a.parts) return a
     const pcb = ctx.doc.pcb
-    if (!pcb) throw new Error('no board yet')
+    if (!pcb) throw new Error(NO_BOARD)
     if (!ctx.services) throw new Error('refresh_parts needs the server (parts library)')
     const want = pcb.components.filter((c) => c.lcsc && (!a.refs || a.refs.includes(c.ref)))
     const unknown = (a.refs ?? []).filter((r) => !pcb.components.some((c) => c.ref === r))
@@ -274,7 +274,7 @@ define({
     return { ...a, parts }
   },
   apply(doc, a) {
-    if (!a.parts) throw new Error('refresh_parts must be called through Ket')
+    if (!a.parts) throw notPrepared('refresh_parts')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const lost: string[] = []
@@ -428,12 +428,12 @@ define({
     const unknown = [...(a.refs ?? []), ...(a.keep ?? [])].filter((r) => !pcb.components.some((c) => c.ref === r))
     if (unknown.length) throw new Error(`no part ${unknown.join(', ')}; parts are ${pcb.components.map((c) => c.ref).join(', ')}`)
     const st = await ctx.kernel.board()
-    if (!st) throw new Error('the project has no board yet; start with set_board')
+    if (!st) throw new Error(NO_BOARD)
     const r = placeParts(pcb, st.board, { refs: a.refs, keep: a.keep, gap: a.gap, margin: a.margin, rotations: a.rotations })
     return { ...a, result: r as unknown as Record<string, unknown> }
   },
   apply(doc, a) {
-    if (!a.result) throw new Error('auto_place must be called through Ket')
+    if (!a.result) throw notPrepared('auto_place')
     const next = clone(doc)
     const pcb = pcbOf(next)
     const r = a.result as unknown as ReturnType<typeof placeParts>

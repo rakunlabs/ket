@@ -6,6 +6,7 @@ import type { AnyShape, Edge, EdgeFinder, Face, FaceFinder } from 'replicad'
 import type { Selector } from '../doc'
 import { vec } from './placement'
 import type { V3 } from './types'
+import { dot3 as dot, len3 as norm } from '../vec3'
 
 export const SURFACE_TYPES: Record<string, string> = {
   plane: 'PLANE',
@@ -37,8 +38,6 @@ export function friendlyType(t: string): string {
 
 export const AXES: Record<string, V3> = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }
 
-export const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-export const norm = (a: V3) => Math.hypot(a[0], a[1], a[2])
 
 export function centerOf(el: Face | Edge): V3 {
   const [a, b] = el.boundingBox.bounds as [V3, V3]

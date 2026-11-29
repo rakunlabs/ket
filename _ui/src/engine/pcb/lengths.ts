@@ -4,6 +4,7 @@
 import { type Pcb, copperLayersOf, viaLayers } from '../doc'
 import type { ResolvedBoard } from './board'
 import type { Violation } from './drc'
+import { round as r3 } from '../vec3'
 
 export interface NetLength {
   net: string
@@ -16,7 +17,6 @@ export interface NetLength {
   branched: boolean
 }
 
-const r3 = (v: number) => Math.round(v * 1000) / 1000
 
 /** Depth through the board between two copper layers, mm (from the stackup, else spread evenly). */
 function depth(pcb: Pcb, b: ResolvedBoard, from: number, to: number): number {

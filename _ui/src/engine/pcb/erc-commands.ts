@@ -4,13 +4,14 @@ import { type Doc, cloneDoc } from '../doc'
 import { define } from '../registry'
 import { resolvePin } from './commands'
 import { electricalCheck } from './erc'
+import { NO_BOARD } from './shared'
 
 define({
   name: 'set_pin_rules', group: 'pcb', kind: 'mutate',
   description: 'Declare electrical intent from datasheets, never by guessing names: input/output/bidirectional/passive/power_in/power_out/open_drain/no_connect and whether a connection is required. Pin accepts REF.pad or REF.name (all matching pads). null clears an annotation. No-connect cannot also be required. Verify with run_erc and get_problems. Unknown pin types remain explicitly unverified.',
   args: z.object({ rules: z.array(z.object({ pin: z.string(), type: z.enum(['input', 'output', 'bidirectional', 'passive', 'power_in', 'power_out', 'open_drain', 'no_connect']).nullable(), required: z.boolean().optional() })).min(1).max(1024) }),
   apply(doc, a) {
-    if (!doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!doc.pcb) throw new Error(NO_BOARD)
     const next = cloneDoc(doc)
     for (const rule of a.rules) {
       if (rule.type === 'no_connect' && rule.required) throw new Error(`${rule.pin}: no_connect cannot be required; choose a real electrical type or remove required`)
@@ -36,7 +37,7 @@ define({
   description: 'Electrical rule check using explicit pin types: conflicting push-pull outputs/power sources, connected no-connect pins, required but unconnected pins, stale/multiply assigned pads, and unverified drivers. Returns severity, objects and actionable fixes plus typed/unknown coverage. Unknown types are not treated as passive. Does not certify voltage/current/analog behavior; use set_pin_rules from datasheets first.',
   args: z.object({}),
   run(ctx) {
-    if (!ctx.doc.pcb) throw new Error('the project has no board yet; start with set_board')
+    if (!ctx.doc.pcb) throw new Error(NO_BOARD)
     return electricalCheck(ctx.doc.pcb)
   },
 })
