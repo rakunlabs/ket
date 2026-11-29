@@ -105,6 +105,63 @@ type Session struct {
 	pending sync.Map // call id → chan callResult
 	agents  sync.Map // author → running call count (*atomic.Int32)
 	closed  atomic.Bool
+
+	// out queues frames for the writer goroutine, so a slow browser does
+	// not hold up the others; done stops it. Nil: send writes directly.
+	out  chan []byte
+	done chan struct{}
+}
+
+// SendQueue is how many frames may wait for one session; a session that
+// falls further behind is closed (the browser reconnects and catches up).
+var SendQueue = 256
+
+var errSessionClosed = errors.New("the browser session is closed")
+
+// Closer is implemented by connections the hub can drop (a stalled
+// websocket); the browser reconnects by itself.
+type Closer interface {
+	Close()
+}
+
+func (s *Session) start() {
+	s.out = make(chan []byte, SendQueue)
+	s.done = make(chan struct{})
+	go s.writer()
+}
+
+func (s *Session) writer() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case b := <-s.out:
+			// The connection bounds each write itself (wsConn: 30 s).
+			if err := s.conn.Send(context.Background(), b); err != nil {
+				slog.Debug("session send", "session", s.ID, "error", err)
+				s.drop()
+				return
+			}
+		}
+	}
+}
+
+// drop closes a session whose browser stopped reading.
+func (s *Session) drop() {
+	s.hub.Leave(s)
+	if c, ok := s.conn.(Closer); ok {
+		// The close handshake may wait on the stalled peer.
+		go c.Close()
+	}
+}
+
+// deliver hands a result to a waiting call without ever blocking: the
+// channel holds one value and only the first delivery counts.
+func deliver(ch any, r callResult) {
+	select {
+	case ch.(chan callResult) <- r:
+	default:
+	}
 }
 
 type callResult struct {
@@ -135,6 +192,7 @@ func (h *Hub) Join(ctx context.Context, p *store.Project, branchID string, conn 
 		h.projects[k] = pr
 	}
 	s := &Session{ID: h.id("s"), project: pr, hub: h, conn: conn, Viewer: viewer, User: user}
+	s.start()
 	pr.sessions = append(pr.sessions, s)
 	h.mu.Unlock()
 
@@ -171,9 +229,16 @@ func (h *Hub) Leave(s *Session) {
 	}
 	h.mu.Unlock()
 
-	s.pending.Range(func(key, value any) bool {
-		value.(chan callResult) <- callResult{Error: "the browser session closed while running the command"}
-		s.pending.Delete(key)
+	if s.done != nil {
+		close(s.done)
+	}
+
+	// A result may arrive at the same moment: whoever takes the entry
+	// first delivers, so neither side blocks on the channel.
+	s.pending.Range(func(key, _ any) bool {
+		if ch, ok := s.pending.LoadAndDelete(key); ok {
+			deliver(ch, callResult{Error: "the browser session closed while running the command"})
+		}
 		return true
 	})
 }
@@ -199,10 +264,24 @@ func (s *Session) send(ctx context.Context, v any) error {
 		return err
 	}
 
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
+	if s.out == nil {
+		s.sendMu.Lock()
+		defer s.sendMu.Unlock()
 
-	return s.conn.Send(ctx, b)
+		return s.conn.Send(ctx, b)
+	}
+
+	if s.closed.Load() {
+		return errSessionClosed
+	}
+	select {
+	case s.out <- b:
+		return nil
+	default:
+		slog.Warn("session too slow, closing it", "session", s.ID, "queued", len(s.out))
+		s.drop()
+		return errSessionClosed
+	}
 }
 
 // broadcast sends v to every session of the project except skip.
@@ -291,7 +370,7 @@ func (s *Session) Handle(ctx context.Context, frame []byte) error {
 		return s.send(ctx, map[string]any{"t": "ack", "id": in.ID, "seq": st.Head})
 	case "result":
 		if ch, ok := s.pending.LoadAndDelete(in.ID); ok {
-			ch.(chan callResult) <- callResult{OK: in.OK, Result: in.Result, Error: in.Error}
+			deliver(ch, callResult{OK: in.OK, Result: in.Result, Error: in.Error})
 		}
 		return nil
 	default:

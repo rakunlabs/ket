@@ -22,6 +22,9 @@ func (w wsConn) Send(ctx context.Context, msg []byte) error {
 	return w.c.Write(ctx, websocket.MessageText, msg)
 }
 
+// Close drops a session that stopped reading; the browser reconnects.
+func (w wsConn) Close() { _ = w.c.Close(websocket.StatusTryAgainLater, "too slow") }
+
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, err := s.access.Project(ctx, r.PathValue("id"), access.Viewer)

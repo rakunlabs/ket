@@ -516,7 +516,7 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 		_ = json.Unmarshal(raw, &ref)
 	}
 	if ref != "" {
-		return t.store.FindProject(ctx, ref)
+		return t.findProject(ctx, ref)
 	}
 
 	list := t.store.ListProjects
@@ -548,6 +548,30 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 	}
 }
 
+// findProject resolves an id, or a name among the projects the caller may
+// see: another user's newer project with the same name does not hide one's own.
+func (t *Tools) findProject(ctx context.Context, ref string) (*store.Project, error) {
+	if t.access == nil || !t.access.On() {
+		return t.store.FindProject(ctx, ref)
+	}
+	if p, err := t.store.GetProject(ctx, ref); err == nil {
+		return p, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	page, err := t.access.Search(ctx, store.ProjectQuery{Q: ref, Limit: 100})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range page.Items {
+		if strings.EqualFold(p.Name, ref) {
+			return p, nil
+		}
+	}
+
+	return nil, fmt.Errorf("no project %q you can see; pass an id or exact name from list_projects; %w", ref, store.ErrNotFound)
+}
+
 // subject is the signed-in user the call acts for, "" without accounts.
 func (t *Tools) subject(ctx context.Context) string {
 	if t.access == nil {
@@ -566,7 +590,7 @@ func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage
 	if strings.TrimSpace(in.Project) == "" {
 		return Result{}, errors.New("project is required: an id or name from list_projects")
 	}
-	p, err := t.store.FindProject(ctx, in.Project)
+	p, err := t.findProject(ctx, in.Project)
 	if err != nil {
 		return Result{}, err
 	}

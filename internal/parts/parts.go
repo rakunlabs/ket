@@ -23,6 +23,8 @@ const (
 	componentsURL = "https://easyeda.com/api/products/%s/components?version=6.4.19.5"
 	searchURL     = "https://easyeda.com/api/components/search"
 	userAgent     = "Mozilla/5.0 (X11; Linux x86_64) ket/0.1"
+	// maxSearchBody caps a catalog search answer.
+	maxSearchBody = 16 << 20
 )
 
 var (
@@ -87,7 +89,7 @@ func (s *Service) Search(ctx context.Context, query string, limit int) ([]Hit, e
 			} `json:"lists"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSearchBody)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("decode search; %w", err)
 	}
 

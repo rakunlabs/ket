@@ -6,7 +6,6 @@ import (
 	"github.com/rakunlabs/ada"
 
 	"github.com/rakunlabs/ket/internal/access"
-	"github.com/rakunlabs/ket/internal/store"
 )
 
 type memberOut struct {
@@ -64,8 +63,8 @@ func (s *Server) setMember(c *ada.Context) error {
 	var in struct {
 		Role string `json:"role"`
 	}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 
 	userID := c.Request.PathValue("user")
@@ -82,14 +81,12 @@ func (s *Server) setMember(c *ada.Context) error {
 	}
 
 	if in.Role == "owner" {
-		if err := s.Store.SetOwner(ctx, p.ID, u.ID); err != nil {
-			return httpErr(err)
-		}
-		_ = s.Store.RemoveMember(ctx, p.ID, u.ID)
+		old := ""
 		if p.OwnerID != nil {
-			if err := s.Store.SetMember(ctx, p.ID, *p.OwnerID, store.MemberEditor); err != nil {
-				return err
-			}
+			old = *p.OwnerID
+		}
+		if err := s.Store.TransferOwner(ctx, p.ID, old, u.ID); err != nil {
+			return httpErr(err)
 		}
 		return c.SendNoContent()
 	}

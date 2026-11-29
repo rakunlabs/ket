@@ -23,13 +23,28 @@ import (
 // libraries and vendor download servers. Anything else is refused so the
 // server is not an open proxy.
 var assetHosts = map[string]bool{
-	"raw.githubusercontent.com":     true,
-	"github.com":                    true,
-	"objects.githubusercontent.com": true,
-	"gitlab.com":                    true,
-	"files.seeedstudio.com":         true,
-	"cdn.sparkfun.com":              true,
-	"cdn-learn.adafruit.com":        true,
+	"raw.githubusercontent.com":            true,
+	"github.com":                           true,
+	"objects.githubusercontent.com":        true,
+	"release-assets.githubusercontent.com": true,
+	"codeload.github.com":                  true,
+	"gitlab.com":                           true,
+	"files.seeedstudio.com":                true,
+	"cdn.sparkfun.com":                     true,
+	"cdn-learn.adafruit.com":               true,
+}
+
+// checkAssetRedirect keeps every redirect of a model download on the
+// allowed hosts, so an allowed URL cannot bounce the server elsewhere.
+func checkAssetRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	if req.URL.Scheme != "https" || !assetHosts[strings.ToLower(req.URL.Hostname())] {
+		return fmt.Errorf("the download redirects to %q, which is not an allowed model host (%s)", req.URL.Host, strings.Join(AssetHosts(), ", "))
+	}
+
+	return nil
 }
 
 const (
@@ -75,7 +90,7 @@ func (s *Service) Asset(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	client := &http.Client{Timeout: s.http.Timeout * 6}
+	client := &http.Client{Timeout: s.http.Timeout * 6, Transport: s.http.Transport, CheckRedirect: checkAssetRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download %s; %w", u, err)

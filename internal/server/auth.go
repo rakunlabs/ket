@@ -197,8 +197,8 @@ func (t *tokenAPI) create(c *ada.Context) error {
 		Name string `json:"name"`
 		Days int    `json:"days"`
 	}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	if in.Name == "" {
 		return ada.NewHTTPError(http.StatusBadRequest, "name is required")

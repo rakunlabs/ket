@@ -208,6 +208,26 @@ func TestSharing(t *testing.T) {
 	if r, _ := st.MemberRole(ctx, other.ID, "u-alice"); r != "" {
 		t.Fatalf("removed member role = %q", r)
 	}
+
+	// Handing bob's project to alice: she stops being a member, bob stays
+	// on as an editor.
+	_ = st.SetMember(ctx, other.ID, "u-alice", MemberViewer)
+	if err := st.TransferOwner(ctx, other.ID, "u-bob", "u-alice"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetProject(ctx, other.ID)
+	if got.OwnerID == nil || *got.OwnerID != "u-alice" {
+		t.Fatalf("owner = %v, want u-alice", got.OwnerID)
+	}
+	if r, _ := st.MemberRole(ctx, other.ID, "u-alice"); r != "" {
+		t.Fatalf("new owner still a member: %q", r)
+	}
+	if r, _ := st.MemberRole(ctx, other.ID, "u-bob"); r != MemberEditor {
+		t.Fatalf("old owner role = %q, want editor", r)
+	}
+	if err := st.TransferOwner(ctx, "00000000-0000-0000-0000-000000000000", "", "u-alice"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project: %v", err)
+	}
 }
 
 func TestSearchProjects(t *testing.T) {

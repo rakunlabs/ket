@@ -72,8 +72,8 @@ type groupIn struct {
 
 func (s *Server) saveGroup(c *ada.Context) error {
 	var in groupIn
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	var members []string
 	if in.Members != nil {
@@ -135,8 +135,8 @@ func (s *Server) setProjectGroup(c *ada.Context) error {
 	var in struct {
 		Role string `json:"role"`
 	}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	err = s.Store.SetProjectGroup(ctx, p.ID, c.Request.PathValue("group"), in.Role)
 	if errors.Is(err, store.ErrNotFound) {
@@ -174,8 +174,8 @@ type ssoIn struct {
 
 func (s *Server) saveSSO(c *ada.Context) error {
 	var in ssoIn
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	if in.ClientSecret != nil {
 		v := strings.TrimSpace(*in.ClientSecret)
@@ -224,8 +224,8 @@ func (s *Server) setUserGroups(c *ada.Context) error {
 	var in struct {
 		Groups []string `json:"groups"`
 	}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	have, err := s.Store.UserGroups(ctx, id)
 	if err != nil {
@@ -249,8 +249,8 @@ func (s *Server) unlinkIdentity(c *ada.Context) error {
 		Provider string `json:"provider"`
 		Subject  string `json:"subject"`
 	}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 
 	return sendNone(c, httpErr(s.Store.UnlinkIdentity(c.Request.Context(), c.Request.PathValue("user"), in.Provider, in.Subject)))

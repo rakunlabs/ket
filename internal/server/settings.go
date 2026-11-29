@@ -35,8 +35,8 @@ type settingsIn struct {
 
 func (s *Server) putSettings(c *ada.Context) error {
 	var in settingsIn
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	if _, err := s.Settings.Update(c.Request.Context(), in.Settings, in.ClearKeys, s.roleNames(), author(c.Request)); err != nil {
 		return ada.WrapHTTPError(http.StatusBadRequest, err)

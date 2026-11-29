@@ -103,8 +103,8 @@ func (s *Server) listProjects(c *ada.Context) error {
 
 func (s *Server) createProject(c *ada.Context) error {
 	var in projectIn
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
@@ -144,8 +144,8 @@ func (s *Server) updateProject(c *ada.Context) error {
 	}
 
 	in := projectIn{Name: p.Name, Description: p.Description}
-	if err := c.Bind(&in); err != nil {
-		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	if err := bind(c, &in); err != nil {
+		return err
 	}
 	if strings.TrimSpace(in.Name) == "" {
 		return ada.NewHTTPError(http.StatusBadRequest, "name is required")

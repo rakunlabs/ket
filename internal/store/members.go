@@ -79,14 +79,32 @@ func (s *Store) RemoveMember(ctx context.Context, projectID, userID string) erro
 	return expectRow(res, "member "+userID)
 }
 
-// SetOwner hands a project to another user.
-func (s *Store) SetOwner(ctx context.Context, projectID, userID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET owner_id = $2 WHERE id = $1`, projectID, userID)
-	if err != nil {
-		return notFound(fmt.Errorf("set owner; %w", err), "project "+projectID)
-	}
+// TransferOwner hands a project to another user in one transaction: the
+// new owner stops being a member and the old owner, when there was one,
+// stays on as an editor.
+func (s *Store) TransferOwner(ctx context.Context, projectID, oldOwner, newOwner string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE projects SET owner_id = $2 WHERE id = $1`, projectID, newOwner)
+		if err != nil {
+			return notFound(fmt.Errorf("set owner; %w", err), "project "+projectID)
+		}
+		if err := expectRow(res, "project "+projectID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, projectID, newOwner); err != nil {
+			return fmt.Errorf("remove member; %w", err)
+		}
+		if oldOwner == "" || oldOwner == newOwner {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
+			ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role`, projectID, oldOwner, MemberEditor); err != nil {
+			return fmt.Errorf("keep old owner as editor; %w", err)
+		}
 
-	return expectRow(res, "project "+projectID)
+		return nil
+	})
 }
 
 // ProjectsFor lists the projects a user can see: owned, shared with them,

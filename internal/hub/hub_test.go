@@ -94,3 +94,107 @@ func TestCallBudget(t *testing.T) {
 		}
 	}
 }
+
+// A result that arrives while the session closes must not block either
+// side: the read loop and Leave both try to answer the call.
+func TestLeaveRacesResult(t *testing.T) {
+	h := New(nil, config.Hub{CallTimeout: 5 * time.Second})
+	for range 200 {
+		pr := &project{id: "p1", branch: "main"}
+		s := &Session{ID: "s1", project: pr, hub: h, conn: &fakeConn{}}
+		pr.sessions = []*Session{s}
+		ch := make(chan callResult, 1)
+		s.pending.Store("k1", ch)
+
+		done := make(chan struct{}, 2)
+		go func() {
+			_ = s.Handle(context.Background(), []byte(`{"t":"result","id":"k1","ok":true}`))
+			done <- struct{}{}
+		}()
+		go func() {
+			h.Leave(s)
+			done <- struct{}{}
+		}()
+		for range 2 {
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Leave and a late result deadlocked")
+			}
+		}
+		if len(ch) != 1 {
+			t.Fatalf("the call got %d answers, want 1", len(ch))
+		}
+	}
+}
+
+type stuckConn struct {
+	release chan struct{}
+	closed  chan struct{}
+}
+
+func (c *stuckConn) Send(ctx context.Context, _ []byte) error {
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (c *stuckConn) Close() { close(c.closed) }
+
+// A browser that stops reading is dropped once its queue is full, and the
+// other sessions keep getting frames.
+func TestSlowSessionDoesNotBlockOthers(t *testing.T) {
+	old := SendQueue
+	SendQueue = 4
+	defer func() { SendQueue = old }()
+
+	h := New(nil, config.Hub{})
+	pr := &project{id: "p1", branch: "main"}
+	stuck := &stuckConn{release: make(chan struct{}), closed: make(chan struct{})}
+	defer close(stuck.release)
+	slow := &Session{ID: "slow", project: pr, hub: h, conn: stuck}
+	fast := &fakeConn{}
+	quick := &Session{ID: "quick", project: pr, hub: h, conn: fast}
+	slow.start()
+	quick.start()
+	pr.sessions = []*Session{slow, quick}
+	h.projects[key("p1", "main")] = pr
+
+	done := make(chan struct{})
+	go func() {
+		for i := range 20 {
+			h.broadcast(context.Background(), pr, nil, map[string]any{"t": "op", "seq": i})
+			time.Sleep(2 * time.Millisecond)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("broadcast blocked on a stalled session")
+	}
+	select {
+	case <-stuck.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stalled session was not closed")
+	}
+	if !slow.closed.Load() {
+		t.Fatal("the stalled session is still registered")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fast.mu.Lock()
+		n := len(fast.frames)
+		fast.mu.Unlock()
+		if n == 20 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the quick session got %d of 20 frames", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.Leave(quick)
+}

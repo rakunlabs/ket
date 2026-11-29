@@ -17,6 +17,7 @@ import (
 	mrecover "github.com/rakunlabs/ada/middleware/recover"
 	mrequestid "github.com/rakunlabs/ada/middleware/requestid"
 	mserver "github.com/rakunlabs/ada/middleware/server"
+	abind "github.com/rakunlabs/ada/utils/bind"
 
 	"github.com/rakunlabs/ket/internal/access"
 	"github.com/rakunlabs/ket/internal/agent"
@@ -248,9 +249,27 @@ func mountUI(root *ada.Mux, base string, ui fs.FS) error {
 	return nil
 }
 
-// httpErr maps store errors to HTTP statuses.
 func bytesReader(b []byte) *bytes.Reader { return bytes.NewReader(b) }
 
+// maxJSONBody caps JSON request bodies of the API (ada's Bind has no limit
+// by default). Larger uploads have their own routes and limits.
+const maxJSONBody = 1 << 20
+
+// bind decodes a JSON request body of at most maxJSONBody bytes. The error
+// is an HTTP error ready to return: 413 for a larger body, 400 otherwise.
+func bind(c *ada.Context, v any) error {
+	err := c.Bind(v, abind.WithBodyLimit(maxJSONBody))
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, abind.ErrBodyTooLarge):
+		return ada.NewHTTPError(http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds limit of %d bytes", maxJSONBody))
+	default:
+		return ada.WrapHTTPError(http.StatusBadRequest, err)
+	}
+}
+
+// httpErr maps store errors to HTTP statuses.
 func httpErr(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):

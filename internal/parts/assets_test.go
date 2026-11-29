@@ -3,6 +3,7 @@ package parts
 import (
 	"archive/zip"
 	"bytes"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -51,5 +52,27 @@ func TestAssetRefusesOtherHosts(t *testing.T) {
 	}
 	if _, err := s.Asset(t.Context(), "http://raw.githubusercontent.com/x.step"); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("want https refusal, got %v", err)
+	}
+}
+
+func TestAssetRedirectStaysOnAllowedHosts(t *testing.T) {
+	for _, c := range []struct {
+		url string
+		ok  bool
+	}{
+		{"https://objects.githubusercontent.com/x.step", true},
+		{"https://169.254.169.254/latest/meta-data", false},
+		{"http://raw.githubusercontent.com/x.step", false},
+		{"https://localhost/x", false},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, c.url, nil)
+		err := checkAssetRedirect(req, []*http.Request{{}})
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok %v", c.url, err, c.ok)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://github.com/x", nil)
+	if checkAssetRedirect(req, make([]*http.Request, 10)) == nil {
+		t.Error("ten redirects must stop")
 	}
 }
