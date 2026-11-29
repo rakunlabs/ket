@@ -4,7 +4,7 @@
 
 import { z } from 'zod'
 
-import { type Doc, type Motion, cloneDoc } from './doc'
+import { type Motion, cloneDoc } from './doc'
 import { define } from './registry'
 import { expr, featureRef, ident, vec3 } from './schema'
 

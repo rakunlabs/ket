@@ -1,5 +1,6 @@
 // Importing this module registers every command.
 import './commands'
+import './project-commands'
 import './sketch-commands'
 import './appearance-commands'
 import './motion-commands'

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { type Doc, COPPER_LAYERS, cloneDoc, copperLayersOf } from '../doc'
+import { COPPER_LAYERS, cloneDoc, copperLayersOf } from '../doc'
 import { define } from '../registry'
 import { NO_BOARD } from './shared'
 

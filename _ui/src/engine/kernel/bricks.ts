@@ -11,7 +11,6 @@ import type { LDrawPart } from '../ldraw'
 import { MeshBody, hullOf, meshCylinder, unionBodies } from '../mesh-body'
 import type { Kernel } from '../kernel'
 import type { Body } from './shapes'
-import { isMesh } from './shapes'
 import type { MeshData, V3 } from './types'
 
 type V = [number, number, number]

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { type Doc, cloneDoc } from '../doc'
+import { cloneDoc } from '../doc'
 import { define } from '../registry'
 import { resolvePin } from './commands'
 import { electricalCheck } from './erc'

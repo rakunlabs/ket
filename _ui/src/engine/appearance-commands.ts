@@ -6,7 +6,7 @@
 
 import { z } from 'zod'
 
-import { type Decal, type Doc, type Material, cloneDoc, findFeature } from './doc'
+import { type Decal, type Material, cloneDoc, findFeature } from './doc'
 import { define } from './registry'
 import { expr, featureRef, ident, vec2, vec3 } from './schema'
 

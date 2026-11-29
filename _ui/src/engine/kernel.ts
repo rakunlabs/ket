@@ -34,6 +34,7 @@ import { drawSection } from './section-draw'
 import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
 import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
+import { between, distanceOf, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
 import { simulateMotion, sweepMotion } from './kernel/motion-run'
@@ -43,7 +44,7 @@ import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
-import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, overlapRegions, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
+import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
 import type { BBox, BuildResult, CheckResult, EdgeInfo, FaceInfo, FeatureStatus, MeshData, ResolvedDecal, SketchFrame, SketchLines, SketchStatus, V3 } from './kernel/types'
 import { BOARD, PART_PREFIX } from './kernel/types'
 
@@ -1263,147 +1264,21 @@ export class Kernel {
   /** Distance between two built features: OpenCascade for two B-rep solids, meshes when either is a mesh. */
   /** @internal */
   distanceOf(a: string, b: string): number {
-    if (this.isMeshBody(a) || this.isMeshBody(b)) {
-      const [ma, mb] = [this.meshOf(a), this.meshOf(b)]
-      try {
-        return ma.distance(mb)
-      } finally {
-        ma.delete()
-        mb.delete()
-      }
-    }
-    const [sa, sb] = [this.shape(a), this.shape(b)]
-    try {
-      return safeDistance(sa, sb)
-    } finally {
-      sa.delete()
-      sb.delete()
-    }
+    return distanceOf(this, a, b)
   }
 
   /** @internal */
   overlapOf(a: string, b: string): { volume: number; regions: { box: [V3, V3]; volume: number }[] } {
-    if (this.isMeshBody(a) || this.isMeshBody(b)) {
-      const [ma, mb] = [this.meshOf(a), this.meshOf(b)]
-      try {
-        const o = ma.overlap(mb)
-        return { volume: o.volume, regions: o.regions.map((r) => ({ box: [r3(r.box[0]), r3(r.box[1])] as [V3, V3], volume: round(r.volume, 4) })) }
-      } finally {
-        ma.delete()
-        mb.delete()
-      }
-    }
-    const [sa, sb] = [this.shape(a), this.shape(b)]
-    try {
-      return overlapRegions(sa, sb)
-    } finally {
-      sa.delete()
-      sb.delete()
-    }
+    return overlapOf(this, a, b)
   }
 
   measure(a: string, b?: string): Record<string, unknown> {
-    if (this.isMeshBody(a)) {
-      const m = this.meshOf(a)
-      try {
-        const [lo, hi] = bodyBox(m)
-        const out: Record<string, unknown> = {
-          name: a,
-          bbox: [lo, hi],
-          size: r3([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]),
-          volume: round(m.volume(), 3),
-          area: round(m.area(), 3),
-          center_of_mass: r3(m.centerOfMass()),
-          triangles: m.triangles,
-        }
-        if (b) {
-          out.other = b
-          out.distance = round(this.distanceOf(a, b), 4)
-          out.overlap_volume = round(this.overlapOf(a, b).volume, 4)
-        }
-        return out
-      } finally {
-        m.delete()
-      }
-    }
-    const sa = this.shape(a)
-    try {
-      const out: Record<string, unknown> = {
-        name: a,
-        bbox: bboxOf(sa),
-        size: (() => {
-          const [lo, hi] = bboxOf(sa)
-          return r3([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
-        })(),
-        volume: round(volumeOf(sa), 3),
-        area: round(R.measureArea(sa), 3),
-      }
-      try {
-        const props = R.measureShapeVolumeProperties(sa)
-        out.center_of_mass = r3(props.centerOfMass as V3)
-      } catch {
-        // not a solid
-      }
-      if (b) {
-        out.other = b
-        out.distance = round(this.distanceOf(a, b), 4)
-        out.overlap_volume = round(this.overlapOf(a, b).volume, 4)
-      }
-      return out
-    } finally {
-      sa.delete()
-    }
+    return measure(this, a, b)
   }
 
-  /**
-   * Distance between two things, each a feature name or a point [x, y, z]:
-   * the minimum distance, and for two points the vector between them.
-   */
+  /** Distance between two things, each a feature name or a point [x, y, z]. */
   between(a: string | V3, b: string | V3): Record<string, unknown> {
-    const isPt = (v: string | V3): v is V3 => Array.isArray(v)
-    if (isPt(a) && isPt(b)) {
-      const d: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
-      return { distance: round(Math.hypot(...d), 4), delta: r3(d), from: a, to: b }
-    }
-    const meshy = (!isPt(a) && this.isMeshBody(a)) || (!isPt(b) && this.isMeshBody(b))
-    if (meshy) {
-      if (!isPt(a) && !isPt(b)) {
-        const ov = this.overlapOf(a, b)
-        const out: Record<string, unknown> = { a, b, distance: round(this.distanceOf(a, b), 4), overlap_volume: round(ov.volume, 4) }
-        if (ov.volume > 1e-6) out.overlap = ov.regions.slice(0, 8)
-        return out
-      }
-      const pt = (isPt(a) ? a : b) as V3
-      const name = (isPt(a) ? b : a) as string
-      const probe = meshCube([pt[0] - 1e-4, pt[1] - 1e-4, pt[2] - 1e-4], [pt[0] + 1e-4, pt[1] + 1e-4, pt[2] + 1e-4])
-      const m = this.meshOf(name)
-      try {
-        const inside = m.overlap(probe).volume > 0
-        const out: Record<string, unknown> = { a, b, distance: inside ? 0 : round(Math.max(0, m.distance(probe) - 1e-4), 4) }
-        if (out.distance === 0) out.note = 'the point is on or inside the feature'
-        return out
-      } finally {
-        m.delete()
-        probe.delete()
-      }
-    }
-    const shape = (v: string | V3) => (isPt(v) ? (R.makeSphere(1e-4).translate(v[0], v[1], v[2]) as Shape3D) : this.shape(v))
-    const sa = shape(a)
-    const sb = shape(b)
-    try {
-      const out: Record<string, unknown> = { a, b, distance: round(Math.max(0, safeDistance(sa, sb) - (isPt(a) || isPt(b) ? 1e-4 : 0)), 4) }
-      if (!isPt(a) && !isPt(b)) {
-        const ov = overlapRegions(sa, sb)
-        out.overlap_volume = round(ov.volume, 4)
-        // Where they clash: one box per separate piece of the overlap (largest first).
-        if (ov.volume > 1e-6) out.overlap = ov.regions.slice(0, 8)
-      }
-      if (out.distance === 0 && (isPt(a) || isPt(b))) out.note = 'the point is on or inside the feature'
-      return out
-    } finally {
-      sa.delete()
-      sb.delete()
-    }
+    return between(this, a, b)
   }
 
   /** Results of pairwise body checks by the bodies' build keys: unchanged pairs are not intersected again. */

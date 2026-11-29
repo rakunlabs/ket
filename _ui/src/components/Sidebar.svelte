@@ -15,7 +15,6 @@
 
   let tab = $state<'model' | 'history' | 'problems'>('model')
   let checks = $state<CheckResult[]>()
-  let checking = $state(false)
   let editing = $state<string>()
   let editValue = $state('')
   let paramError = $state('')
@@ -32,13 +31,8 @@
   }
 
   async function runChecks() {
-    checking = true
-    try {
-      const r = (await session.run('run_checks', {})) as { checks: CheckResult[] }
-      checks = r.checks
-    } finally {
-      checking = false
-    }
+    const r = (await session.run('run_checks', {})) as { checks: CheckResult[] }
+    checks = r.checks
   }
 
   // Re-run checks after each build when there are some.
