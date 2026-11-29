@@ -71,7 +71,7 @@ type Tools struct {
 
 	// proposals maps an MCP session to the proposal branch it works on.
 	mu        sync.Mutex
-	proposals map[string]string
+	proposals map[string]proposal
 
 	// tickets are the upload links upload_asset hands out.
 	tickets *parts.Tickets
@@ -87,7 +87,54 @@ func (t *Tools) SetUploads(tickets *parts.Tickets, baseURL func(ctx context.Cont
 }
 
 func NewTools(cat *catalog.Catalog, h *hub.Hub, st *store.Store) *Tools {
-	return &Tools{cat: cat, hub: h, store: st, proposals: map[string]string{}}
+	return &Tools{cat: cat, hub: h, store: st, proposals: map[string]proposal{}}
+}
+
+// proposalTTL forgets the proposal of an MCP session that has not called
+// anything for this long (sessions end without telling the server).
+const proposalTTL = 24 * time.Hour
+
+type proposal struct {
+	branch string
+	used   time.Time
+}
+
+func (t *Tools) startProposal(author, branch string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := time.Now()
+	for a, p := range t.proposals {
+		if now.Sub(p.used) > proposalTTL {
+			delete(t.proposals, a)
+		}
+	}
+	t.proposals[author] = proposal{branch: branch, used: now}
+}
+
+// proposalOf is the branch the author works on, "" for main.
+func (t *Tools) proposalOf(author string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	p, ok := t.proposals[author]
+	if !ok {
+		return ""
+	}
+	if time.Since(p.used) > proposalTTL {
+		delete(t.proposals, author)
+		return ""
+	}
+	p.used = time.Now()
+	t.proposals[author] = p
+
+	return p.branch
+}
+
+func (t *Tools) endProposal(author string) {
+	t.mu.Lock()
+	delete(t.proposals, author)
+	t.mu.Unlock()
 }
 
 // SetAccess turns on per-project permission checks (with accounts).
@@ -343,7 +390,9 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 			Template    string `json:"template"`
 			Activate    *bool  `json:"activate"`
 		}
-		_ = json.Unmarshal(args, &in)
+		if err := decodeArgs(args, &in); err != nil {
+			return Result{}, err
+		}
 		if strings.TrimSpace(in.Name) == "" {
 			return Result{}, errors.New("name is required")
 		}
@@ -369,7 +418,9 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		var in struct {
 			Kind string `json:"kind"`
 		}
-		_ = json.Unmarshal(args, &in)
+		if err := decodeArgs(args, &in); err != nil {
+			return Result{}, err
+		}
 		list, err := t.store.ListTemplates(ctx, in.Kind)
 		if err != nil {
 			return Result{}, err
@@ -382,9 +433,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 	}
 
 	if name == toolFinish {
-		t.mu.Lock()
-		delete(t.proposals, call.Author)
-		t.mu.Unlock()
+		t.endProposal(call.Author)
 		return Result{Text: "Back on the design. The proposal waits for the user in Ket."}, nil
 	}
 
@@ -399,17 +448,11 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 
 	// MCP sessions in proposal mode work on their branch.
 	if call.BranchID == "" {
-		t.mu.Lock()
-		if b, ok := t.proposals[call.Author]; ok {
-			call.BranchID = b
-		}
-		t.mu.Unlock()
+		call.BranchID = t.proposalOf(call.Author)
 		if call.BranchID != "" {
 			if br, err := t.store.GetBranch(ctx, call.BranchID); err != nil || br.ProjectID != p.ID {
 				// Accepted, rejected or another project: back to main.
-				t.mu.Lock()
-				delete(t.proposals, call.Author)
-				t.mu.Unlock()
+				t.endProposal(call.Author)
 				call.BranchID = ""
 			}
 		}
@@ -419,7 +462,9 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		var in struct {
 			Name string `json:"name"`
 		}
-		_ = json.Unmarshal(args, &in)
+		if err := decodeArgs(args, &in); err != nil {
+			return Result{}, err
+		}
 		label := strings.TrimSpace(in.Name)
 		if label == "" {
 			label = "proposal"
@@ -428,9 +473,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		if err != nil {
 			return Result{}, err
 		}
-		t.mu.Lock()
-		t.proposals[call.Author] = b.ID
-		t.mu.Unlock()
+		t.startProposal(call.Author, b.ID)
 		t.hub.Notify(ctx, p.ID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name})
 		return jsonResult(map[string]any{"branch": b.Name, "note": "Your changes now go to this proposal. The user's browser switches to it; call finish_proposal when done."})
 	}
@@ -586,7 +629,9 @@ func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage
 		Project  string `json:"project"`
 		Activate *bool  `json:"activate"`
 	}
-	_ = json.Unmarshal(args, &in)
+	if err := decodeArgs(args, &in); err != nil {
+		return Result{}, err
+	}
 	if strings.TrimSpace(in.Project) == "" {
 		return Result{}, errors.New("project is required: an id or name from list_projects")
 	}
@@ -642,7 +687,11 @@ func (t *Tools) reload(ctx context.Context) (Result, error) {
 
 	// Tabs drop and come back; wait for the drop first so we do not see the old ones.
 	deadline := time.Now().Add(hub.OpenTimeout)
-	time.Sleep(800 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	case <-time.After(800 * time.Millisecond):
+	}
 	var missing []string
 	for {
 		missing = missing[:0]
@@ -683,7 +732,9 @@ func (t *Tools) uploadAsset(ctx context.Context, p *store.Project, args json.Raw
 		Name       string `json:"name"`
 		DataBase64 string `json:"data_base64"`
 	}
-	_ = json.Unmarshal(args, &in)
+	if err := decodeArgs(args, &in); err != nil {
+		return Result{}, err
+	}
 	name, err := parts.CleanUploadName(in.Name)
 	if err != nil {
 		return Result{}, err

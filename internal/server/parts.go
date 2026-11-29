@@ -189,17 +189,16 @@ func (s *Server) putUpload(c *ada.Context) error {
 	return c.SetStatus(http.StatusCreated).SendJSON(out)
 }
 
-// uploadErr maps store errors and refused files to HTTP statuses.
+// uploadErr maps refused files and a full quota to HTTP statuses, the rest
+// as httpErr does.
 func uploadErr(err error) error {
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return ada.WrapHTTPError(http.StatusNotFound, err)
 	case errors.Is(err, store.ErrConflict):
 		return ada.WrapHTTPError(http.StatusInsufficientStorage, err)
 	case errors.As(err, new(*parts.UploadError)):
 		return ada.WrapHTTPError(http.StatusBadRequest, err)
 	default:
-		return err
+		return httpErr(err)
 	}
 }
 

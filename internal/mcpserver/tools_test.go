@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rakunlabs/ket/internal/catalog"
 	"github.com/rakunlabs/ket/internal/parts"
@@ -95,5 +96,31 @@ func TestUploadLink(t *testing.T) {
 	}
 	if _, ok := tickets.Take(token); ok {
 		t.Fatal("a link works once")
+	}
+}
+
+func TestProposalsExpire(t *testing.T) {
+	tools := NewTools(nil, nil, nil)
+	tools.startProposal("mcp:a", "b1")
+	if got := tools.proposalOf("mcp:a"); got != "b1" {
+		t.Fatalf("proposal = %q, want b1", got)
+	}
+	tools.mu.Lock()
+	tools.proposals["mcp:a"] = proposal{branch: "b1", used: time.Now().Add(-proposalTTL - time.Minute)}
+	tools.proposals["mcp:old"] = proposal{branch: "b0", used: time.Now().Add(-proposalTTL - time.Minute)}
+	tools.mu.Unlock()
+	if got := tools.proposalOf("mcp:a"); got != "" {
+		t.Fatalf("an idle session's proposal must expire, got %q", got)
+	}
+	tools.startProposal("mcp:b", "b2")
+	tools.mu.Lock()
+	_, stale := tools.proposals["mcp:old"]
+	tools.mu.Unlock()
+	if stale {
+		t.Fatal("starting a proposal must drop expired ones")
+	}
+	tools.endProposal("mcp:b")
+	if tools.proposalOf("mcp:b") != "" {
+		t.Fatal("finished proposal still set")
 	}
 }

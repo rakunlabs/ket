@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/rakunlabs/ada"
@@ -89,11 +90,14 @@ func (s *Server) rejectBranch(c *ada.Context) error {
 func (s *Server) detachConversations(c *ada.Context, b *store.Branch) {
 	convs, err := s.Store.ListConversations(c.Request.Context(), b.ProjectID)
 	if err != nil {
+		slog.Warn("detach conversations", "branch", b.ID, "error", err)
 		return
 	}
 	for _, conv := range convs {
 		if conv.BranchID != nil && *conv.BranchID == b.ID {
-			_ = s.Store.SetConversationBranch(c.Request.Context(), conv.ID, "")
+			if err := s.Store.SetConversationBranch(c.Request.Context(), conv.ID, ""); err != nil {
+				slog.Warn("detach conversation", "conversation", conv.ID, "error", err)
+			}
 		}
 	}
 }

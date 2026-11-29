@@ -310,7 +310,9 @@ func (a *Agent) Run(ctx context.Context, conv *store.Conversation, providerName,
 		if r := []rune(title); len(r) > 60 {
 			title = string(r[:60]) + "…"
 		}
-		_ = a.store.RenameConversation(ctx, conv.ID, title)
+		if err := a.store.RenameConversation(ctx, conv.ID, title); err != nil {
+			slog.Warn("agent: title conversation", "conversation", conv.ID, "error", err)
+		}
 	}
 
 	user := Message{Role: "user", Content: textContent(userText)}
@@ -344,7 +346,9 @@ func (a *Agent) Run(ctx context.Context, conv *store.Conversation, providerName,
 				// Its tool calls will not run: keep only the text, so the history stays valid.
 				reply.ToolCalls = nil
 				if reply.Text() != "" {
-					_ = a.save(context.WithoutCancel(ctx), conv.ID, reply)
+					if err := a.save(context.WithoutCancel(ctx), conv.ID, reply); err != nil {
+						slog.Warn("agent: save reply", "conversation", conv.ID, "error", err)
+					}
 				}
 				emit(Event{Type: "text", Delta: "\n\n_" + err.Error() + "_"})
 				emit(Event{Type: "done"})

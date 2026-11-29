@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,7 +80,9 @@ func (t *Tools) findCommands(args json.RawMessage) (Result, error) {
 		Schema *bool  `json:"schema"`
 		Limit  int    `json:"limit"`
 	}
-	_ = json.Unmarshal(args, &in)
+	if err := decodeArgs(args, &in); err != nil {
+		return Result{}, err
+	}
 	if in.Limit <= 0 || in.Limit > 50 {
 		in.Limit = 10
 	}
@@ -161,4 +164,17 @@ func (t *Tools) runCommand(ctx context.Context, args json.RawMessage, call Call)
 	}
 
 	return t.call(ctx, in.Command, in.Args, call)
+}
+
+// decodeArgs reads a tool's arguments; empty arguments leave in as it is.
+// Arguments that are not the expected JSON are an error the model can fix.
+func decodeArgs(args json.RawMessage, in any) error {
+	if len(bytes.TrimSpace(args)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(args, in); err != nil {
+		return fmt.Errorf("the arguments are not valid for this tool (%v); send a JSON object with the fields its input schema lists", err)
+	}
+
+	return nil
 }
