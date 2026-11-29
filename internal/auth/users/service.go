@@ -2,8 +2,6 @@ package users
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/rakunlabs/ada/middleware/auth/identity"
 	"github.com/rakunlabs/ada/middleware/auth/password"
@@ -649,79 +646,6 @@ func (s *Service) ChangePassword(ctx context.Context, id, current, next string) 
 	return s.store.UpdateUser(ctx, u)
 }
 
-// ErrForbidden refuses a change the acting user may not make.
-var ErrForbidden = errors.New("users: not allowed")
-
-// mayGrant reports whether actor may hand out every role in roles: each
-// role's permissions must already be the actor's. Without this, anybody with
-// users:write could make themselves admin.
-func (s *Service) mayGrant(actor *identity.Identity, roles []string) bool {
-	for _, name := range roles {
-		for _, p := range s.roles[name].Permissions {
-			if !s.Can(actor, p) {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
-// mayManage reports whether actor may change the roles, password, status or
-// identity of target. Accounts holding permissions the actor lacks (an
-// administrator, seen from a user manager) are off limits: resetting their
-// password is taking them over.
-func (s *Service) mayManage(actor *identity.Identity, target *User) bool {
-	return s.mayGrant(actor, target.Roles)
-}
-
-// CreateAs is Create on behalf of actor, who may only give roles whose
-// permissions they hold.
-func (s *Service) CreateAs(ctx context.Context, actor *identity.Identity, req CreateRequest) (*User, error) {
-	roles := req.Roles
-	if len(roles) == 0 {
-		roles = s.policy().DefaultRoles
-	}
-
-	if !s.mayGrant(actor, roles) {
-		return nil, fmt.Errorf("%w: you cannot give a role with permissions you do not have", ErrForbidden)
-	}
-
-	return s.Create(ctx, req)
-}
-
-// UpdateAs is Update on behalf of actor. Changing a user the actor does not
-// outrank, or giving roles beyond the actor's own permissions, is refused.
-func (s *Service) UpdateAs(ctx context.Context, actor *identity.Identity, id string, req UpdateRequest) (*User, error) {
-	u, err := s.store.GetUser(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if !s.mayManage(actor, u) {
-		return nil, fmt.Errorf("%w: this account has permissions you do not have", ErrForbidden)
-	}
-	if req.Roles != nil && !s.mayGrant(actor, *req.Roles) {
-		return nil, fmt.Errorf("%w: you cannot give a role with permissions you do not have", ErrForbidden)
-	}
-
-	return s.Update(ctx, id, req)
-}
-
-// DeleteAs is Delete on behalf of actor, with the same rule as UpdateAs.
-func (s *Service) DeleteAs(ctx context.Context, actor *identity.Identity, id string) error {
-	u, err := s.store.GetUser(ctx, id)
-	if err != nil {
-		return err
-	}
-
-	if !s.mayManage(actor, u) {
-		return fmt.Errorf("%w: this account has permissions you do not have", ErrForbidden)
-	}
-
-	return s.Delete(ctx, id)
-}
-
 // activeAdmin reports whether u counts towards keeping the system
 // administrable: enabled, holding the admin role, and able to sign in. An
 // admin without a password counts only when Config.ExternalLogin says users
@@ -752,84 +676,4 @@ func (s *Service) keepAnAdmin(ctx context.Context, exceptID string) error {
 	}
 
 	return ErrLastAdmin
-}
-
-func (s *Service) hash(pass string) (string, error) {
-	if len([]rune(pass)) < s.cfg.MinPasswordLength {
-		return "", fmt.Errorf("%w: password must be at least %d characters", ErrInvalid, s.cfg.MinPasswordLength)
-	}
-	if len(pass) > password.MaxLength {
-		return "", fmt.Errorf("%w: password is too long", ErrInvalid)
-	}
-
-	h, err := s.cfg.Hasher.Hash(pass)
-	if err != nil {
-		return "", fmt.Errorf("users: hash password: %w", err)
-	}
-
-	return h, nil
-}
-
-func (s *Service) validUsername(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-
-	if l := len([]rune(name)); l < 2 || l > 64 {
-		return "", fmt.Errorf("%w: username must be 2 to 64 characters", ErrInvalid)
-	}
-
-	for _, c := range name {
-		if !unicode.IsLetter(c) && !unicode.IsDigit(c) && !strings.ContainsRune("._-@+", c) {
-			return "", fmt.Errorf("%w: username may contain letters, digits and . _ - @ +", ErrInvalid)
-		}
-	}
-
-	return name, nil
-}
-
-func (s *Service) validRoles(roles []string) ([]string, error) {
-	out := make([]string, 0, len(roles))
-
-	for _, r := range roles {
-		if _, ok := s.roles[r]; !ok {
-			return nil, fmt.Errorf("%w: unknown role %q", ErrInvalid, r)
-		}
-		if !slices.Contains(out, r) {
-			out = append(out, r)
-		}
-	}
-
-	return out, nil
-}
-
-func validEmail(email string) error {
-	email = strings.TrimSpace(email)
-	if email == "" {
-		return nil
-	}
-
-	at := strings.LastIndexByte(email, '@')
-	if at < 1 || at == len(email)-1 || strings.ContainsAny(email, " \t\r\n<>") || len(email) > 254 {
-		return fmt.Errorf("%w: invalid email", ErrInvalid)
-	}
-
-	return nil
-}
-
-func newID() string {
-	b := make([]byte, 12)
-	if _, err := rand.Read(b); err != nil {
-		panic(fmt.Errorf("users: random: %w", err))
-	}
-
-	return hex.EncodeToString(b)
-}
-
-func firstNonEmpty(v ...string) string {
-	for _, s := range v {
-		if s != "" {
-			return s
-		}
-	}
-
-	return ""
 }
