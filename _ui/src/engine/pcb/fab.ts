@@ -7,7 +7,7 @@ import type { ResolvedBoard } from './board'
 import type { Poly } from './geometry'
 import type { Teardrop } from './teardrops'
 import type { ZoneFill } from './zones'
-import { rot } from './geometry'
+import { bboxOf, polyArea, rot } from './geometry'
 import { boardDrills } from './drills'
 
 const fmt = (mm: number) => Math.round(mm * 1e6).toString() // 4.6 format, mm
@@ -87,6 +87,46 @@ function grow(poly: Poly, d: number): Poly {
   })
 }
 
+/** Pads larger than this (mm²) get a windowpane stencil opening. */
+const PASTE_SPLIT_AREA = 4
+/** Share of a large pad's area that gets paste (IPC-7525: 50-80 %). */
+const PASTE_LARGE_COVER = 0.6
+/** Largest window side of a windowpane opening, mm. */
+const PASTE_CELL = 1.6
+
+/**
+ * Stencil openings of one SMD pad: the pad itself, or for an exposed/thermal
+ * pad a grid of windows covering about 60 % of it, so the part does not float
+ * on a thick paste layer and voids can escape.
+ */
+export function pasteApertures(outline: Poly): Poly[] {
+  const area = Math.abs(polyArea(outline))
+  const bb = bboxOf(outline)
+  const w = bb.maxX - bb.minX
+  const h = bb.maxY - bb.minY
+  // Windowpane only for rectangular pads; round or odd shapes keep 1:1.
+  if (area < PASTE_SPLIT_AREA || area < 0.9 * w * h) return [outline]
+  const nx = Math.max(2, Math.ceil(w / PASTE_CELL))
+  const ny = Math.max(2, Math.ceil(h / PASTE_CELL))
+  const k = Math.sqrt(PASTE_LARGE_COVER)
+  const cw = (w / nx) * k
+  const ch = (h / ny) * k
+  const out: Poly[] = []
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      const cx = bb.minX + (w / nx) * (i + 0.5)
+      const cy = bb.minY + (h / ny) * (j + 0.5)
+      out.push([
+        { x: cx - cw / 2, y: cy - ch / 2 },
+        { x: cx + cw / 2, y: cy - ch / 2 },
+        { x: cx + cw / 2, y: cy + ch / 2 },
+        { x: cx - cw / 2, y: cy + ch / 2 },
+      ])
+    }
+  }
+  return out
+}
+
 export interface FabFiles {
   [name: string]: string
 }
@@ -131,6 +171,19 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
   ] as const) {
     const g = new Gerber(func, 'Negative')
     for (const p of b.pads) if (p.layers.includes(side)) g.region(grow(p.outline, 0.05))
+    files[file] = g.toString()
+  }
+
+  // Solder paste (stencil): SMD pads only; through-hole pads get no paste.
+  for (const [side, file, func] of [
+    ['F.Cu', 'board-F_Paste.gtp', 'Paste,Top'],
+    ['B.Cu', 'board-B_Paste.gbp', 'Paste,Bot'],
+  ] as const) {
+    const g = new Gerber(func)
+    for (const p of b.pads) {
+      if (p.drill || !p.layers.includes(side)) continue
+      for (const a of pasteApertures(p.outline)) g.region(a)
+    }
     files[file] = g.toString()
   }
 

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { emptyDoc, type Component, type Doc } from '../src/engine/doc'
 import { emptyPcb, resolveBoard } from '../src/engine/pcb/board'
 import { drc } from '../src/engine/pcb/drc'
-import { fabFiles } from '../src/engine/pcb/fab'
-import { worldPads } from '../src/engine/pcb/geometry'
+import { fabFiles, pasteApertures } from '../src/engine/pcb/fab'
+import { polyArea, worldPads } from '../src/engine/pcb/geometry'
 import { boardDrills } from '../src/engine/pcb/drills'
 import { Kernel } from '../src/engine/kernel'
 
@@ -38,6 +38,16 @@ describe('production geometry guardrails', () => {
     const result = drc(d.pcb!, b, zones)
     expect(result.some((v) => v.rule === 'copper_to_edge' && v.objects?.includes('zone 1'))).toBe(true)
     expect(result.some((v) => v.rule === 'clearance' && v.objects?.includes('track 1'))).toBe(true)
+  })
+
+  it('opens small SMD pads 1:1 in the stencil and splits exposed pads into windows', () => {
+    const sq = (w: number, h: number) => [{ x: -w / 2, y: -h / 2 }, { x: w / 2, y: -h / 2 }, { x: w / 2, y: h / 2 }, { x: -w / 2, y: h / 2 }]
+    expect(pasteApertures(sq(1, 0.6))).toHaveLength(1)
+    const ep = pasteApertures(sq(3, 3))
+    expect(ep.length).toBe(4)
+    const area = ep.reduce((s, p) => s + Math.abs(polyArea(p)), 0)
+    expect(area / 9).toBeCloseTo(0.6, 2)
+    for (const p of ep) for (const q of p) expect(Math.abs(q.x) <= 1.5 && Math.abs(q.y) <= 1.5).toBe(true)
   })
 
   it('preserves slot orientation and plating through geometry, CAD and Excellon', () => {

@@ -112,9 +112,14 @@ describe('pcb', () => {
 
     const files = fabFiles(doc.pcb!, k.boardState(doc)!.board)
     expect(Object.keys(files).sort()).toEqual(
-      ['board-B_Cu.gbl', 'board-B_Mask.gbs', 'board-B_Silkscreen.gbo', 'board-Edge_Cuts.gm1', 'board-F_Cu.gtl', 'board-F_Mask.gts', 'board-F_Silkscreen.gto', 'board-PTH.drl', 'board-NPTH.drl', 'bom.csv', 'cpl.csv'].sort(),
+      ['board-B_Cu.gbl', 'board-B_Mask.gbs', 'board-B_Paste.gbp', 'board-B_Silkscreen.gbo', 'board-Edge_Cuts.gm1', 'board-F_Cu.gtl', 'board-F_Mask.gts', 'board-F_Paste.gtp', 'board-F_Silkscreen.gto', 'board-PTH.drl', 'board-NPTH.drl', 'bom.csv', 'cpl.csv'].sort(),
     )
     expect(files['board-F_Cu.gtl']).toMatch(/%FSLAX46Y46\*%[\s\S]*G36\*[\s\S]*M02\*/)
+    expect(files['board-F_Paste.gtp']).toContain('%TF.FileFunction,Paste,Top*%')
+    // SMD pads get paste, the USB-C shell's through-hole legs do not.
+    const smd = k.boardState(doc)!.board.pads.filter((p) => !p.drill && p.layers.includes('F.Cu'))
+    expect(files['board-F_Paste.gtp'].match(/G36\*/g)!.length).toBeGreaterThanOrEqual(smd.length)
+    expect(files['board-B_Paste.gbp']).not.toContain('G36*')
     expect(files['bom.csv']).toContain('"AMS1117-3.3","U1"')
     expect(files['cpl.csv']).toContain('"J1","-16.000mm","0.000mm","Top","270.0"')
   }, 60_000)

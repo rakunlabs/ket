@@ -139,7 +139,7 @@ define({
   group: 'pcb',
   kind: 'query',
   description:
-    'Write the fabrication ZIP: Gerber X2 copper/mask/silk/outline, separate PTH and NPTH Excellon drill files (including rotated G85 slots), BOM and CPL. With panel, an nx × ny panel of the board (V-score or mouse bites, rails with tooling holes and fiducials; most fabs also panelize for you, so use it when the assembly line asks for a panel). Refuses while DRC fails or nets are unrouted unless force is true. A history recovery failure cannot be bypassed.',
+    'Write the fabrication ZIP: Gerber X2 copper/mask/silk/outline, solder paste layers for an SMT stencil (SMD pads; exposed pads over 4 mm² as a windowpane grid with ~60 % paste), separate PTH and NPTH Excellon drill files (including rotated G85 slots), BOM and CPL. With panel, an nx × ny panel of the board (V-score or mouse bites, rails with tooling holes and fiducials; most fabs also panelize for you, so use it when the assembly line asks for a panel). Refuses while DRC fails or nets are unrouted unless force is true. A history recovery failure cannot be bypassed.',
   args: z.object({
     force: z.boolean().optional(),
     filename: z.string().optional(),
