@@ -49,11 +49,6 @@ owns any projects made before accounts). Then **Settings**:
 database DSN, port, base path. An `ai:` section from an older config seeds
 the settings once, on first start.
 
-Development: `make run` (backend on :8080) and `make run-ui` (Vite with
-hot reload, proxies the API). `make e2e` runs the browser tests against
-`bin/ket` on a separate `ket_e2e` database, which it empties first.
-`make lint` needs golangci-lint and goreleaser.
-
 Releases are made by GoReleaser on a `v*` tag: archives for Linux, macOS
 and Windows (amd64, arm64) and a multi-arch image on ghcr.io. `make
 snapshot` builds all of it locally without publishing; `make
@@ -69,6 +64,47 @@ claude mcp add --transport http ket http://localhost:8080/mcp
 Clients that pay for every tool definition can use
 `http://localhost:8080/mcp?tools=core`: the everyday commands as tools, and
 `find_commands` / `run_command` for the rest.
+
+## Development
+
+Needs Go, Docker, and the Node.js and pnpm versions pinned in
+`_ui/package.json`. Run Node tools with `pnpm exec`, not `npx`.
+
+```sh
+make env          # PostgreSQL in Docker (ket/ket@localhost:5432/ket)
+make build-ui     # install UI deps, regenerate the catalog, build into internal/server/dist
+make run          # backend on http://localhost:8080, serving that build
+```
+
+There is no separate frontend process in this mode. `make run` sets
+`KET_SERVER_UI_DIR=internal/server/dist`, so the Go server reads the UI
+from disk. After another `make build-ui`, the server serves the new build
+without a restart; open tabs reload themselves when they reconnect, or press
+F5 (an agent can call the `reload_ui` MCP tool). `make build` embeds the
+same files into `bin/ket` (`//go:embed`), which is how releases ship.
+
+The two ways of working on the UI:
+
+| Setup | UI comes from | Use it for |
+|---|---|---|
+| `make run` | `internal/server/dist` (run `make build-ui` after changes) | using Ket, or MCP work with an agent |
+| `make run` + `make run-ui` | Vite dev server on http://localhost:5173, with hot reload; it proxies `/api` (websockets included) and `/mcp` to :8080 | changing the UI |
+
+Commands live in the TypeScript registry under `_ui/src/engine`. After
+adding or changing one, run `make gen` so `internal/catalog/catalog.json`,
+and with it the MCP tools and the built-in agent, match it.
+
+Checks before a commit:
+
+```sh
+make lint                   # golangci-lint, goreleaser check, svelte-check
+make test                   # go test ./... and the engine tests (vitest)
+KET_TEST_DSN=postgres://ket:ket@localhost:5432/ket?sslmode=disable go test ./internal/...   # store tests
+make e2e                    # browser tests against bin/ket on a ket_e2e database, which it empties first
+```
+
+`make help` lists every target. [AGENTS.md](AGENTS.md) has the rules for
+changing the engine, also when an AI agent does it.
 
 ## How it works
 
