@@ -9,6 +9,7 @@ import type { Pcb } from '../engine/doc'
 import type { MeshData, SketchLines } from '../engine/kernel'
 import type { BoardState } from '../engine/pcb/state'
 import { boardCopper, disposeCopper } from './board3d'
+import { isBoardBody } from '../engine/kernel/types'
 import type { RenderOptions } from '../engine/registry'
 import type { PlacedModel } from './models'
 import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
@@ -74,6 +75,8 @@ export class Scene3D {
   private snapMarker: THREE.Object3D | undefined
   /** Show real part models instead of the part_* blocks. */
   realParts = true
+  /** PCB-only view: the board, its parts and copper; every other body and sketch is hidden (display only). */
+  private boardOnly = false
   /** Skip drawing while the view is not on screen. */
   paused = false
   private shading: Shading = 'normal'
@@ -216,6 +219,15 @@ export class Scene3D {
     this.shading = s
     this.applyLighting()
     this.setMeshes(this.meshes)
+  }
+
+  /** Shows only the PCB (board, parts, copper) or everything again; frames what is shown. */
+  setBoardOnly(on: boolean) {
+    if (on === this.boardOnly) return
+    this.boardOnly = on
+    this.sketchGroup.visible = !on
+    this.setMeshes(this.meshes)
+    this.frame(undefined, on ? this.meshes.map((m) => m.name).filter(isBoardBody) : undefined)
   }
 
   private lights = new THREE.Group()
@@ -452,9 +464,11 @@ export class Scene3D {
     return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height }
   }
 
-  /** Part blocks stay hidden where a real model replaces them. */
+  /** Part blocks stay hidden where a real model replaces them; in the PCB-only view every other body too. */
   private hiddenBlocks(): Set<string> {
-    return new Set(this.realParts ? this.parts.map((p) => `part_${p.ref}`) : [])
+    const out = new Set(this.realParts ? this.parts.map((p) => `part_${p.ref}`) : [])
+    if (this.boardOnly) for (const m of this.meshes) if (!isBoardBody(m.name)) out.add(m.name)
+    return out
   }
 
   setSketches(sketches: SketchLines[]) {
@@ -693,7 +707,7 @@ export class Scene3D {
     const group = new THREE.Group()
     const blocks = this.hiddenBlocks()
     for (const m of this.meshes) {
-      if (hide.has(m.name) || (blocks.has(m.name) && !hl.has(m.name))) continue
+      if (hide.has(m.name) || (blocks.has(m.name) && !hl.has(m.name)) || (opts.boardOnly && !isBoardBody(m.name))) continue
       const o = bodyObject(m, hl.has(m.name) ? RENDER.highlight : undefined, planes, opts.edges !== false, RENDER, false, environment(r), shading)
       const off = opts.offsets?.[m.name]
       if (off) o.position.set(off[0], off[1], off[2])
@@ -717,7 +731,7 @@ export class Scene3D {
       }
     }
     for (const sk of this.sketches) {
-      if (hide.has(sk.name) || (sk.used && !hl.has(sk.name))) continue
+      if (opts.boardOnly || hide.has(sk.name) || (sk.used && !hl.has(sk.name))) continue
       for (const o of sketchObjects(sk, hl.has(sk.name))) group.add(o)
     }
 
@@ -731,15 +745,41 @@ export class Scene3D {
     scene.add(group)
     const box = new THREE.Box3().setFromObject(group)
     if (box.isEmpty()) box.set(new THREE.Vector3(-20, -20, 0), new THREE.Vector3(20, 20, 20))
-    const center = box.getCenter(new THREE.Vector3())
-    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1)
-    const cells = Math.max(10, Math.ceil((radius * 4) / 10))
+    // focus: frame on the named bodies; the grid and axes still follow the whole scene.
+    const focusBox = new THREE.Box3()
+    if (opts.focus?.length) {
+      const want = new Set(opts.focus)
+      for (const o of group.children) if (want.has(o.userData.name)) focusBox.expandByObject(o)
+    }
+    const view = focusBox.isEmpty() ? box : focusBox
+    const center = view.getCenter(new THREE.Vector3())
+    const radius = Math.max(view.getSize(new THREE.Vector3()).length() / 2, focusBox.isEmpty() ? 1 : 2)
+    const whole = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1)
+    const cells = Math.max(10, Math.ceil((whole * 4) / 10))
     const grid = new THREE.GridHelper(cells * 10, cells, RENDER.grid, RENDER.gridMinor)
     grid.rotation.x = Math.PI / 2
-    grid.position.set(Math.round(center.x / 10) * 10, Math.round(center.y / 10) * 10, box.min.z - 0.01)
+    const gc = box.getCenter(new THREE.Vector3())
+    grid.position.set(Math.round(gc.x / 10) * 10, Math.round(gc.y / 10) * 10, box.min.z - 0.01)
     scene.add(grid)
     const triad = axes(Math.max(10, radius * 0.4))
     scene.add(triad)
+
+    // Labels: board parts by ref, other bodies by name, at the top of their box.
+    const tags: { text: string; at: THREE.Vector3 }[] = []
+    if (opts.labels) {
+      const only = Array.isArray(opts.labels) ? new Set(opts.labels) : undefined
+      const seen = new Set<string>()
+      for (const o of group.children) {
+        const name = o.userData.name as string | undefined
+        if (!name || seen.has(name)) continue
+        if (only ? !only.has(name) : !name.startsWith('part_')) continue
+        seen.add(name)
+        const b = new THREE.Box3().setFromObject(o)
+        if (b.isEmpty()) continue
+        const c = b.getCenter(new THREE.Vector3())
+        tags.push({ text: name.startsWith('part_') ? name.slice(5) : name, at: new THREE.Vector3(c.x, c.y, b.max.z) })
+      }
+    }
 
     const images: { mime: string; data: string }[] = []
     for (const view of opts.views) {
@@ -756,7 +796,8 @@ export class Scene3D {
       if (view === 'top' || view === 'bottom') cam.up.set(0, 1, 0)
       else cam.up.set(0, 0, 1)
       cam.near = Math.max(dist - radius * 1.5, dist / 200)
-      cam.far = dist + radius * 3
+      cam.far = dist + Math.max(radius, whole) * 3
+      if (!focusBox.isEmpty()) cam.near = Math.max(dist / 500, 0.05)
       cam.lookAt(center)
       cam.updateProjectionMatrix()
       sun.position.copy(cam.position).add(new THREE.Vector3(radius, -radius, radius * 2))
@@ -771,6 +812,7 @@ export class Scene3D {
       ctx.font = `${Math.round(size / 28)}px system-ui, sans-serif`
       ctx.fillStyle = '#444'
       ctx.fillText(view + (opts.section ? ` · section ${opts.section.axis}=${opts.section.at}` : ''), 8, Math.round(size / 20))
+      if (tags.length) drawTags(ctx, tags, cam, size, opts.section ? clip : undefined)
       const url = canvas.toDataURL('image/png')
       images.push({ mime: 'image/png', data: url.slice(url.indexOf(',') + 1) })
     }
@@ -802,6 +844,49 @@ const VIEW_DIRS: Record<string, THREE.Vector3> = {
 
 function round(v: number) {
   return Math.round(v * 100) / 100
+}
+
+/**
+ * Writes name tags into a rendered image: a short leader from the body's top
+ * to a boxed label. Tags that would cover each other move up until they fit.
+ * Points cut away by the section or behind the camera are left out.
+ */
+function drawTags(ctx: CanvasRenderingContext2D, tags: { text: string; at: THREE.Vector3 }[], cam: THREE.PerspectiveCamera, size: number, clip?: THREE.Plane) {
+  const font = Math.max(11, Math.round(size / 48))
+  ctx.font = `600 ${font}px system-ui, sans-serif`
+  const placed: { x0: number; y0: number; x1: number; y1: number }[] = []
+  const pts = tags
+    .filter((t) => !clip || clip.distanceToPoint(t.at) >= 0)
+    .map((t) => {
+      const v = t.at.clone().project(cam)
+      return { text: t.text, x: ((v.x + 1) / 2) * size, y: ((1 - v.y) / 2) * size, z: v.z }
+    })
+    .filter((p) => p.z > -1 && p.z < 1 && p.x >= 0 && p.x <= size && p.y >= 0 && p.y <= size)
+    .sort((a, b) => a.y - b.y)
+  for (const p of pts) {
+    const w = ctx.measureText(p.text).width + 8
+    const h = font + 6
+    const x0 = Math.min(Math.max(p.x - w / 2, 2), size - w - 2)
+    let y0 = p.y - h - 10
+    const hits = (r: { x0: number; y0: number; x1: number; y1: number }) => !(x0 + w < r.x0 || x0 > r.x1 || y0 + h < r.y0 || y0 > r.y1)
+    for (let i = 0; i < 40 && placed.some(hits); i++) y0 -= h * 0.6
+    if (y0 < 2) y0 = 2
+    placed.push({ x0, y0, x1: x0 + w, y1: y0 + h })
+    ctx.strokeStyle = 'rgba(20, 20, 20, 0.75)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(p.x, p.y)
+    ctx.lineTo(Math.min(Math.max(p.x, x0 + 3), x0 + w - 3), y0 + h)
+    ctx.stroke()
+    ctx.fillStyle = 'rgba(20, 20, 20, 0.82)'
+    ctx.fillRect(x0, y0, w, h)
+    ctx.fillStyle = '#fff'
+    ctx.fillText(p.text, x0 + 4, y0 + h - 5)
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, 2, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(20, 20, 20, 0.9)'
+    ctx.fill()
+  }
 }
 
 function axes(len: number) {

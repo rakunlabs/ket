@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import { type Doc, bodies, dependsOn, effectiveParameters, inputsOf, withConfiguration } from './doc'
 import type { BuildResult } from './kernel'
+import { isBoardBody } from './kernel/types'
 import { urlFile } from './model-files'
 import { explodeOffset } from './explode'
 import { type Ctx, type KernelAPI, command, configKernel, define } from './registry'
@@ -273,10 +274,19 @@ define({
       .optional()
       .describe('Remove everything on the positive side of the plane'),
     explode: z.number().min(0).max(1).optional().describe('Draw the exploded view (set_explode) at this fraction: 1 fully apart, 0 assembled (default)'),
+    board_only: z.boolean().optional().describe('Draw only the PCB: the board, its parts (real 3D models) and copper, without the enclosure and other bodies; the same as the viewport\'s PCB-only toggle. Use it to check how parts sit on the board'),
+    focus: z.array(featureRef).min(1).optional().describe('Zoom in: frame the camera on these bodies (e.g. ["part_J8", "part_J6"]); everything else stays drawn around them. Use it to look closely at a few parts'),
+    labels: z
+      .union([z.boolean(), z.array(featureRef).min(1)])
+      .optional()
+      .describe('Write names next to bodies in the image: true labels every board part (part_<REF> as its ref) in view, or give the bodies to label. Use it to tell which part is which, and to talk about a part with the user'),
   }),
   async run(ctx, a) {
     if (!ctx.render) throw new Error('render is only available in the browser')
     const build = await ctx.kernel.build()
+    if (a.board_only && !ctx.doc.pcb) throw new Error('board_only needs a board; this design has none (set_board creates one)')
+    const unknown = (a.focus ?? []).filter((n) => !build.bodies.includes(n))
+    if (unknown.length) throw new Error(`focus: ${unknown.join(', ')} ${unknown.length > 1 ? 'are not bodies' : 'is not a body'}; bodies are ${build.bodies.join(', ')}`)
     let offsets: Record<string, [number, number, number]> | undefined
     if (a.explode) {
       if (!ctx.doc.explode?.steps.length) throw new Error('no exploded view yet; define one with set_explode')
@@ -296,20 +306,24 @@ define({
       edges: a.edges ?? true,
       shading: a.shading,
       offsets,
+      boardOnly: a.board_only,
+      focus: a.focus,
+      labels: a.labels,
     })
-    const [lo, hi] = overallBox(build)
+    const shown = a.board_only ? build.bodies.filter(isBoardBody) : build.bodies
+    const [lo, hi] = overallBox(build, a.board_only ? isBoardBody : undefined)
     return {
-      text: `Rendered ${out.views.join(', ')}. Bodies: ${build.bodies.join(', ') || '(none)'}. Overall box ${fmt(lo)} → ${fmt(hi)} mm. Axes: X red, Y green, Z blue; grid 10 mm.${a.edges === false || a.shading ? '' : ' Pass shading: "realistic" to see materials and decals as they look.'}${build.appearance?.length ? ` Appearance problems: ${build.appearance.join('; ')}` : ''}`,
+      text: `Rendered ${out.views.join(', ')}${a.board_only ? ' (PCB only)' : ''}${a.focus ? `, framed on ${a.focus.join(', ')}` : ''}. Bodies: ${shown.join(', ') || '(none)'}. Overall box ${fmt(lo)} → ${fmt(hi)} mm. Axes: X red, Y green, Z blue; grid 10 mm.${a.edges === false || a.shading ? '' : ' Pass shading: "realistic" to see materials and decals as they look.'}${build.appearance?.length ? ` Appearance problems: ${build.appearance.join('; ')}` : ''}`,
       images: out.images,
     }
   },
 })
 
-function overallBox(build: BuildResult): [number[], number[]] {
+function overallBox(build: BuildResult, keep?: (name: string) => boolean): [number[], number[]] {
   const lo = [Infinity, Infinity, Infinity]
   const hi = [-Infinity, -Infinity, -Infinity]
   for (const f of build.features) {
-    if (!f.bbox || !build.bodies.includes(f.name)) continue
+    if (!f.bbox || !build.bodies.includes(f.name) || (keep && !keep(f.name))) continue
     for (let i = 0; i < 3; i++) {
       lo[i] = Math.min(lo[i], f.bbox[0][i])
       hi[i] = Math.max(hi[i], f.bbox[1][i])

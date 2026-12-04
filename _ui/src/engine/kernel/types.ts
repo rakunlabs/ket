@@ -129,3 +129,6 @@ export interface EdgeInfo {
 /** Body names the board adds to the model. */
 export const BOARD = 'board'
 export const PART_PREFIX = 'part_'
+
+/** The board and its part bodies: what the PCB-only view shows. */
+export const isBoardBody = (name: string) => name === BOARD || name.startsWith(PART_PREFIX)

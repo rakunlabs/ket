@@ -13093,6 +13093,35 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "board_only": {
+            "description": "Draw only the PCB: the board, its parts (real 3D models) and copper, without the enclosure and other bodies; the same as the viewport's PCB-only toggle. Use it to check how parts sit on the board",
+            "type": "boolean"
+          },
+          "focus": {
+            "description": "Zoom in: frame the camera on these bodies (e.g. [\"part_J8\", \"part_J6\"]); everything else stays drawn around them. Use it to look closely at a few parts",
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Name of an existing feature"
+            }
+          },
+          "labels": {
+            "description": "Write names next to bodies in the image: true labels every board part (part_<REF> as its ref) in view, or give the bodies to label. Use it to tell which part is which, and to talk about a part with the user",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "Name of an existing feature"
+                }
+              }
+            ]
           }
         }
       }

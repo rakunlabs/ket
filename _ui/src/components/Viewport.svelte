@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
@@ -41,6 +41,13 @@
   }
   $effect(() => {
     scene?.setShading(shading)
+  })
+
+  /** PCB-only: hide the enclosure and every other body to look at the board and its parts (display only). */
+  let boardOnly = $state(false)
+  const hasBoard = $derived(!!session.doc.pcb)
+  $effect(() => {
+    scene?.setBoardOnly(boardOnly && hasBoard)
   })
 
   // Playback (display only): poses meshes; the document changes only on "keep".
@@ -88,7 +95,18 @@
   $effect(() => {
     const name = session.selected
     info = undefined
-    if (!name || !session.meshes.some((m) => m.name === name)) return
+    if (!name) return
+    // A part drawn from its EasyEDA model has no kernel body: show what it is with its footprint size.
+    if (!session.meshes.some((m) => m.name === name)) {
+      const ref = name.startsWith('part_') ? name.slice(5) : undefined
+      const c = ref ? session.board?.board?.components.find((x) => x.ref === ref) : undefined
+      if (c) {
+        const xs = c.courtyard.map((p) => p.x)
+        const ys = c.courtyard.map((p) => p.y)
+        info = { name, size: [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), c.height].map((v) => Math.round(v * 100) / 100) }
+      }
+      return
+    }
     let stale = false
     session
       .run('measure', { name })
@@ -165,6 +183,7 @@
     else if (e.key === 'm' && !e.ctrlKey && !e.metaKey) toggleRuler()
     else if (e.key === 'e' && !e.ctrlKey && !e.metaKey) toggleInspect()
     else if (e.key === 'f' && !e.ctrlKey && !e.metaKey) scene?.frame()
+    else if (e.key === 'b' && !e.ctrlKey && !e.metaKey && hasBoard) boardOnly = !boardOnly
     else if (e.key === ' ' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
       if (player.playing) player.pause()
@@ -284,6 +303,14 @@
 
   // Appearance of the selected body (set_appearance; display only).
   const feature = $derived(session.doc.features.find((f) => f.name === session.selected))
+  /** The board part behind a part_<REF> body: what it is, so the user can name it. */
+  function partOf(name: string | undefined) {
+    if (!name?.startsWith('part_')) return undefined
+    const ref = name.slice(5)
+    return session.doc.pcb?.components.find((c) => c.ref === ref)
+  }
+  const part = $derived(partOf(session.selected))
+  const hoverPart = $derived(partOf(hover?.name))
   const SWATCHES = ['#a9aaa2', '#3a3a36', '#f2f2ee', '#c4372f', '#d6a100', '#2f8a56', '#4a7fc9', '#7a4fc9']
   let appearanceError = $state('')
 
@@ -367,6 +394,12 @@
     <button class="btn px-2" onclick={() => scene?.frame()} title="Fit the model in view (F)">
       <Focus size={14} />
     </button>
+    {#if hasBoard}
+      <button class={['btn px-2', boardOnly && 'on']} aria-pressed={boardOnly} onclick={() => (boardOnly = !boardOnly)} title="PCB only: show just the board and its parts, without the enclosure (B)">
+        <CircuitBoard size={14} />
+        {#if boardOnly}<span class="text-xs">PCB only</span>{/if}
+      </button>
+    {/if}
     <button class={['btn px-2', ruler && 'on']} aria-pressed={ruler} onclick={toggleRuler} title="Measure between two points (M)">
       <Ruler size={14} />
       {#if ruler}<span class="text-xs">{points.length === 1 ? 'click the second point' : 'click a point'}</span>{/if}
@@ -434,13 +467,23 @@
     {@const size = info.size as number[]}
     <div class="pop corners absolute top-2 right-2 w-60 p-2.5 text-xs">
       <div class="mb-1 flex items-center">
-        <b class="truncate">{info.name}</b>
+        <b class="truncate">{part ? part.ref : info.name}</b>
+        {#if part?.value}<span class="ml-1.5 truncate text-ink-2">{part.value}</span>{/if}
         <button class="btn btn-ghost ml-auto px-1 py-0" onclick={() => (session.selected = undefined)}><X size={12} /></button>
       </div>
+      {#if part}
+        <div class="mb-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px]">
+          {#if part.mpn}<span class="text-ink-3">part</span><span class="truncate" title={part.mpn}>{part.mpn}</span>{/if}
+          {#if part.lcsc}<span class="text-ink-3">LCSC</span><span class="font-mono">{part.lcsc}</span>{/if}
+          {#if part.package}<span class="text-ink-3">package</span><span class="truncate" title={part.package}>{part.package}</span>{/if}
+          <span class="text-ink-3">side</span><span>{part.side ?? 'top'}</span>
+          {#if part.note}<span class="text-ink-3">note</span><span class="text-ink-2">{part.note}</span>{/if}
+        </div>
+      {/if}
       <div class="num grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-[11px] text-ink">
         <span class="text-ink-3">size</span><span>{size.join(' × ')} mm</span>
-        <span class="text-ink-3">volume</span><span>{info.volume} mm³</span>
-        <span class="text-ink-3">area</span><span>{info.area} mm²</span>
+        {#if info.volume !== undefined}<span class="text-ink-3">volume</span><span>{info.volume} mm³</span>{/if}
+        {#if info.area !== undefined}<span class="text-ink-3">area</span><span>{info.area} mm²</span>{/if}
         {#if info.center_of_mass}<span class="text-ink-3">center</span><span>[{(info.center_of_mass as number[]).join(', ')}]</span>{/if}
       </div>
       {#if feature && access.canEdit}
@@ -498,7 +541,7 @@
 
   {#if hover}
     <div class="num pointer-events-none absolute bottom-2 left-2 border border-line bg-surface/90 px-2 py-0.5 font-mono text-[11px] text-ink-2">
-      {hover.name}{hover.snap ? ` · ${SNAP_LABEL[hover.snap]}` : hover.face >= 0 ? ` · face ${hover.face}` : ''} · [{hover.point.join(', ')}]
+      {hoverPart ? `${hoverPart.ref}${hoverPart.value ? ` ${hoverPart.value}` : ''}` : hover.name}{hover.snap ? ` · ${SNAP_LABEL[hover.snap]}` : hover.face >= 0 ? ` · face ${hover.face}` : ''} · [{hover.point.join(', ')}]
     </div>
   {/if}
 

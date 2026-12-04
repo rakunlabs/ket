@@ -219,12 +219,17 @@ export interface RenderOptions {
   highlight?: string[]
   hide?: string[]
   edges?: boolean
-  labels?: boolean
+  /** Write each shown board part's ref (and other named bodies) next to it in the image. */
+  labels?: boolean | string[]
+  /** Frame the camera on these bodies (the rest stay drawn around them). */
+  focus?: string[]
   section?: { axis: 'X' | 'Y' | 'Z'; at: number }
   /** normal (CAD), realistic (materials, no edges), wireframe or xray. */
   shading?: 'normal' | 'realistic' | 'wireframe' | 'xray'
   /** Body name → display offset (exploded view). */
   offsets?: Record<string, [number, number, number]>
+  /** Only the board, its parts and copper (no enclosure or other bodies). */
+  boardOnly?: boolean
 }
 
 export interface MutateOut {
