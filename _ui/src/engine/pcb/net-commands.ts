@@ -235,20 +235,33 @@ define({
   name: 'set_net_class',
   group: 'pcb',
   kind: 'mutate',
-  description: 'Create or change a net class: track width, clearance and via size for its nets (e.g. "power": 0.5 mm tracks). The "default" class applies to every other net.',
+  description:
+    'Create or change a net class: track width, clearance and via size for its nets (e.g. "power": 0.5 mm tracks). The "default" class applies to every other net. For power nets give current (A): run_drc then checks every track against the IPC-2221 minimum width (current_capacity). For mains or other high-voltage nets give voltage (peak V vs. ground): run_drc then checks IPC-2221 spacing to other nets by their voltage difference (hv_clearance). Add creepage (mm, or "ac"/"dc" for the IEC 62368-1 table) and run_drc also checks the shortest path along the board surface around slots (creepage). trace_width does the calculation.',
   args: z.object({
     name: ident,
     track: z.number().positive().optional().describe('Track width mm (default 0.25)'),
     clearance: z.number().positive().optional().describe('mm (default 0.2)'),
     via_drill: z.number().positive().optional(),
     via_diameter: z.number().positive().optional(),
+    current: z.number().min(0).optional().describe('Continuous current (A) any net of this class carries; set it for power nets (supply, motor, LED strings, battery). 0 removes the check'),
+    temp_rise: z.number().positive().max(100).optional().describe('Allowed temperature rise °C for current (default 10)'),
+    voltage: z.number().min(0).optional().describe('Peak working voltage (V) of these nets vs. ground (mains: 230 V AC is 325 V peak); set it for mains / high-voltage nets. Unset nets count as 0 V. 0 removes it'),
+    creepage: z
+      .union([z.number().min(0), z.enum(['ac', 'dc'])])
+      .optional()
+      .describe('Required creepage (shortest path along the board surface, around slots and cutouts) to nets at another voltage: mm from your safety standard, or "ac" (voltage is the peak of a mains sine: rms = peak/√2) / "dc" to look it up in IEC 62368-1 Table 17 (basic insulation, pollution degree 2, FR-4 material group IIIa/b) at the voltage difference. Reinforced insulation (mains to touchable SELV) needs twice the basic value: give mm. run_drc checks it (rule creepage); the creepage query measures it. 0 removes it'),
   }),
   apply(doc, a) {
     const next = clone(doc)
     const pcb = pcbOf(next)
     const old = pcb.classes.find((c) => c.name === a.name) ?? { ...DEFAULT_CLASS, name: a.name }
     const c = { ...old, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) }
+    if (c.current === 0) delete c.current
+    if (c.voltage === 0) delete c.voltage
+    if (c.creepage === 0) delete c.creepage
     pcb.classes = [...pcb.classes.filter((x) => x.name !== a.name), c]
-    return { doc: next, summary: `net class ${a.name}: track ${c.track}, clearance ${c.clearance}` }
+    const extra = [c.current ? `, ${c.current} A (ΔT ${c.temp_rise ?? 10} °C)` : '', c.voltage ? `, ${c.voltage} V` : '', c.creepage ? `, creepage ${typeof c.creepage === 'number' ? `${c.creepage} mm` : `IEC 62368-1 (${c.creepage})`}` : ''].join('')
+    const warn = c.creepage && !c.voltage ? '; note: creepage applies between nets at different voltages: give this class (or the other nets\' class) a voltage' : ''
+    return { doc: next, summary: `net class ${a.name}: track ${c.track}, clearance ${c.clearance}${extra}${warn}` }
   },
 })

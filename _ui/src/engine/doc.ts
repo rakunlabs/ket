@@ -169,6 +169,8 @@ export type Feature =
       /** Another placement of a body that stays where it is (a second identical part): the source is not consumed. */
       type: 'instance'
       of: string
+      /** Place it by a connector instead of translate/rotate. */
+      mate?: Mate
     } & Transform)
   | (FeatureBase & {
       type: 'hole'
@@ -228,6 +230,24 @@ export type Feature =
       offset?: Expr
     })
   | (FeatureBase & {
+      /** A keyway, retaining ring groove, D-flat or cross hole on one cylindrical face (shaft or bore) of target. */
+      type: 'shaft_feature'
+      target: string
+      kind: 'keyway' | 'circlip_groove' | 'flat' | 'cross_hole'
+      /** The cylindrical face (a shaft's outside or a bore). */
+      face: Selector
+      /** Along the axis from the face's low end, mm (negative: from the high end). */
+      at?: Expr
+      /** Turn about the axis, degrees, from +Z (horizontal axis) or +X (vertical axis). */
+      angle?: Expr
+      length?: Expr
+      width?: Expr
+      depth?: Expr
+      /** cross_hole: diameter, or a screw size. */
+      d?: Expr
+      size?: string
+    })
+  | (FeatureBase & {
       type: 'snap_fit'
       /** hook: the cantilever with its catch; window: the opening it latches into (cut it from the mating part), made from the hook's sizes. */
       part: 'hook' | 'window'
@@ -243,7 +263,7 @@ export type Feature =
       clearance?: Expr
       wall?: Expr
     } & Transform)
-  | (FeatureBase & { type: 'transform'; target: string; align?: Align } & Transform)
+  | (FeatureBase & { type: 'transform'; target: string; align?: Align; mate?: Mate } & Transform)
   | (FeatureBase & { type: 'solids'; source: string; pick?: SolidPick })
   | (FeatureBase & { type: 'import'; url: string; scale?: Expr } & Transform)
   | (FeatureBase & { type: 'pattern'; target: string; kind: 'linear'; count: Expr; step: Vec3E })
@@ -337,7 +357,47 @@ export type Feature =
       angle?: Expr
       font?: FontName
     } & Transform)
+  | (FeatureBase & {
+      /**
+       * A sheet metal part: a base plate (rect or polygon outline on XY,
+       * outside mould line, from z = 0 up by thickness) with flanges bent
+       * along its straight edges. flat pattern: export_flat.
+       */
+      type: 'sheet_metal'
+      profile: Profile
+      thickness: Expr
+      /** Inside bend radius (default = thickness). */
+      bend_radius?: Expr
+      /** Neutral axis position as a fraction of thickness (default 0.44). */
+      k_factor?: Expr
+      /** Gap between two flanges that meet at a corner (default thickness / 2). */
+      corner_gap?: Expr
+      /** Where two flanges meet: open (default, each stops at the corner) or closed (legs run to a mitre, corner_gap apart). */
+      corner?: 'open' | 'closed'
+      /** Relief where two bends meet: square (default, the open notch) or round (a hole, radius default T). */
+      corner_relief?: 'square' | 'round' | { kind: 'square' | 'round'; radius?: Expr }
+      flanges?: SheetFlange[]
+    } & Transform)
 
+  | (FeatureBase & {
+      /**
+       * A standard part with catalogue dimensions (stdparts.ts): ball and
+       * linear bearings, aluminium extrusion, rods, nuts, washers, screws.
+       * Natural place: axis along +Z from z = 0 (bearings, rods, nuts,
+       * washers, extrusion), screws with the head on top of z = 0 and the
+       * shank down -Z; axis turns that frame, translate/rotate or mate place it.
+       */
+      type: 'std_part'
+      kind: StdPartKind
+      /** Designation: "608", "LM8UU", "2020", "M3"; rod: its diameter ("8"). */
+      size: string
+      /** Extrusion, rod, screw and bolt length, mm; servo_bracket: its reach (axis to web). */
+      length?: Expr
+      /** Rods: 45° end chamfer, mm. */
+      chamfer?: Expr
+      axis?: 'X' | 'Y' | 'Z' | '-X' | '-Y' | '-Z'
+      mate?: Mate
+    } & Transform)
   | (FeatureBase & {
       /** A part of the official LDraw library (a LEGO-compatible brick, beam, pin, axle, wheel...), placed free or attached to another brick's connector. */
       type: 'brick'
@@ -368,6 +428,36 @@ export type Feature =
     })
 
 /**
+ * One flange of a sheet metal part: a bend along an edge of the base, then a
+ * straight leg of length (outside mould line: from the virtual sharp of the
+ * outside faces). then: further bends at the end of the leg (a Z or a U).
+ */
+export interface SheetFlange {
+  /** Base edge: "+X"/"-X"/"+Y"/"-Y" (the edge whose outward normal faces that way) or an index (edge i runs from point i to i+1). */
+  edge: '+X' | '-X' | '+Y' | '-Y' | number
+  length: Expr
+  angle?: Expr
+  direction?: 'up' | 'down'
+  bend_radius?: Expr
+  /** Shortens the flange at both ends along the edge, mm. */
+  inset?: Expr
+  /** Relief slots where the flange ends inside the edge (default T wide, R + T deep); false for none. */
+  relief?: false | { width?: Expr; depth?: Expr }
+  /** A 180° fold instead of angle: closed (inside radius 0.5·T by default) or open (gap between the legs, default T). */
+  hem?: SheetHem
+  then?: { length: Expr; angle?: Expr; direction?: 'up' | 'down'; bend_radius?: Expr; hem?: SheetHem }[]
+}
+
+/**
+ * closed/open: a 180° fold. teardrop: a round end (inside radius, default T)
+ * bent past 180° so the leg comes back to the sheet; the angle follows from
+ * the leg length, gap is the tip's clearance to the sheet (default T/10).
+ */
+export type SheetHem = 'closed' | 'open' | 'teardrop' | { kind: 'closed' | 'open' | 'teardrop'; gap?: Expr; radius?: Expr }
+
+/** A beam check: Euler–Bernoulli bending of a straight member (strength.ts). */
+export type BeamCheckSpec = import('./strength').BeamSpec
+/**
  * Where a brick goes: one of its connectors (with) onto a connector of
  * another brick (to, at). Connectors are named "<kind> <index>" as
  * brick_connectors lists them: "stud 0", "pin_hole 3", "axle 0".
@@ -387,6 +477,74 @@ export interface BrickAttach {
   flip?: boolean
 }
 
+export type StdPartKind = 'bearing' | 'linear_bearing' | 'extrusion' | 'rod' | 'nut' | 'washer' | 'screw' | 'bolt' | 'servo' | 'servo_horn' | 'servo_bracket'
+
+/**
+ * A connector: a frame on a face of a body, picked by selector. Flat face:
+ * origin at its center, z the outward normal. Cylindrical face (shaft or
+ * bore): origin on the axis at the face's middle (or start/end), z along
+ * the axis. point + axis give one by hand.
+ */
+export interface MateConnector {
+  /** A named connector of a std_part ("bore", "top", "head_seat"; list_connectors shows them). */
+  name?: string
+  face?: Selector
+  /** Cylinders: where on the axis (default middle). start = low end along z, end = high end. */
+  at?: 'middle' | 'start' | 'end'
+  /** Turn z the other way. */
+  reverse?: boolean
+  /** Explicit frame instead of a face (in the body's own coordinates before the move). */
+  point?: Vec3E
+  axis?: Vec3E
+  /** Angle 0 as for this connector turned back by turn_z degrees about world Z, then turned with it (copies by repeat_assembly). */
+  turn_z?: number
+  /** point + axis on the fixed body in its own coordinates before its mate move (follows it). */
+  local?: boolean
+}
+
+/**
+ * Places a body so a connector on it meets a connector on another,
+ * earlier body (which stays and is not consumed).
+ */
+export interface Mate {
+  to: string
+  /** The connector on the other (fixed) body. */
+  to_connector: MateConnector
+  /** The connector on the body being placed. */
+  connector: MateConnector
+  /**
+   * fastened: the two frames meet with z opposite (a part set on a face, a
+   * screw head on its seat); concentric: z axes collinear and pointing the
+   * same way (shaft in a bore), offset slides along it; planar: like
+   * fastened, then offset_uv moves in the plane.
+   */
+  kind: 'fastened' | 'concentric' | 'planar' | 'revolute' | 'slider' | 'cylindrical'
+  /** revolute / cylindrical: [min, max] angle in degrees; slider: [min, max] offset in mm. */
+  limits?: [number, number]
+  /** cylindrical: [min, max] offset in mm. */
+  offset_limits?: [number, number]
+  /** Along the fixed connector's z, mm: a gap (fastened, planar) or a slide (concentric, slider, cylindrical). */
+  offset?: Expr
+  /** Turn about the shared axis, degrees. */
+  angle?: Expr
+  /** Turn the placed body end for end on the axis. */
+  flip?: boolean
+  /** planar: [u, v] mm in the fixed face's frame (u: world X, or Y when the face faces ±X). */
+  offset_uv?: Vec2E
+  /** revolute / slider: the value is unknown, solved so every closing joint holds (angle / offset is the starting guess, it picks the branch). */
+  solve?: boolean
+  /** A second joint that closes a loop: this body's connector must also sit on a connector of another body (linkage.ts). */
+  close?: MateClose
+}
+
+/** The closing joint of a loop: revolute = pin on pin (origins meet), slider = pin in a slot (origin on the other's z line). */
+export interface MateClose {
+  to: string
+  to_connector: MateConnector
+  connector: MateConnector
+  kind?: 'revolute' | 'slider'
+}
+
 export type FeatureType = Feature['type']
 
 /**
@@ -402,6 +560,14 @@ export type Check =
   | { name: string; kind: 'volume'; target: string; min?: Expr; max?: Expr; note?: string }
   | { name: string; kind: 'overhang'; target: string; angle?: Expr; axis?: '+Z' | '-Z' | '+X' | '-X' | '+Y' | '-Y'; max_area?: Expr; note?: string }
   | { name: string; kind: 'min_wall'; target: string; min: Expr; note?: string }
+  /** Mass in g within limits; density g/cm³ or the body's material density. */
+  | { name: string; kind: 'mass'; target: string; min?: Expr; max?: Expr; density?: Expr; note?: string }
+  /** A modelled shaft in a modelled bore keeps an ISO 286 fit: diameters within their classes, axes in line. */
+  | { name: string; kind: 'fit'; fit: string; hole: string; hole_face: Selector; shaft: string; shaft_face: Selector; note?: string }
+  /** A beam keeps its safety factor and deflection limit (Euler–Bernoulli, not FEA). */
+  | ({ name: string; kind: 'beam'; note?: string } & BeamCheckSpec)
+  /** Voxel FEA of a body keeps its safety factor and displacement limit (kernel/fea.ts). */
+  | ({ name: string; kind: 'fea'; note?: string } & import('./kernel/fea').FeaSpec)
 
 export interface Doc {
   version: 1
@@ -417,6 +583,8 @@ export interface Doc {
   decals?: Decal[]
   /** How the model moves: a driven parameter, joints, and bodies that fall and collide. */
   motion?: Motion
+  /** Legged robot: the gait set_gait wrote into the joint mates (robot-commands.ts). */
+  robot?: { gait?: import('./robot-commands').GaitDoc }
   /** Exploded view (display only): bodies moved apart to show the assembly. */
   explode?: Explode
   /** Named sets of bodies (the lid with its clear windows): export and select them together. */
@@ -572,6 +740,8 @@ export interface Material {
   emissive?: number
   /** Clear lacquer layer, 0..1 (car paint, glossy plastic). */
   clearcoat?: number
+  /** g/cm³: what bodies with this material weigh (mass_properties, mass checks). Not display. */
+  density?: number
   uv?: UVMapping
   maps?: { albedo?: TextureMap; normal?: TextureMap; roughness?: TextureMap; metallic?: TextureMap; ao?: TextureMap; displacement?: TextureMap }
   note?: string
@@ -769,6 +939,17 @@ export interface NetClass {
   clearance: number
   via_drill: number
   via_diameter: number
+  /** Continuous current (A) any net of the class carries: DRC checks track width per IPC-2221. */
+  current?: number
+  /** Allowed temperature rise (°C) for current, default 10. */
+  temp_rise?: number
+  /** Peak working voltage (V) of the class's nets vs. ground: DRC checks IPC-2221 spacing. */
+  voltage?: number
+  /**
+   * Required creepage (surface path) to nets at another voltage: mm, or "ac" / "dc" to take it from
+   * IEC 62368-1 Table 17 (basic insulation, pollution degree 2, material group IIIa/b) at the voltage difference.
+   */
+  creepage?: number | 'ac' | 'dc'
 }
 
 export interface Track {
@@ -866,6 +1047,8 @@ export interface Pcb {
   layers: LayerCount
   /** Fab limits it is checked against: jlcpcb (standard) or jlcpcb-multilayer (small vias, 4+ layers). */
   rules: 'jlcpcb' | 'jlcpcb-multilayer'
+  /** The assembled board gets a conformal coating: outer-layer voltage spacing uses IPC-2221 column A6 instead of B2. */
+  conformal_coating?: boolean
   /** Physical layer build-up (set_stackup); thickness follows it when set. */
   stackup?: Stackup
   placement?: { z?: Expr }
@@ -883,6 +1066,8 @@ export interface Pcb {
   length_groups?: LengthGroup[]
   /** Areas where some things may not go: copper (tracks, vias, pours) or parts (antenna clearance, under a connector). */
   keepouts?: Keepout[]
+  /** Milled slots through the board (isolation between high- and low-voltage copper): board cutouts. */
+  slots?: { name: string; from: [number, number]; to: [number, number]; width: number }[]
   /** Schematic wires between pins of the same net (drawing only; the netlist decides connectivity). */
   wires?: Wire[]
   holes: { at: Vec2E; d: Expr }[]
@@ -931,9 +1116,10 @@ export function refsOf(f: Feature): string[] {
   }
   if (f.type === 'geneva' && f.part === 'wheel') return [f.drive]
   if (f.type === 'solids') return [f.source]
-  if (f.type === 'instance') return [f.of]
+  if (f.type === 'instance') return f.mate ? [f.of, f.mate.to, ...(f.mate.close ? [f.mate.close.to] : [])] : [f.of]
   if (f.type === 'snap_fit' && f.part === 'window' && f.hook) return [f.hook]
   if (f.type === 'brick' && f.attach) return [f.attach.to]
+  if ((f.type === 'transform' || f.type === 'std_part') && f.mate) return f.mate.close ? [f.mate.to, f.mate.close.to] : [f.mate.to]
   return []
 }
 
@@ -951,6 +1137,9 @@ export function dependsOn(f: Feature, doc?: Doc): string[] {
             : inputsOf(f)
   // A sketch on a face needs the feature that face belongs to.
   const faces = doc ? sketchesOf(f).flatMap((n) => doc.sketches.find((s) => s.name === n)?.on?.feature ?? []) : []
+  // A mated body needs the body it is mated to (read, not consumed).
+  const mate = (f.type === 'transform' || f.type === 'instance' || f.type === 'std_part') && f.mate ? [f.mate.to, ...(f.mate.close ? [f.mate.close.to] : [])] : []
+  if (mate.length) faces.push(...mate)
   return faces.length ? [...new Set([...own, ...faces])] : own
 }
 
@@ -967,6 +1156,7 @@ export function inputsOf(f: Feature): string[] {
     case 'mirror':
     case 'hole':
     case 'insert_boss':
+    case 'shaft_feature':
     case 'draft':
       return [f.target]
     case 'brick_interface':

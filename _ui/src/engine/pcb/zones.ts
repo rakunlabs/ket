@@ -10,6 +10,7 @@
 import { type P, type Pcb, type Zone, copperLayersOf, viaLayers } from '../doc'
 import type { ResolvedBoard } from './board'
 import { DEFAULT_CLASS } from './board'
+import { ipcSpacing, spacingColumn } from './current'
 import { teardrops } from './teardrops'
 
 /** Unplated hole to copper, mm (JLCPCB). */
@@ -41,8 +42,15 @@ export function fillZones(pcb: Pcb, b: ResolvedBoard, opts: { floating?: boolean
     // 5 µm of margin keeps polygonized curves clear of the true distance.
     const clearance = Math.max(z.clearance ?? cls.clearance, 0.127) + 0.005
     const edge = z.edge ?? 0.3
-    // Copper of another net keeps the larger of the two clearances (as DRC checks it), e.g. a pair class.
-    const clear = (net?: string) => Math.max(clearance, (net ? b.netClass.get(net)?.clearance ?? 0 : 0) + 0.005)
+    // Copper of another net keeps the larger of the two clearances (as DRC checks it), e.g. a pair class,
+    // and the IPC-2221 voltage spacing when the classes give voltages.
+    const zv = cls.voltage ?? 0
+    const column = spacingColumn(z.layer, pcb.conformal_coating)
+    const hvClear = (net?: string) => {
+      const v = net ? b.netClass.get(net)?.voltage ?? 0 : 0
+      return zv || v ? ipcSpacing(Math.abs(zv - v), column) + 0.005 : 0
+    }
+    const clear = (net?: string) => Math.max(clearance, (net ? b.netClass.get(net)?.clearance ?? 0 : 0) + 0.005, hvClear(net))
 
     let areaRings: Ring[] = offset([b.outline], -edge)
     if (z.polygon?.length) areaRings = intersect(areaRings, [z.polygon.map(([x, y]) => ({ x, y }))])
@@ -81,7 +89,7 @@ export function fillZones(pcb: Pcb, b: ResolvedBoard, opts: { floating?: boolean
     const earlier: Ring[] = []
     for (const f of fills) {
       if (f.layer !== z.layer || f.net === z.net) continue
-      for (const reg of f.regions) earlier.push(...offset(reg, clearance))
+      for (const reg of f.regions) earlier.push(...offset(reg, Math.max(clearance, hvClear(f.net))))
     }
 
     // Every avoid shape is oriented (outer CCW, holes CW): a track that closes a loop keeps its hole,

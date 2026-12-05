@@ -7,6 +7,8 @@ import type { View } from '../engine/drawing'
 import type { AutorouteOptions, AutorouteResult, BrickReport, KernelAPI, ProfileSource, SweepOptions } from '../engine/registry'
 import type { MotionPlan } from '../engine/motion'
 import type { SolvedSketch } from '../engine/sketch'
+import type { BeamSpec } from '../engine/strength'
+import type { FeaSpec } from '../engine/kernel/fea'
 import type { BoardState } from '../engine/pcb/state'
 import type { WorkerRequest } from '../engine/worker'
 import { type SentMesh, restoreMeshes } from '../engine/mesh-transfer'
@@ -167,10 +169,12 @@ export class KernelClient {
       build: () => this.atomic(async () => { const b = await this.buildDocument(doc); onBuilt?.(b); return b.build }),
       faces: (name: string, selector?: Selector) => query<FaceInfo[]>({ type: 'faces', name, selector }),
       edges: (name: string, selector?: Selector) => query<EdgeInfo[]>({ type: 'edges', name, selector }),
+      connectors: (name: string, selector?: Selector, limit?: number) => query<Record<string, unknown>>({ type: 'connectors', name, selector, limit }),
       measure: (name: string, other?: string) => query<Record<string, unknown>>({ type: 'measure', name, other }),
       between: async (a: string | [number, number, number], b: string | [number, number, number]) =>
         query<Record<string, unknown>>({ type: 'between', a, b }),
       checks: () => query<CheckResult[]>({ type: 'checks' }),
+      massProps: (items: { name: string; density?: number; from?: string }[]) => query<Record<string, unknown>[]>({ type: 'mass', items }),
       solids: (name: string) => query<Record<string, unknown>[]>({ type: 'solids', name }),
       update3MF: (pairs: { body: string; object: string }[]) => query<{ blob: Blob; file: string; replaced: string[]; also_changed: string[] }>({ type: 'update3mf', pairs }),
       section: (names: string[], axis: 'X' | 'Y' | 'Z', at: number) => query<{ bodies: Record<string, unknown>[]; image?: string }>({ type: 'section', names, axis, at }),
@@ -195,6 +199,9 @@ export class KernelClient {
       autoroute: (opts: AutorouteOptions) => query<AutorouteResult>({ type: 'autoroute', opts }),
       views: (names: string[], views: string[]) => query<View[]>({ type: 'views', names, views }),
       profile: (source: ProfileSource) => query<{ loops: [number, number][][]; frame?: SketchFrame }>({ type: 'profile', source }),
+      flat: (body: string, instance?: number) => query<Awaited<ReturnType<KernelAPI['flat']>>>({ type: 'flat', body, instance }),
+      beam: (spec: BeamSpec) => query<Record<string, unknown>>({ type: 'beam', spec }),
+      fea: (spec: FeaSpec) => query<Record<string, unknown>>({ type: 'fea', spec }),
     }
   }
 }

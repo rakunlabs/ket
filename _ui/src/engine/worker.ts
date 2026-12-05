@@ -11,6 +11,8 @@ import manifoldWasmUrl from 'manifold-3d/manifold.wasm?url'
 
 import type { Doc, Selector } from './doc'
 import type { AutorouteOptions, ProfileSource, SweepOptions } from './registry'
+import type { BeamSpec } from './strength'
+import type { FeaSpec } from './kernel/fea'
 import { type BuildResult, Kernel } from './kernel'
 import { meshTransfer } from './mesh-transfer'
 import { setGcs } from './sketch'
@@ -63,8 +65,10 @@ export type WorkerRequest =
   | { id: number; type: 'build'; doc: Doc; assets?: string; have?: { meshes?: string[]; board?: string } }
   | { id: number; type: 'faces'; name: string; selector?: Selector }
   | { id: number; type: 'edges'; name: string; selector?: Selector }
+  | { id: number; type: 'connectors'; name: string; selector?: Selector; limit?: number }
   | { id: number; type: 'measure'; name: string; other?: string }
   | { id: number; type: 'checks' }
+  | { id: number; type: 'mass'; items: { name: string; density?: number; from?: string }[] }
   | { id: number; type: 'solids'; name: string }
   | { id: number; type: 'update3mf'; pairs: { body: string; object: string }[] }
   | { id: number; type: 'section'; names: string[]; axis: 'X' | 'Y' | 'Z'; at: number }
@@ -80,6 +84,9 @@ export type WorkerRequest =
   | { id: number; type: 'bricks' }
   | { id: number; type: 'views'; names: string[]; views: string[] }
   | { id: number; type: 'profile'; source: ProfileSource }
+  | { id: number; type: 'flat'; body: string; instance?: number }
+  | { id: number; type: 'beam'; spec: BeamSpec }
+  | { id: number; type: 'fea'; spec: FeaSpec }
   | { id: number; type: 'autoroute'; opts: AutorouteOptions }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
@@ -137,6 +144,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       case 'edges':
         result = k.edges(req.name, req.selector)
         break
+      case 'connectors':
+        result = k.connectors(req.name, req.selector, req.limit)
+        break
       case 'measure':
         result = k.measure(req.name, req.other)
         break
@@ -188,6 +198,18 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'profile':
         result = k.profile(req.source)
+        break
+      case 'flat':
+        result = k.flat(req.body, req.instance)
+        break
+      case 'beam':
+        result = k.beam(req.spec)
+        break
+      case 'fea':
+        result = await k.fea(req.spec)
+        break
+      case 'mass':
+        result = k.massProps(req.items)
         break
       case 'autoroute':
         if (!doc) throw new Error('nothing is built yet')

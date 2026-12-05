@@ -69,6 +69,76 @@ export const profile = z
   .and(z.object({ inset: expr.optional().describe('Offset the outline inwards by mm (negative grows it), corners stay sharp: the inside of a wall is the same outline with inset: "wall"; a lip "wall - lip_t"') }))
   .describe('2D outline in the sketch plane')
 
+/** A beam to check by beam theory (strength.ts): the beam_check query and checks of kind beam. */
+export const beamFields = {
+  support: z.enum(['cantilever', 'simply_supported', 'fixed_fixed']).describe('cantilever: fixed at one end, load at the free end; simply_supported: on two supports, load mid-span; fixed_fixed: clamped at both ends'),
+  length: expr.optional().describe('Span, mm (with target: default the body\'s length along axis)'),
+  load: expr.describe('Force, N (1 kg ≈ 9.81 N): at the tip / mid-span, or the total spread evenly with load_type distributed'),
+  load_type: z.enum(['point', 'distributed']).optional().describe('Default point'),
+  axial: expr.optional().describe('Compressive force along the beam, N: adds P/A to the stress and an Euler buckling check'),
+  section: z
+    .discriminatedUnion('shape', [
+      z.object({ shape: z.literal('rect'), w: expr, h: expr.describe('Depth along the load') }),
+      z.object({ shape: z.literal('round'), d: expr }),
+      z.object({ shape: z.literal('tube'), d: expr.describe('Outside diameter'), t: expr.describe('Wall') }),
+      z.object({ shape: z.literal('rect_tube'), w: expr, h: expr.describe('Depth along the load'), t: expr.describe('Wall') }),
+      z.object({ shape: z.literal('extrusion'), size: z.enum(['2020', '2040', '4040']), orientation: z.enum(['strong', 'weak']).optional().describe('2040: strong = load along the 40 side (default)') }),
+      z.object({ shape: z.literal('custom'), I: expr.describe('Second moment of area about the bending axis, mm⁴ (cm⁴ × 10⁴)'), c: expr.describe('Neutral axis to the farthest fibre, mm'), A: expr.optional().describe('Area, mm² (self weight, axial)'), I_min: expr.optional().describe('Smallest I for buckling (default I)') }),
+    ])
+    .optional()
+    .describe('A standard cross-section; or give target to read it from a body'),
+  target: featureRef.optional().describe('A modelled body (B-rep or mesh) whose cross-section is cut across axis at mid-length: area and I from the cut polygon, holes included'),
+  axis: z.enum(['X', 'Y', 'Z']).optional().describe('With target: the beam\'s long axis'),
+  load_dir: z.enum(['X', 'Y', 'Z']).optional().describe('With target: the direction the load acts in (⟂ axis; default Z, or Y for a vertical beam)'),
+  at: expr.optional().describe('With target: where along axis to cut (default the middle of the body); cut through the weakest place'),
+  material: z
+    .union([z.string(), z.object({ E: expr.describe('GPa'), yield: expr.describe('MPa'), density: expr.optional().describe('g/cm³') })])
+    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, pine; or { E (GPa), yield (MPa), density }'),
+  layers: z.enum(['along', 'across']).optional().describe('Printed plastics: the bending stress runs along the layers (full strength) or across them (default: half)'),
+  min_safety: expr.optional().describe('Required safety factor against yield (default 2; 3-4 for impact or people)'),
+  max_deflection: expr.optional().describe('Allowed deflection, mm'),
+  self_weight: z.boolean().optional().describe('Add the beam\'s own weight as a distributed load (needs a density)'),
+}
+
+const feaLoad = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('force'), face: selector.describe('Face(s) the force is spread over, by area'), force: vec3.describe('Total force vector, N (1 kg ≈ 9.81 N), e.g. [0, 0, -50]') }),
+  z.object({ type: z.literal('pressure'), face: selector, pressure: expr.describe('MPa (N/mm²; 1 bar = 0.1 MPa), pushing into the face') }),
+  z.object({ type: z.literal('gravity'), g: expr.optional().describe('Multiples of g (default 1; 3 for a drop or shock estimate)'), direction: z.enum(['-Z', '+Z', '-X', '+X', '-Y', '+Y']).optional().describe('Default -Z') }),
+])
+
+/** Voxel FEA of a body (kernel/fea.ts): the fea query and checks of kind fea. */
+export const feaFields = {
+  target: featureRef.describe('The B-rep body to analyse (one part; faces are picked on it)'),
+  material: z
+    .union([z.string(), z.object({ E: expr.describe('GPa'), yield: expr.describe('MPa'), density: expr.optional().describe('g/cm³ (gravity)'), nu: expr.optional().describe('Poisson\'s ratio') })])
+    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, pine; or { E (GPa), yield (MPa), density, nu }'),
+  nu: expr.optional().describe('Poisson\'s ratio override (default from the material, else 0.3)'),
+  fixed: z.array(selector).min(1).optional().describe('Faces held still (all three directions): screw bosses, the face against a wall, a clamped end. Each is a selector on the target (where/type/inBox/near). Required unless every case gives its own fixed'),
+  loads: z.array(feaLoad).min(1).optional().describe('Loads, all applied together (one load case). For several cases use cases instead'),
+  cases: z
+    .array(
+      z.object({
+        name: ident.describe('Case name, e.g. dead, live, wind, landing'),
+        loads: z.array(feaLoad).min(1),
+        fixed: z.array(selector).min(1).optional().describe('Supports for this case (default: fixed)'),
+      }),
+    )
+    .min(1)
+    .optional()
+    .describe('Several load cases solved on one mesh; each is reported and the governing one (lowest safety factor) sets the top-level results and ok'),
+  combinations: z
+    .array(z.object({ name: ident, factors: z.record(z.string(), expr).describe('Case name → factor, e.g. { dead: 1.35, live: 1.5 }') }))
+    .optional()
+    .describe('Factored sums of cases (linear superposition; the cases must share supports), reported like cases'),
+  modal: z.boolean().optional().describe('Also find the lowest natural frequency (Hz) on the fixed supports, lumped mass (needs a density): robot legs, drone arms, anything near a motor or prop speed'),
+  min_frequency: expr.optional().describe('Required first natural frequency, Hz (turns modal on); e.g. above 1.5× the motor or prop rotation rate'),
+  resolution: expr.optional().describe('Element size, mm (default: about max_elements bricks). Use ≤ half the thinnest wall that carries load'),
+  max_elements: z.number().int().min(100).max(60000).optional().describe('Target element count when resolution is not given (default 12000; up to 60000, slower)'),
+  layers: z.enum(['along', 'across']).optional().describe('Printed plastics: stress along the layers (full strength) or across them (default: half)'),
+  min_safety: expr.optional().describe('Required safety factor against yield (default 2)'),
+  max_displacement: expr.optional().describe('Allowed displacement, mm'),
+}
+
 export const checkDef = z
   .discriminatedUnion('kind', [
     z.object({
@@ -125,5 +195,26 @@ export const checkDef = z
       min: expr.describe('Thinnest wall the printer makes reliably, mm (e.g. 1.2 for a 0.4 mm nozzle)'),
       note: z.string().optional(),
     }),
+    z.object({
+      name: ident,
+      kind: z.literal('mass'),
+      target: featureRef,
+      min: expr.optional().describe('g'),
+      max: expr.optional().describe('g (a weight budget: a drone arm, a handheld)'),
+      density: expr.optional().describe('g/cm³ (PLA 1.24, PETG 1.27, aluminium 2.70, steel 7.85); default: the density of the body\'s material'),
+      note: z.string().optional(),
+    }),
+    z.object({
+      name: ident,
+      kind: z.literal('fit'),
+      fit: z.string().describe('ISO 286 fit "H7/g6": hole class / shaft class at the modelled nominal diameter'),
+      hole: featureRef.describe('Body with the bore'),
+      hole_face: selector.describe('Picks the bore\'s cylindrical face (type: "cylinder" with near)'),
+      shaft: featureRef.describe('Body with the shaft (a pin, an axle, a bearing ring)'),
+      shaft_face: selector.describe('Picks the shaft\'s cylindrical face'),
+      note: z.string().optional(),
+    }),
+    z.object({ name: ident, kind: z.literal('beam'), ...beamFields, note: z.string().optional() }),
+    z.object({ name: ident, kind: z.literal('fea'), ...feaFields, note: z.string().optional() }),
   ])
   .describe('A requirement the design must keep meeting')

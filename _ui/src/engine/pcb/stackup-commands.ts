@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { type Stackup, copperLayersOf } from '../doc'
 import { define } from '../registry'
 import { NO_BOARD, clone, pcbOf } from './shared'
+import { DEFAULT_COPPER_UM, DEFAULT_TEMP_RISE, SPACING_COLUMNS, type SpacingColumn, ipcSpacing, isOuterLayer, layerCopperUm, minTraceWidth, traceCurrent, traceResistance } from './current'
 import { STACKUP_PRESETS, checkStackup, impedance, layerGeometry, stackupThickness, widthFor } from './stackup'
 
 const presetNames = Object.keys(STACKUP_PRESETS) as [string, ...string[]]
@@ -78,5 +79,79 @@ define({
     }
     const z0 = impedance({ ...base, w: a.width! })
     return { layer: a.layer, geometry, width: a.width, impedance: Math.round(z0 * 10) / 10, ...(diff ? { gap: a.gap } : {}), dielectric: { h: r2(g.h), er: r2(g.er) }, notes }
+  },
+})
+
+define({
+  name: 'trace_width',
+  group: 'pcb',
+  kind: 'query',
+  description:
+    'Track current and voltage calculator (IPC-2221B, like the Altium/KiCad calculators). Give current (A) for the minimum width, or width (mm) for the current it carries, at temp_rise °C; layer picks outer/inner and its copper from the stackup (else copper_um, default 35 µm = 1 oz). length (mm) adds DC resistance and voltage drop. voltage (peak V between two conductors) returns the IPC-2221 Table 6-1 spacing per column. Use it to choose set_net_class track for power nets and clearance for high-voltage nets.',
+  args: z.object({
+    current: z.number().positive().optional().describe('A; returns the minimum width'),
+    width: z.number().positive().optional().describe('mm; returns the current it carries'),
+    temp_rise: z.number().positive().max(100).optional().describe('Allowed temperature rise °C (default 10)'),
+    layer: z.string().optional().describe('Copper layer, e.g. F.Cu (outer) or In1.Cu (inner); default F.Cu'),
+    external: z.boolean().optional().describe('Outer (true) or inner (false) layer when no layer is given'),
+    copper_um: z.number().positive().max(500).optional().describe('Copper thickness µm (35 = 1 oz, 70 = 2 oz); default from the stackup layer, else 35'),
+    length: z.number().positive().optional().describe('Track length mm: adds resistance and voltage drop'),
+    voltage: z.number().min(0).optional().describe('Peak voltage between two conductors, V: returns the IPC-2221 spacing'),
+  }),
+  examples: [{ current: 2, layer: 'F.Cu', length: 40 }, { voltage: 325 }],
+  async run(ctx, a) {
+    if (a.current === undefined && a.width === undefined && a.voltage === undefined)
+      throw new Error('give current (A, for the minimum width), width (mm, for the current it carries) or voltage (V, for the spacing)')
+    if (a.current !== undefined && a.width !== undefined) throw new Error('give current or width, not both: current returns the width, width returns the current')
+    const pcb = ctx.doc.pcb
+    let external = a.external ?? true
+    let copper = a.copper_um ?? DEFAULT_COPPER_UM
+    if (a.layer) {
+      if (pcb) {
+        const layers = copperLayersOf(pcb.layers)
+        if (!layers.includes(a.layer as never)) throw new Error(`${a.layer} is not a layer of this board; layers are ${layers.join(', ')}`)
+        copper = a.copper_um ?? layerCopperUm(pcb, a.layer)
+      } else if (!/^(F|B|In\d)\.Cu$/.test(a.layer)) throw new Error(`${a.layer} is not a copper layer; use F.Cu, B.Cu or In1.Cu…`)
+      external = isOuterLayer(a.layer)
+    } else if (pcb && a.copper_um === undefined) copper = layerCopperUm(pcb, external ? 'F.Cu' : 'In1.Cu')
+    const rise = a.temp_rise ?? DEFAULT_TEMP_RISE
+    const r3 = (v: number) => Math.round(v * 1000) / 1000
+    const out: Record<string, unknown> = { layer: a.layer ?? (external ? 'outer' : 'inner'), external, copper_um: copper, temp_rise: rise }
+    let width = a.width
+    if (a.current !== undefined) {
+      width = minTraceWidth(a.current, rise, copper, external)
+      out.current = a.current
+      out.min_width = r3(width)
+      out.min_width_mil = Math.round((width / 0.0254) * 10) / 10
+    } else if (a.width !== undefined) {
+      out.width = a.width
+      out.max_current = Math.round(traceCurrent(a.width, rise, copper, external) * 100) / 100
+    }
+    if (a.length !== undefined && width !== undefined) {
+      const current = a.current ?? (out.max_current as number)
+      const r = traceResistance(width, a.length, copper, 20 + rise)
+      out.length = a.length
+      out.resistance_mohm = Math.round(r * 1e5) / 100
+      out.voltage_drop_mv = Math.round(r * current * 1e4) / 10
+      out.power_loss_mw = Math.round(r * current * current * 1e4) / 10
+    }
+    if (a.voltage !== undefined) {
+      out.voltage = a.voltage
+      out.spacing = Object.fromEntries(
+        (Object.keys(SPACING_COLUMNS) as SpacingColumn[]).map((c) => [c, { mm: ipcSpacing(a.voltage!, c), applies_to: SPACING_COLUMNS[c] }]),
+      )
+    }
+    out.notes = [
+      ...(width !== undefined
+        ? [
+            'IPC-2221 is conservative for wide tracks; IPC-2152 charts give more precise values. Planes and pours nearby, board thickness and airflow change the heating',
+            ...(a.length !== undefined ? [`resistance at ${20 + rise} °C copper`] : []),
+          ]
+        : []),
+      ...(a.voltage !== undefined
+        ? ['IPC-2221 spacing is a design guide, not a safety certification: mains creepage/clearance (IEC 62368-1 and similar) usually needs more and must be checked by a human']
+        : []),
+    ]
+    return out
   },
 })

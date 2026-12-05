@@ -11,6 +11,7 @@ import { fillZones, stitchPoints } from './zones'
 import { blockerAt, routeLeg } from './leg'
 import { type FanoutPlan, planFanout } from './fanout'
 import { insideXY } from './geom2d'
+import { CREEPAGE_NOTES, boardSurface, creepageNeed, netCopper, slotPoly, suggestSlot, surfacePath } from './creepage'
 import { NO_BOARD, clone, netOf, notPrepared, pcbOf, requireNets } from './shared'
 
 const vec2n = z.tuple([z.number(), z.number()])
@@ -237,6 +238,140 @@ define({
 })
 
 define({
+  name: 'add_isolation_slot',
+  group: 'pcb',
+  kind: 'mutate',
+  description:
+    'Mill a slot through the board (a board cutout) to lengthen the creepage path between high-voltage and low-voltage copper (mains L/N vs. SELV, across an optocoupler or relay). Give from/to (board mm, the slot centre line), or between: two nets and the slot is placed across the gap between their nearest pads, length long (default 8 mm). Width default 1 mm (JLCPCB mills 1 mm minimum). The router, pours and DRC treat it as board edge (copper_to_edge keeps copper off it); kernel 3D, Gerber Edge_Cuts and KiCad export include it. Check run_drc afterwards. A slot does not replace the clearance the safety standard asks for; a human must check creepage. Replaces a slot with the same name.',
+  args: z.object({
+    name: ident,
+    from: z.tuple([z.number(), z.number()]).optional(),
+    to: z.tuple([z.number(), z.number()]).optional(),
+    between: z.tuple([z.string(), z.string()]).optional().describe('Two nets: the slot goes across the gap between their nearest pads'),
+    long: z.number().positive().optional().describe('Slot length mm when placed by between (default 8)'),
+    width: z.number().min(1).max(5).default(1),
+  }),
+  examples: [{ name: 'iso1', between: ['L', 'GND'] }, { name: 'iso2', from: [0, -5], to: [0, 5], width: 1 }],
+  async prepare(ctx, a) {
+    if (!a.between || (a.from && a.to)) return a
+    const st = await ctx.kernel.board()
+    if (!st) throw new Error(NO_BOARD)
+    const [na, nb] = a.between
+    const pa = st.board.pads.filter((p) => p.net === na)
+    const pb = st.board.pads.filter((p) => p.net === nb)
+    if (!pa.length || !pb.length) throw new Error(`${!pa.length ? na : nb} has no pads on the board; between takes two nets with pads (connect them first)`)
+    let best: { a: { x: number; y: number }; b: { x: number; y: number }; d: number } | undefined
+    for (const p of pa) for (const q of pb) {
+      for (const u of p.outline) for (const w of q.outline) {
+        const d = Math.hypot(u.x - w.x, u.y - w.y)
+        if (!best || d < best.d) best = { a: u, b: w, d }
+      }
+    }
+    const { a: u, b: w, d } = best!
+    if (d < a.width + 0.6) throw new Error(`the nearest pads of ${na} and ${nb} are only ${d.toFixed(2)} mm apart: no room for a ${a.width} mm slot with 0.3 mm copper to edge; move the parts apart or give from/to`)
+    const mx = (u.x + w.x) / 2
+    const my = (u.y + w.y) / 2
+    const half = (a.long ?? 8) / 2
+    const [tx, ty] = [-(w.y - u.y) / d, (w.x - u.x) / d]
+    const r = (v: number) => Math.round(v * 1000) / 1000
+    return { ...a, from: [r(mx - tx * half), r(my - ty * half)] as [number, number], to: [r(mx + tx * half), r(my + ty * half)] as [number, number] }
+  },
+  apply(doc, a) {
+    if (!a.from || !a.to) throw new Error('give from and to (the slot centre line), or between: two nets')
+    if (Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1]) < 1e-6) throw new Error('from and to are the same point; a slot needs a length (for a round hole use add_mounting_hole)')
+    const next = clone(doc)
+    const pcb = pcbOf(next)
+    const list = (pcb.slots ?? []).filter((s) => s.name !== a.name)
+    const replaced = list.length !== (pcb.slots ?? []).length
+    pcb.slots = [...list, { name: a.name, from: a.from, to: a.to, width: a.width }]
+    const len = Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1])
+    return { doc: next, summary: `${replaced ? 'replaced' : 'added'} isolation slot ${a.name}: ${a.width} × ${(len + a.width).toFixed(2)} mm from [${a.from.join(', ')}] to [${a.to.join(', ')}]${a.between ? ` across ${a.between.join(' / ')}` : ''}; run_drc (copper_to_edge) to check copper keeps off it` }
+  },
+})
+
+define({
+  name: 'remove_isolation_slots',
+  group: 'pcb',
+  kind: 'mutate',
+  description: 'Remove milled isolation slots by name.',
+  args: z.object({ names: z.array(z.string()).min(1) }),
+  apply(doc, a) {
+    const next = clone(doc)
+    const pcb = pcbOf(next)
+    const missing = a.names.filter((n) => !pcb.slots?.some((s) => s.name === n))
+    if (missing.length) throw new Error(`no isolation slot ${missing.join(', ')}; slots are: ${pcb.slots?.map((s) => s.name).join(', ') || '(none)'}`)
+    pcb.slots = pcb.slots!.filter((s) => !a.names.includes(s.name))
+    if (!pcb.slots.length) delete pcb.slots
+    return { doc: next, summary: `removed isolation slots ${a.names.join(', ')}` }
+  },
+})
+
+define({
+  name: 'creepage',
+  group: 'pcb',
+  kind: 'query',
+  description:
+    'Measure creepage between two nets: the shortest path along the board surface of an outer layer between their copper (pads, tracks, vias, pours), around milled slots, cutouts, unplated holes and the board edge, next to the straight clearance. Returns per layer the path points (board mm) and the objects at its ends, plus the required creepage from the classes (set_net_class creepage) and a slot suggestion when it falls short. try_slot measures with a slot that is not on the board yet (to compare positions before add_isolation_slot). A design aid: a human must verify creepage against the safety standard.',
+  args: z.object({
+    a: z.string().min(1).describe('First net, e.g. "L"'),
+    b: z.string().min(1).describe('Second net, e.g. "GND" or "VCC"'),
+    layer: z.enum(['F.Cu', 'B.Cu']).optional().describe('One outer layer (default both that carry copper of both nets)'),
+    required: z.number().positive().optional().describe('Creepage to compare with, mm (default from the classes)'),
+    try_slot: z.object({ from: vec2n, to: vec2n, width: z.number().min(0.5).max(5).default(1) }).optional().describe('A slot to measure with, as add_isolation_slot would mill it'),
+  }),
+  examples: [{ a: 'L', b: 'GND' }, { a: 'L', b: 'VCC', try_slot: { from: [0, -5], to: [0, 5] } }],
+  async run(ctx, a) {
+    const st = await ctx.kernel.board()
+    if (!st) throw new Error(NO_BOARD)
+    const pcb = pcbOf(ctx.doc)
+    const known = new Set([...pcb.nets.map((n) => n.name), ...pcb.tracks.map((t) => t.net), ...(pcb.zones ?? []).map((z) => z.net)])
+    for (const n of [a.a, a.b]) if (!known.has(n)) netOf(pcb, n)
+    if (a.a === a.b) throw new Error('give two different nets')
+    const b = st.board
+    const extra = a.try_slot ? [slotPoly(a.try_slot.from, a.try_slot.to, a.try_slot.width)] : []
+    const surface = boardSurface(b, extra)
+    const ca = b.netClass.get(a.a)
+    const cb = b.netClass.get(a.b)
+    const need = a.required !== undefined ? { mm: a.required, basis: 'given' } : creepageNeed(ca, cb)
+    const r3 = (v: number) => Math.round(v * 1000) / 1000
+    const xy = (p: { x: number; y: number }) => [r3(p.x), r3(p.y)]
+    const layers = a.layer ? [a.layer] : (['F.Cu', 'B.Cu'] as const)
+    const results: Record<string, unknown>[] = []
+    for (const layer of layers) {
+      const A = netCopper(pcb, b, st.zones, st.teardrops, a.a, layer)
+      const B = netCopper(pcb, b, st.zones, st.teardrops, a.b, layer)
+      if (!A.length || !B.length) {
+        if (a.layer) results.push({ layer, note: `${!A.length ? a.a : a.b} has no copper on ${layer}` })
+        continue
+      }
+      const res = surfacePath(A, B, surface)!
+      const ok = need && !need.error ? res.creepage >= need.mm - 0.005 : undefined
+      const slot = ok === false && !a.try_slot ? suggestSlot(b, A, B, res, need!.mm) : undefined
+      results.push({
+        layer,
+        clearance: r3(res.clearance),
+        clearance_between: res.near_ids,
+        creepage: Number.isFinite(res.creepage) ? r3(res.creepage) : null,
+        ...(Number.isFinite(res.creepage) ? { path: res.path.map(xy), between: res.ids } : { note: 'no path along this layer\'s surface: the copper is on separate pieces of board' }),
+        ...(ok !== undefined ? { ok } : {}),
+        ...(slot ? { suggest_slot: 'from' in slot ? { from: slot.from, to: slot.to, width: 1, creepage_with_it: r3(slot.creepage) } : { note: slot.reason } } : {}),
+      })
+    }
+    if (!results.length) throw new Error(`${a.a} and ${a.b} have no copper on a common outer layer (F.Cu, B.Cu); creepage is measured on the surface: place and route them first`)
+    const worst = results.filter((r) => typeof r.creepage === 'number').sort((x, y) => (x.creepage as number) - (y.creepage as number))[0]
+    return {
+      nets: [a.a, a.b],
+      voltages: { [a.a]: ca?.voltage ?? 0, [a.b]: cb?.voltage ?? 0 },
+      ...(need ? { required: need.error ? null : need.mm, basis: need.error ?? need.basis } : { required: null, basis: 'neither class asks for creepage (set_net_class creepage) or both are at the same voltage; pass required to compare' }),
+      ...(worst ? { creepage: worst.creepage, clearance: worst.clearance, ...(need && !need.error ? { ok: results.every((r) => r.ok !== false) } : {}) } : {}),
+      ...(a.try_slot ? { with_slot: a.try_slot } : {}),
+      layers: results,
+      notes: CREEPAGE_NOTES,
+    }
+  },
+})
+
+define({
   name: 'remove_keepouts',
   group: 'pcb',
   kind: 'mutate',
@@ -331,7 +466,7 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    "Route the board with Ket's autorouter (runs in the browser): every net with 2+ pins. Tracks are 0/45/90° only, leave pads along their long side, keep each net class's width and clearance (power nets wide; they neck down only to reach fine-pitch pads) and use few vias; crowded nets are rerouted until they fit. Nets poured on every layer are left to the pour. A net with a pour on some layer (GND or a power rail on an inner plane: add_zone first) is routed to that pour: every pin gets a short stub and a via into it instead of a track to the other pins, which frees the outer layers around fine-pitch parts. Without nets/region on a board that has copper it routes the nets without a pour that still miss a connection (their copper is replaced) and keeps all other copper (poured nets: fanout); with nets (or region) it reroutes just those: their old tracks and vias are replaced, everything else stays as an obstacle. Use it for \"redo this part of the board\": e.g. the user points at an area, pass region. When some pins cannot be reached, keeps the connected branches and names the missing pins; these nets remain unrouted, not complete. For a pin with no way out it says which pin is walled in, how much free area is around it and which nets fence it (after 'blocked:'): move or reroute that copper instead of trying again. Takes seconds. Then run_drc. If it fails or nets stay unrouted, give parts more room, move connectors to the edge or use 4 layers.",
+    "Route the board with Ket's autorouter (runs in the browser): every net with 2+ pins. Tracks are 0/45/90° only, leave pads along their long side, keep each net class's width and clearance (power nets wide; they neck down only to reach fine-pitch pads; a class with current routes at least at its IPC-2221 width and stays off layers too thin for it; nets of a class with voltage keep the IPC-2221 spacing to nets of other voltages) and use few vias; crowded nets are rerouted until they fit. Nets poured on every layer are left to the pour. A net with a pour on some layer (GND or a power rail on an inner plane: add_zone first) is routed to that pour: every pin gets a short stub and a via into it instead of a track to the other pins, which frees the outer layers around fine-pitch parts. Without nets/region on a board that has copper it routes the nets without a pour that still miss a connection (their copper is replaced) and keeps all other copper (poured nets: fanout); with nets (or region) it reroutes just those: their old tracks and vias are replaced, everything else stays as an obstacle. Use it for \"redo this part of the board\": e.g. the user points at an area, pass region. When some pins cannot be reached, keeps the connected branches and names the missing pins; these nets remain unrouted, not complete. For a pin with no way out it says which pin is walled in, how much free area is around it and which nets fence it (after 'blocked:'): move or reroute that copper instead of trying again. Takes seconds. Then run_drc. If it fails or nets stay unrouted, give parts more room, move connectors to the edge or use 4 layers.",
   args: z.object({
     nets: z.array(z.string()).optional().describe('Reroute only these nets'),
     region: region.optional(),
@@ -400,7 +535,7 @@ define({
   group: 'pcb',
   kind: 'mutate',
   description:
-    'Clean up existing tracks without rerouting: straighten them (drop wiggles, stair steps and tiny back-and-forth segments, pulling each track tight while it keeps clearance to other copper and the board edge) and widen them to their net class width where it fits. Optionally set a new width first (e.g. "make GND thicker": nets ["GND"], width 0.6, or set_net_class). Limit it with nets or region; default all tracks. Connections stay as they are; run_drc after.',
+    'Clean up existing tracks without rerouting: straighten them (drop wiggles, stair steps and tiny back-and-forth segments, pulling each track tight while it keeps clearance to other copper and the board edge) and widen them to their net class width where it fits (a class with current: at least the IPC-2221 width it needs, so run_drc current_capacity passes where there is room). Optionally set a new width first (e.g. "make GND thicker": nets ["GND"], width 0.6, or set_net_class). Limit it with nets or region; default all tracks. Connections stay as they are; run_drc after.',
   args: z.object({
     nets: z.array(z.string()).optional(),
     region: region.optional(),
@@ -420,7 +555,7 @@ define({
     const mine = pcb.tracks.filter(pick)
     if (!mine.length) throw new Error(nets ? `no tracks on ${nets.join(', ')}` : 'no tracks')
     const rest = pcb.tracks.filter((t) => !pick(t))
-    const board = a.width ? { ...st.board, netClass: new Map([...st.board.netClass, ...(nets ?? pcb.nets.map((n) => n.name)).map((n) => [n, { ...(st.board.netClass.get(n) ?? DEFAULT_CLASS), track: a.width! }] as const)]) } : st.board
+    const board = a.width ? { ...st.board, netClass: new Map([...st.board.netClass, ...(nets ?? pcb.nets.map((n) => n.name)).map((n) => [n, { ...(st.board.netClass.get(n) ?? DEFAULT_CLASS), track: a.width!, current: undefined }] as const)]) } : st.board
     // Start each at the narrowest it may be, so widening decides the width.
     const start = mine.map((t) => ({ ...t, width: Math.min(t.width, (board.netClass.get(t.net) ?? DEFAULT_CLASS).track, DEFAULT_CLASS.track) }))
     const tidy = tidyTracks(start, rest, pcb.vias, pcb, board)

@@ -36,6 +36,15 @@ export interface PhysicsWorld {
 
 /** The pose of a driven body at parameter offset d (value − base). */
 export function drivenPose(mv: MotionPlan['moves'][number], d: number): Pose {
+  const own = ownPose(mv, d)
+  if (!mv.then) return own
+  // Then the motion of what it rides on: p'' = T(p') with p' = own(p).
+  const o = drivenPose(mv.then, d)
+  const t = rotate(o.q, own.t)
+  return { t: [t[0] + o.t[0], t[1] + o.t[1], t[2] + o.t[2]], q: qmul(o.q, own.q) }
+}
+
+function ownPose(mv: MotionPlan['moves'][number], d: number): Pose {
   const amount = amountOf(mv, d)
   let pose: Pose
   if (mv.kind === 'slide') pose = { t: [mv.axis[0] * amount, mv.axis[1] * amount, mv.axis[2] * amount], q: [0, 0, 0, 1] }

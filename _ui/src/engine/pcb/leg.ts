@@ -4,7 +4,8 @@
 // clearances and the exact clean-up are exactly the autorouter's.
 
 import { type Pcb, viaLayers } from '../doc'
-import { clearance } from './autoroute'
+import { clearance, pairGap } from './autoroute'
+import { routingClass } from './current'
 import type { ResolvedBoard } from './board'
 import type { WorldPad } from './geometry'
 import { octilinear } from './octilinear'
@@ -31,8 +32,8 @@ function dot(x: number, y: number, layer: string, net: string, k: number): World
 export function blockerAt(pcb: Pcb, b: ResolvedBoard, net: string, layer: string, q: XY, width?: number): string | undefined {
   const def = b.classes.get('default')!
   const cls = b.netClass.get(net) ?? def
-  const half = (width ?? cls.track) / 2
-  const clr = (other?: string) => Math.max(cls.clearance, (other ? b.netClass.get(other)?.clearance : undefined) ?? def.clearance)
+  const half = (width ?? routingClass(b, cls).track) / 2
+  const clr = (other?: string) => Math.max(cls.clearance, (other ? b.netClass.get(other)?.clearance : undefined) ?? def.clearance, pairGap(b, net, other, layer))
   const found: { d: number; what: string }[] = []
   if (!insidePoly(q, b.outline)) return 'outside the board'
   for (const p of b.pads) {
@@ -67,7 +68,7 @@ export function blockerAt(pcb: Pcb, b: ResolvedBoard, net: string, layer: string
  */
 export function routeLeg(pcb: Pcb, b: ResolvedBoard, net: string, layer: string, a: XY, c: XY, width?: number, budget = 4000): LegResult | undefined {
   const cls = b.netClass.get(net) ?? b.classes.get('default')!
-  const w = width ?? cls.track
+  const w = width ?? routingClass(b, cls).track
   const ok = clearance(b, pcb.tracks, pcb.vias)
   if (ok(net, layer, w, a, c)) return { points: [a, c], layer, width: w, straight: true }
   // Route only between the two ends: the net's own pads stay its copper (free to cross), but are

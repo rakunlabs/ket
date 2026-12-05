@@ -5,6 +5,10 @@ import type { Check } from '../doc'
 import { num } from '../expr'
 import type { Kernel } from '../kernel'
 import { overhangs, thinWalls } from './printability'
+import { fitCheck } from './fit-check'
+import { massProps } from './mass'
+import { beamCheck } from './strength'
+import { feaCheck } from './fea'
 import { bodyBox, bodyVolume, kernelMessage } from './shapes'
 import type { CheckResult } from './types'
 
@@ -89,6 +93,23 @@ export function runCheck(k: Kernel, c: Check): CheckResult {
             (ok ? '' : '. Chamfer it to 45°, turn the part (axis), plan support, or allow the area with max_area'),
         }
       }
+      case 'mass': {
+        const f = k.doc?.features.find((x) => x.name === c.target)
+        const mat = f?.material ? k.doc?.materials?.find((m) => m.name === f.material) : undefined
+        const density = c.density !== undefined ? num(c.density, p, `check ${c.name}.density`) : mat?.density
+        if (density === undefined)
+          throw new Error(`no density for ${c.target}: give density (g/cm³) in the check, or set_material with density and assign_material it to the body`)
+        const m = massProps(k, c.target, density, undefined).mass!
+        const min = c.min !== undefined ? num(c.min, p, `check ${c.name}.min`) : -Infinity
+        const max = c.max !== undefined ? num(c.max, p, `check ${c.name}.max`) : Infinity
+        return { ...base, ok: m >= min && m <= max, detail: `mass ${m.toFixed(1)} g at ${density} g/cm³${max < Infinity ? ` (max ${max})` : ''}${min > -Infinity ? ` (min ${min})` : ''}` }
+      }
+      case 'fit':
+        return fitCheck(k, c, base)
+      case 'beam':
+        return { ...base, ...beamCheck(k, c) }
+      case 'fea':
+        return { ...base, ...feaCheck(k, c) }
       case 'min_wall': {
         const min = num(c.min, p, `check ${c.name}.min`)
         if (!(min > 0)) throw new Error('min must be > 0')

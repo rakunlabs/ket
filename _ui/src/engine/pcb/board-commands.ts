@@ -83,6 +83,10 @@ define({
       .union([z.literal(false), z.literal(true), z.object({ length: z.number().min(0.3).max(3).optional(), width: z.number().min(0.3).max(1).optional() })])
       .optional()
       .describe('Teardrops where tracks meet pads and vias (true, or { length: × pad size, default 1; width: × pad size, default 0.9 }); false removes them. They are derived from the copper, so they follow every route change; Gerber, DRC, pours and the 3D board include them'),
+    conformal_coating: z
+      .boolean()
+      .optional()
+      .describe('The assembled board will be conformally coated: DRC voltage spacing (net class voltage) on outer layers uses IPC-2221 column A6 instead of the uncoated B2. Only when the coating is really applied'),
   }),
   examples: [{ outline: { rect: { w: 'board_w', h: 'board_d', r: 1 } }, z: 'wall + standoff_h' }],
   apply(doc, a) {
@@ -113,6 +117,8 @@ define({
     if (a.z !== undefined) pcb.placement = { ...pcb.placement, z: a.z }
     if (a.teardrops === false) delete pcb.teardrops
     else if (a.teardrops) pcb.teardrops = a.teardrops === true ? {} : a.teardrops
+    if (a.conformal_coating === false) delete pcb.conformal_coating
+    else if (a.conformal_coating) pcb.conformal_coating = true
     next.pcb = pcb
     return { doc: next, summary: created ? 'created the board' : 'updated the board' }
   },

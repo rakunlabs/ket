@@ -43,6 +43,12 @@ import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
+import { linkKey, linkModel, listConnectors, mateInfos, solveBuiltLinks } from './kernel/assembly'
+import { massProps } from './kernel/mass'
+import { flatReport } from './kernel/sheetmetal'
+import { beamReport } from './kernel/strength'
+import { type FeaSpec, feaWithImage } from './kernel/fea'
+import type { BeamSpec } from './strength'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
 import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
 import type { BBox, BuildResult, CheckResult, EdgeInfo, FaceInfo, FeatureStatus, MeshData, ResolvedDecal, SketchFrame, SketchLines, SketchStatus, V3 } from './kernel/types'
@@ -326,7 +332,7 @@ export class Kernel {
   }
 
   /** Rebuilds the document, reusing unchanged features. */
-  build(doc: Doc): BuildResult {
+  build(doc: Doc, pass = 0): BuildResult {
     this.doc = doc
     const result: BuildResult = { ok: true, parameters: {}, features: [], bodies: [], sketches: [] }
 
@@ -385,7 +391,9 @@ export class Kernel {
         // A brick is built from its solved place (which follows what it is attached to).
         const bp = f.type === 'brick' ? this.bricks.get(f.name) : undefined
         const bk = bp instanceof Error ? bp.message : bp ? [bp.part?.part, bp.pose] : undefined
-        key = JSON.stringify([f, this.usedParams(f), sk, gk, mk, bk]) + '|' + inputs.filter((i) => f.type !== 'brick').map((i) => keys.get(i)).join('|')
+        // A mate in a closed loop is built at its solved value.
+        const lk = 'mate' in f && f.mate ? linkKey(this, f.name) : undefined
+        key = JSON.stringify([f, this.usedParams(f), sk, gk, mk, bk, lk]) + '|' + inputs.filter((i) => f.type !== 'brick').map((i) => keys.get(i)).join('|')
       } catch (e) {
         // A key that never matches: this feature and everything after it
         // rebuild every time. Say why, so it does not go unnoticed.
@@ -433,6 +441,9 @@ export class Kernel {
     for (const name of [...this.cache.keys()]) {
       if (!seen.has(name) && name !== BOARD && !name.startsWith(PART_PREFIX)) this.drop(name)
     }
+
+    // Closed loops: solve the dependent joints, then build the mated bodies again at the solved values.
+    if (solveBuiltLinks(this) && pass < 2) return this.build(doc, pass + 1)
 
     result.bodies = bodies(doc)
       .map((f) => f.name)
@@ -691,7 +702,7 @@ export class Kernel {
   }
 
   motion(doc: Doc): MotionPlan {
-    return motionPlan(doc, this.params)
+    return motionPlan(doc, this.params, mateInfos(this), linkModel(this))
   }
 
   /** Headless physics: loose bodies' centers over time. */
@@ -1261,6 +1272,11 @@ export class Kernel {
     }
   }
 
+  /** Connector frames of a body's faces, its std_part connectors and its mate (list_connectors). */
+  connectors(name: string, sel?: Selector, limit = 60): Record<string, unknown> {
+    return listConnectors(this, name, sel, limit)
+  }
+
   /** Distance between two built features: OpenCascade for two B-rep solids, meshes when either is a mesh. */
   /** @internal */
   distanceOf(a: string, b: string): number {
@@ -1325,6 +1341,25 @@ export class Kernel {
       const ms = Date.now() - t
       return ms >= 200 ? { ...r, ms } : r
     })
+  }
+
+  massProps(items: { name: string; density?: number; from?: string }[]): Record<string, unknown>[] {
+    return items.map((i) => ({ ...massProps(this, i.name, i.density, i.from) }))
+  }
+
+  /** The flat pattern of a sheet metal body (export_flat). */
+  flat(body: string, instance?: number): ReturnType<typeof flatReport> {
+    return flatReport(this, body, instance)
+  }
+
+  /** A beam check against the built model (beam_check). */
+  beam(spec: BeamSpec): Record<string, unknown> {
+    return { ...beamReport(this, spec) }
+  }
+
+  /** Linear-static voxel FEA of a body (fea), with a stress picture when a canvas is available. */
+  async fea(spec: FeaSpec): Promise<Record<string, unknown>> {
+    return { ...(await feaWithImage(this, spec)) }
   }
 
   private check(c: Check): CheckResult {

@@ -68,8 +68,11 @@ export async function sweepMotion(k: Kernel, doc: Doc, opts: SweepOptions): Prom
   const plan = k.motion(doc)
   if (!plan.param) return { error: 'nothing drives the model: make a gear or mechanism rotation an expression of a parameter, or set motion drive' }
   if (!plan.moves.length) return { error: 'nothing moves with ' + plan.param, problems: plan.problems }
-  const from = opts.from ?? plan.base
-  const to = opts.to ?? plan.base + 360
+  const jr = plan.joint_range
+  const clamp = (v: number) => (jr ? Math.max(jr[0], Math.min(jr[1], v)) : v)
+  const from = clamp(opts.from ?? (jr && Number.isFinite(jr[0]) ? jr[0] : plan.base))
+  const to = clamp(opts.to ?? (jr && Number.isFinite(jr[1]) ? jr[1] : plan.base + 360))
+  const limited = !!jr && ((opts.from !== undefined && from !== opts.from) || (opts.to !== undefined && to !== opts.to))
   const steps = Math.max(1, Math.min(720, opts.steps ?? 72))
   const minVol = opts.min_volume ?? 0.001
   await initPhysics()
@@ -205,6 +208,8 @@ export async function sweepMotion(k: Kernel, doc: Doc, opts: SweepOptions): Prom
     clear: collisions.length === 0,
     collisions,
     ...(stopped ? { note: `stopped after ${done} of ${steps} steps (time limit); sweep a smaller range, fewer steps or fewer bodies` } : {}),
+    ...(jr ? { joint_range: jr } : {}),
+    ...(limited ? { limited: `from/to were clamped to the joint mate limits (${plan.param} ${jr![0]}..${jr![1]})` } : {}),
     ...(plan.problems.length ? { problems: plan.problems } : {}),
   }
 }

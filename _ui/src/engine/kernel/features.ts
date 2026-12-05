@@ -12,6 +12,9 @@ import type { Kernel } from '../kernel'
 import { PLANE_AXES, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
 import { makeDraft, makeHole, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
 import { makeBrick, makeBrickInterface } from './bricks'
+import { makeShaftFeature } from './shaft'
+import { makeSheetMetal } from './sheetmetal'
+import { makeMatedBody, makeStdPart } from './assembly'
 import { place, vec } from './placement'
 import { AXES, finderOf, selectElements } from './selectors'
 import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, safeDistance, sub3, volumeOf } from './shapes'
@@ -23,12 +26,16 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
 
   // An instance: a placed copy of a body that stays (mesh or B-rep alike).
   if (f.type === 'instance') {
+    if (f.mate) return makeMatedBody(k, f, warnings)
     const src = k.body(f.of)
     if (isMesh(src)) return src.place(vec(f.rotate, p, `${f.name}.rotate`), vec(f.translate, p, `${f.name}.translate`))
     return place(src, f, p, f.name)
   }
   if (f.type === 'brick') return makeBrick(k.bricks.get(f.name), f.name)
   if (f.type === 'brick_interface') return makeBrickInterface(k, f)
+  if (f.type === 'std_part') return makeStdPart(k, f, warnings)
+  // A mated transform moves the body by connectors (mesh or B-rep alike).
+  if (f.type === 'transform' && f.mate) return makeMatedBody(k, f, warnings)
   // A feature over a triangle-mesh body works on meshes (B-rep inputs are tessellated for it).
   if (inputsOf(f).some((i) => k.isMeshBody(i))) return k.makeMesh(f, warnings)
   if (f.type === 'solids') return k.pickSolids(f)
@@ -82,12 +89,16 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       return makeHole(k, f, warnings)
     case 'insert_boss':
       return makeInsertBoss(k, f, warnings)
+    case 'shaft_feature':
+      return makeShaftFeature(k, f, warnings)
     case 'thread':
       return makeThread(k, f, warnings)
     case 'draft':
       return makeDraft(k, f)
     case 'snap_fit':
       return makeSnapFit(k, f, warnings)
+    case 'sheet_metal':
+      return makeSheetMetal(k, f, warnings)
     case 'gear':
       return k.gearShape(f, warnings)
     case 'cam':
@@ -431,6 +442,7 @@ export function makeMeshFeature(k: Kernel, f: Feature, warnings: string[]): Mesh
     case 'shell':
     case 'hole':
     case 'insert_boss':
+    case 'shaft_feature':
     case 'draft':
       throw new Error(`"${f.target}" is a triangle mesh (imported STL / 3MF): ${f.type} needs a B-rep solid with edges and faces. Round or hollow the B-rep parts before combining them with the mesh, or cut a shaped tool out of the mesh with boolean`)
     default:

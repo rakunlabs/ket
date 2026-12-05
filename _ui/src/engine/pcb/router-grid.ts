@@ -10,6 +10,7 @@ import { DEFAULT_CLASS } from './board'
 import type { WorldPad } from './geometry'
 import { type XY, distPointSegXY, distPolyXY, insideXY } from './geom2d'
 import type { RouterOptions } from './router'
+import { carriesOn, routingClass, voltageGap } from './current'
 
 // Directions: 0 E, 1 NE, 2 N, 3 NW, 4 W, 5 SW, 6 S, 7 SE.
 export const DX = [1, 1, 0, -1, -1, -1, 0, 1]
@@ -40,7 +41,7 @@ export interface NetRoute {
   missed: string[]
 }
 
-export type Obs = { layers: Set<number>; net: number; dist: (x: number, y: number) => number; box: [number, number, number, number]; clr?: number; id?: string }
+export type Obs = { layers: Set<number>; net: number; dist: (x: number, y: number) => number; box: [number, number, number, number]; clr?: number; id?: string; volt?: number }
 
 // Pad entry: a pad's long axis gives its preferred exit directions.
 export const padDirs = (p: WorldPad): number[] => {
@@ -102,13 +103,15 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
   const cy = (i: number) => y0 + Math.floor(i / W) * pitch
   const cellOf = (x: number, y: number) => Math.round((y - y0) / pitch) * W + Math.round((x - x0) / pitch)
 
-  // Nets to route.
+  // Nets to route. A class with a current routes at least at its IPC-2221 width (one object per class: the grids are keyed by it).
+  const routing = new Map<NetClass, NetClass>()
+  const routeCls = (c: NetClass) => routing.get(c) ?? (routing.set(c, routingClass(b, c)), routing.get(c)!)
   const nets: Conn[] = []
   for (const n of pcb.nets) {
     if (opts.skip?.has(n.name) || (opts.only && !opts.only.has(n.name))) continue
     const pads = b.pads.filter((p) => p.net === n.name)
     if (pads.length < 2) continue
-    nets.push({ net: n.name, cls: b.netClass.get(n.name) ?? def, pads })
+    nets.push({ net: n.name, cls: routeCls(b.netClass.get(n.name) ?? def), pads })
   }
   const classes = [...new Set(nets.map((n) => n.cls))]
   const netId = new Map<string, number>()
@@ -126,10 +129,16 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
   const li = (name: string) => layerNames.indexOf(name as never)
   // Copper of a net keeps its own class clearance too (DRC takes the larger of the two).
   const clrOf = (net?: string) => (net ? b.netClass.get(net)?.clearance : undefined)
+  // Copper's voltage (class voltage, 0 V for nets without one and pads of no net): pairs of different
+  // voltage keep the IPC-2221 spacing as DRC hv_clearance measures it. Holes and keep-outs have none.
+  const voltOf = (net?: string) => (net ? b.netClass.get(net)?.voltage ?? 0 : 0)
+  const anyVolt = [...b.classes.values()].some((c) => c.voltage)
+  /** Extra spacing between a class and copper of voltage v on layer l (0 when neither has one). */
+  const hvGap = (c: NetClass, v: number | undefined, l: number) => (anyVolt && v !== undefined ? voltageGap(c.voltage, v, layerNames[l], b.coated) : 0)
   for (const p of b.pads) {
     const px = p.outline.map((q) => q.x)
     const py = p.outline.map((q) => q.y)
-    obstacles.push({ layers: new Set(p.layers.map(li).filter((x) => x >= 0)), net: p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => distPolyXY(x, y, p.outline), box: [Math.min(...px), Math.min(...py), Math.max(...px), Math.max(...py)], clr: clrOf(p.net), id: `${p.ref}.${p.pin}${p.net ? ` (${p.net})` : ''}` })
+    obstacles.push({ layers: new Set(p.layers.map(li).filter((x) => x >= 0)), net: p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => distPolyXY(x, y, p.outline), box: [Math.min(...px), Math.min(...py), Math.max(...px), Math.max(...py)], clr: clrOf(p.net), id: `${p.ref}.${p.pin}${p.net ? ` (${p.net})` : ''}`, volt: voltOf(p.net) })
   }
   const all = new Set(layerNames.map((_, i) => i))
   // Unplated holes keep the fab's hole-to-copper distance (JLCPCB 0.25 mm), more than most class clearances:
@@ -138,7 +147,7 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
   for (const h of b.holes) obstacles.push({ layers: all, net: 0, dist: (x, y) => Math.max(0, Math.hypot(x - h.at.x, y - h.at.y) - h.d / 2 - holeExtra), box: [h.at.x - h.d / 2 - holeExtra, h.at.y - h.d / 2 - holeExtra, h.at.x + h.d / 2 + holeExtra, h.at.y + h.d / 2 + holeExtra], id: `the hole at [${h.at.x.toFixed(2)}, ${h.at.y.toFixed(2)}]` })
   for (const p of b.pads) if (p.drill) {
     const [a, c] = p.drillSlot ?? [p.center, p.center], r = p.drill / 2 + (p.drillPlated === false ? holeExtra : 0)
-    obstacles.push({ layers: all, net: p.drillPlated !== false && p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, a.x, a.y, c.x, c.y) - r), box: [Math.min(a.x, c.x) - r, Math.min(a.y, c.y) - r, Math.max(a.x, c.x) + r, Math.max(a.y, c.y) + r] })
+    obstacles.push({ layers: all, net: p.drillPlated !== false && p.net ? netId.get(p.net) ?? 0 : 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, a.x, a.y, c.x, c.y) - r), box: [Math.min(a.x, c.x) - r, Math.min(a.y, c.y) - r, Math.max(a.x, c.x) + r, Math.max(a.y, c.y) + r], ...(p.drillPlated !== false ? { volt: voltOf(p.net) } : {}) })
   }
   // Keep-outs that forbid tracks: copper of no net, so no track of any net comes within clearance.
   for (const k of b.keepouts) {
@@ -155,13 +164,13 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
       const [ax, ay] = t.points[i - 1]
       const [bx, by] = t.points[i]
       const r = t.width / 2
-      obstacles.push({ layers: new Set([li(t.layer)]), net: netId.get(t.net) ?? 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, ax, ay, bx, by) - r), box: [Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r], clr: clrOf(t.net), id: `track ${opts.numbers?.tracks.get(t) ?? ti + 1} (${t.net}, ${t.layer})` })
+      obstacles.push({ layers: new Set([li(t.layer)]), net: netId.get(t.net) ?? 0, dist: (x, y) => Math.max(0, distPointSegXY(x, y, ax, ay, bx, by) - r), box: [Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r], clr: clrOf(t.net), id: `track ${opts.numbers?.tracks.get(t) ?? ti + 1} (${t.net}, ${t.layer})`, volt: voltOf(t.net) })
     }
   }
   for (const [vi, v] of pcb.vias.entries()) {
     if (routedNets.has(v.net)) continue
     // A blind or buried via is copper only on its span: tracks may cross it on the other layers.
-    obstacles.push({ layers: v.span ? new Set(viaLayers(v, b.layers).map(li)) : all, net: netId.get(v.net) ?? 0, dist: (x, y) => Math.max(0, Math.hypot(x - v.at[0], y - v.at[1]) - v.diameter / 2), box: [v.at[0] - v.diameter / 2, v.at[1] - v.diameter / 2, v.at[0] + v.diameter / 2, v.at[1] + v.diameter / 2], clr: clrOf(v.net), id: `via ${opts.numbers?.vias.get(v) ?? vi + 1} (${v.net})` })
+    obstacles.push({ layers: v.span ? new Set(viaLayers(v, b.layers).map(li)) : all, net: netId.get(v.net) ?? 0, dist: (x, y) => Math.max(0, Math.hypot(x - v.at[0], y - v.at[1]) - v.diameter / 2), box: [v.at[0] - v.diameter / 2, v.at[1] - v.diameter / 2, v.at[0] + v.diameter / 2, v.at[1] + v.diameter / 2], clr: clrOf(v.net), id: `via ${opts.numbers?.vias.get(v) ?? vi + 1} (${v.net})`, volt: voltOf(v.net) })
   }
   const edgeGap = Math.max(0.3, def.clearance)
   for (const c of classes) {
@@ -175,7 +184,10 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
       if (bad) for (let l = 0; l < L; l++) g[l * N + i] = EDGE
     }
     for (const o of obstacles) {
-      const reach = half + Math.max(c.clearance, o.clr ?? 0)
+      const base = half + Math.max(c.clearance, o.clr ?? 0)
+      // Per layer when voltages differ (the spacing column depends on the layer); else one reach for all.
+      const lr = new Map([...o.layers].map((l) => [l, Math.max(base, half + hvGap(c, o.volt, l))]))
+      const reach = Math.max(base, ...lr.values())
       const [bx0, by0, bx1, by1] = o.box
       const i0 = Math.max(0, Math.floor((bx0 - reach - x0) / pitch))
       const i1 = Math.min(W - 1, Math.ceil((bx1 + reach - x0) / pitch))
@@ -188,12 +200,15 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
           // A net's own copper: free for it (marked with its id), blocked for others.
           if (d >= reach) continue
           for (const l of o.layers) {
+            if (d >= lr.get(l)!) continue
             const k = l * N + cell
             if (g[k] === EDGE) continue
             g[k] = o.net && (g[k] === 0 || g[k] === o.net) ? o.net : EDGE
           }
         }
     }
+    // A class with a current stays off layers where its width does not carry it (thin inner copper).
+    if (c.current) for (let l = 0; l < L; l++) if (!carriesOn(b, c, layerNames[l])) g.fill(EDGE, l * N, (l + 1) * N)
     blocked.set(c, g)
   }
   // Inside a pad's own copper is always its net's: the clearance zones of
@@ -234,7 +249,7 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
         if (cell < 0 || cell >= N) break
         // Checked at the exact pad axis (the track will be snapped onto it),
         // with a little tolerance for the grid offset.
-        const ok = obstacles.every((o) => o.net === id || o.dist(x, y) >= w / 2 + cls.clearance) && onBoard(x, y) && edges.every(([ax, ay, bx, by]) => distPointSegXY(x, y, ax, ay, bx, by) >= w / 2 + edgeGap)
+        const ok = obstacles.every((o) => o.net === id || o.dist(x, y) >= w / 2 + Math.max(cls.clearance, ...p.layers.map((l) => (li(l) >= 0 ? hvGap(cls, o.volt, li(l)) : 0)))) && onBoard(x, y) && edges.every(([ax, ay, bx, by]) => distPointSegXY(x, y, ax, ay, bx, by) >= w / 2 + edgeGap)
         if (!ok) break
         let opened = false
         for (const g2 of blocked.values())
@@ -283,7 +298,7 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
     if (cells.length) pourCells.set(n.net, cells)
   }
 
-  return { started, VIA_TO_VIA, budget, expired, pitch, layerNames, L, def, x0, y0, W, H, N, cx, cy, cellOf, nets, classes, netId, EDGE, blocked, edges, onBoard, obstacles, li, clrOf, all, holeExtra, viaKeepouts, routedNets, edgeGap, pourCells }
+  return { hvGap, voltOf, anyVolt, routeCls, started, VIA_TO_VIA, budget, expired, pitch, layerNames, L, def, x0, y0, W, H, N, cx, cy, cellOf, nets, classes, netId, EDGE, blocked, edges, onBoard, obstacles, li, clrOf, all, holeExtra, viaKeepouts, routedNets, edgeGap, pourCells }
 }
 
 export type Grid = ReturnType<typeof buildGrid>

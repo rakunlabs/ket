@@ -57,7 +57,7 @@ export interface RouterResult {
 export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {}): RouterResult {
   const grid = buildGrid(pcb, b, opts)
   const { started, budget, nets } = grid
-  const { usage, owner, path, hist, near, routes, occupy, routeNet, conflicts, whyBlocked } = makeSearch(pcb, b, grid)
+  const { usage, owner, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked } = makeSearch(pcb, b, grid)
 
   // Order: nets on fine-pitch pads first (their escapes are the tightest),
   // then widest, then by bounding-box half perimeter (short first).
@@ -117,13 +117,14 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   for (let pass = 0; pass < 3 && failed.size && Date.now() - started < budget; pass++) {
     const before = new Set(routes.keys())
     const saved = new Map(routes)
-    const snapshot = { usage: usage.slice(), owner: owner.slice(), path: path.slice(), near: near.slice() }
+    const snapshot = { usage: usage.slice(), owner: owner.slice(), path: path.slice(), near: near.slice(), hv: new Map([...hv].map(([u, z]) => [u, z.slice()])) }
     const restore = () => {
       for (const [k, r] of saved) routes.set(k, r)
       usage.set(snapshot.usage)
       owner.set(snapshot.owner)
       path.set(snapshot.path)
       near.set(snapshot.near)
+      for (const [u, z] of snapshot.hv) hv.get(u)!.set(z)
     }
     for (const name of [...failed]) {
       const n = nets.find((x) => x.net === name)!

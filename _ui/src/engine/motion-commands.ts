@@ -95,10 +95,12 @@ define({
   name: 'get_motion',
   group: 'query',
   kind: 'query',
-  description: 'Read what Play will move: the driven parameter and speed, every moving body with its axis, origin and rate (gears included), the loose physics bodies, and problems.',
+  description: 'Read what Play will move: the driven parameter and speed, every moving body with its axis, origin and rate (gears and joint mates included; then = the motion of the body it rides on), the loose physics bodies, mates (as get_mates), joint_range (parameter values that keep every joint mate within its limits) and problems (values outside limits included).',
   args: z.object({}),
   async run(ctx) {
-    return ctx.kernel.motion()
+    // The closed-loop model is for solve_linkage.
+    const { links: _links, ...plan } = await ctx.kernel.motion()
+    return plan
   },
 })
 

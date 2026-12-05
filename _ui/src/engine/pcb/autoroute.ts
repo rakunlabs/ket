@@ -11,6 +11,7 @@ import { octilinear } from './octilinear'
 import { type RouterOptions, routeBoard } from './router'
 import { routePair } from './pairroute'
 import { type XY, distPS, distSS, distSegEdges, insidePoly } from './geom2d'
+import { routingClass, voltageGap } from './current'
 
 /** Whether a via has copper on a layer: blind and buried ones only on their span. */
 const onVia = (v: Via, layer: string, layers: LayerCount) => !v.span || viaLayers(v, layers).includes(layer as never)
@@ -34,7 +35,8 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
   }
   const out: Track[] = []
   for (const t of tracks) {
-    const cls = b.netClass.get(t.net) ?? def
+    const cls = routingClass(b, b.netClass.get(t.net) ?? def)
+    const gap = (other?: string, withOther = false) => pairGap(b, t.net, other, t.layer, withOther)
     // This track's own segments in segs (they get the new width as it is decided).
     const mine = segs.filter((sg) => sg.net === t.net && sg.layer === t.layer && t.points.some((p) => p === sg.a))
     // Widths to try, widest first: the class width, then down in 0.05 mm steps. A track narrower than
@@ -47,9 +49,9 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
     const fitsAt = (s: Seg, w: number): boolean => {
       for (const pad of b.pads) {
         if (pad.net === t.net || !pad.layers.includes(t.layer)) continue
-        if (padDist(s, pad) < w / 2 + cls.clearance - 1e-6) return false
+        if (padDist(s, pad) < w / 2 + gap(pad.net) - 1e-6) return false
       }
-      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + cls.clearance - 1e-6) return false
+      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + gap(v.net) - 1e-6) return false
       for (const h of b.holes) if (distPS([h.at.x, h.at.y], s.a, s.b) < w / 2 + h.d / 2 + cls.clearance) return false
       for (const [e0, e1] of edges) if (distSS(s.a, s.b, e0, e1) < w / 2 + edgeGap - 1e-6) return false
       for (const k of b.keepouts ?? []) {
@@ -58,7 +60,7 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
       }
       for (const o of segs) {
         if (o.net === t.net || o.layer !== t.layer) continue
-        const c = Math.max(cls.clearance, (b.netClass.get(o.net) ?? def).clearance)
+        const c = gap(o.net, true)
         if (distSS(s.a, s.b, o.a, o.b) < w / 2 + o.w / 2 + c - 1e-6) return false
       }
       return true
@@ -79,6 +81,20 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
     }
   }
   return out
+}
+
+/**
+ * The spacing copper of net on layer keeps from copper of other (undefined: no net): the larger class
+ * clearance and, when either class gives a voltage, the IPC-2221 spacing for their difference (as DRC
+ * hv_clearance measures it). Without voltages this is just the routing net's class clearance.
+ */
+export function pairGap(b: ResolvedBoard, net: string, other: string | undefined, layer: string, withOther = false): number {
+  const def = b.classes.get('default') ?? DEFAULT_CLASS
+  const cls = b.netClass.get(net) ?? def
+  const oc = other ? b.netClass.get(other) ?? def : undefined
+  const base = withOther && oc ? Math.max(cls.clearance, oc.clearance) : cls.clearance
+  if (!cls.voltage && !oc?.voltage) return base
+  return Math.max(base, voltageGap(cls.voltage, oc?.voltage ?? 0, layer, b.coated))
 }
 
 /** Drops vias of a net placed where that net already has one (two branches of a tree changing layer at one point). */
@@ -139,6 +155,7 @@ export function clearance(b: ResolvedBoard, others: Track[], vias: Via[]) {
   for (const poly of [b.outline, ...b.cutouts]) for (let i = 0; i < poly.length; i++) edges.push([[poly[i].x, poly[i].y], [poly[(i + 1) % poly.length].x, poly[(i + 1) % poly.length].y]])
   const edgeGap = Math.max(0.3, def.clearance)
   const onBoard = (p: XY) => insidePoly(p, b.outline) && !b.cutouts.some((c) => insidePoly(p, c))
+  const hv = [...b.classes.values()].some((c) => c.voltage)
   return (net: string, layer: string, width: number, a: XY, c: XY, skipTrack?: Track): boolean => {
     const cls = b.netClass.get(net) ?? def
     const half = width / 2
@@ -148,10 +165,10 @@ export function clearance(b: ResolvedBoard, others: Track[], vias: Via[]) {
       if (p.net === net || !p.layers.includes(layer)) continue
       const o = p.outline
       if (insidePoly(a, o) || insidePoly(c, o)) return false
-      if (distSegEdges(a, c, o) < half + cls.clearance - 1e-6) return false
+      if (distSegEdges(a, c, o) < half + (hv ? pairGap(b, net, p.net, layer) : cls.clearance) - 1e-6) return false
     }
     for (const p of b.pads) if (p.drill && p.net !== net && distPS([p.center.x, p.center.y], a, c) < half + p.drill / 2 + cls.clearance) return false
-    for (const v of vias) if (v.net !== net && onVia(v, layer, b.layers) && distPS(v.at, a, c) < half + v.diameter / 2 + cls.clearance - 1e-6) return false
+    for (const v of vias) if (v.net !== net && onVia(v, layer, b.layers) && distPS(v.at, a, c) < half + v.diameter / 2 + (hv ? pairGap(b, net, v.net, layer) : cls.clearance) - 1e-6) return false
     for (const h of b.holes) if (distPS([h.at.x, h.at.y], a, c) < half + h.d / 2 + cls.clearance) return false
     // Keep-outs that forbid tracks on this layer: the segment must stay clear of them.
     for (const k of b.keepouts ?? []) {
@@ -162,7 +179,7 @@ export function clearance(b: ResolvedBoard, others: Track[], vias: Via[]) {
     }
     for (const o of others) {
       if (o === skipTrack || o.net === net || o.layer !== layer) continue
-      const cc = Math.max(cls.clearance, (b.netClass.get(o.net) ?? def).clearance)
+      const cc = hv ? pairGap(b, net, o.net, layer, true) : Math.max(cls.clearance, (b.netClass.get(o.net) ?? def).clearance)
       for (let i = 1; i < o.points.length; i++) if (distSS(a, c, o.points[i - 1], o.points[i]) < half + o.width / 2 + cc - 1e-6) return false
     }
     return true

@@ -1,7 +1,8 @@
 // A small, safe expression language for parameters and dimensions:
 //   numbers (with optional "mm"), names, + - * / % ^, parentheses,
 //   comparisons (< <= > >= == !=), && || ! (also and, or, not), and functions
-//   min max abs sqrt sin cos tan asin acos atan atan2 round floor ceil pi.
+//   min max abs sqrt sin cos tan asin acos atan atan2 round floor ceil pi,
+//   table (periodic samples) and interp (piecewise linear) for motion curves.
 // No eval; unknown names fail with a message listing what is known.
 
 import type { Expr, Parameter } from './doc'
@@ -66,6 +67,40 @@ const FUNCS: Record<string, (...a: number[]) => number> = {
   round: Math.round,
   floor: Math.floor,
   ceil: Math.ceil,
+  table,
+  interp,
+}
+
+/**
+ * table(x, period, v0, v1, ..., vn-1): n samples evenly over one period
+ * (v0 at x = 0, period/n apart), linear between them and from the last
+ * back to v0; repeats every period. A joint angle over a gait cycle.
+ */
+function table(x: number, period: number, ...v: number[]): number {
+  if (!(period > 0)) throw new Error('table(x, period, v0, ...): period must be > 0')
+  if (!v.length) throw new Error('table(x, period, v0, ...) needs at least one value')
+  const n = v.length
+  const p = ((((x % period) + period) % period) / period) * n
+  const i = Math.floor(p) % n
+  const f = p - Math.floor(p)
+  return v[i] * (1 - f) + v[(i + 1) % n] * f
+}
+
+/** interp(x, x0, y0, x1, y1, ...): piecewise linear through the points (x ascending), held flat outside them. */
+function interp(x: number, ...pts: number[]): number {
+  if (pts.length < 2 || pts.length % 2) throw new Error('interp(x, x0, y0, x1, y1, ...) needs pairs of x, y')
+  const n = pts.length / 2
+  for (let i = 1; i < n; i++) if (!(pts[2 * i] > pts[2 * i - 2])) throw new Error('interp: the x values must increase')
+  if (x <= pts[0]) return pts[1]
+  for (let i = 1; i < n; i++) {
+    const x1 = pts[2 * i]
+    if (x <= x1) {
+      const x0 = pts[2 * i - 2]
+      const f = (x - x0) / (x1 - x0)
+      return pts[2 * i - 1] * (1 - f) + pts[2 * i + 1] * f
+    }
+  }
+  return pts[2 * n - 1]
 }
 
 const CONSTS: Record<string, number> = { pi: Math.PI, true: 1, false: 0 }

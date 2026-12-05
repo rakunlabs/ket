@@ -201,7 +201,7 @@ export interface SheetGeometry {
   visible: Line[]
   hidden: Line[]
   thin: Line[]
-  texts: { at: P2; size: number; text: string; anchor: 'start' | 'middle' | 'end'; angle?: number }[]
+  texts: { at: P2; size: number; text: string; anchor: 'start' | 'middle' | 'end'; angle?: number; layer?: string }[]
 }
 
 export function sheetGeometry(s: Sheet): SheetGeometry {
@@ -348,7 +348,7 @@ export function writeDXF(layers: Record<string, Line[]>, texts: SheetGeometry['t
     }
   }
   for (const t of texts) {
-    g(0, 'TEXT'), g(8, 'TEXT'), g(10, t.at[0]), g(20, t.at[1]), g(30, 0), g(40, t.size), g(1, t.text)
+    g(0, 'TEXT'), g(8, t.layer ?? 'TEXT'), g(10, t.at[0]), g(20, t.at[1]), g(30, 0), g(40, t.size), g(1, t.text)
     if (t.angle) g(50, t.angle)
     if (t.anchor !== 'start') g(72, t.anchor === 'middle' ? '1' : '2'), g(11, t.at[0]), g(21, t.at[1]), g(31, 0)
   }

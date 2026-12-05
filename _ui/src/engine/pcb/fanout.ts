@@ -8,6 +8,7 @@ import { JLCPCB, fabRules } from './drc'
 import { distPS, distSS, distSegEdges, insidePoly, type XY } from './geom2d'
 import type { ZoneFill } from './zones'
 import { inRegion } from './poly'
+import { routingClass, voltageGap } from './current'
 
 /** JLCPCB drill to drill, edge to edge. */
 const HOLE_TO_HOLE = JLCPCB.holeToHole
@@ -30,7 +31,7 @@ export interface FanoutPlan {
  * BGA balls diagonally), so stubs stay short. Pads already joined to the fill are left alone.
  */
 export function planFanout(pcb: Pcb, b: ResolvedBoard, fills: ZoneFill[], net: string, opts: { pins?: string[]; reach?: number; joined?: Set<string>; viaInPad?: boolean } = {}): FanoutPlan {
-  const cls = b.netClass.get(net) ?? DEFAULT_CLASS
+  const cls = routingClass(b, b.netClass.get(net) ?? DEFAULT_CLASS)
   const def = b.classes.get('default') ?? DEFAULT_CLASS
   let vr = cls.via_diameter / 2
   let drill = cls.via_drill / 2
@@ -47,7 +48,14 @@ export function planFanout(pcb: Pcb, b: ResolvedBoard, fills: ZoneFill[], net: s
   const edgeGap = Math.max(0.3, def.clearance)
   // As run_drc measures it: the larger class clearance, never under the fab minimum.
   const R = fabRules(pcb)
-  const clr = (other?: string) => Math.max(cls.clearance, (other ? b.netClass.get(other)?.clearance : undefined) ?? def.clearance, R.minClearance)
+  const clr = (other?: string, layer?: string) => {
+    const base = Math.max(cls.clearance, (other ? b.netClass.get(other)?.clearance : undefined) ?? def.clearance, R.minClearance)
+    const ov = other ? b.netClass.get(other)?.voltage : undefined
+    if (!cls.voltage && !ov) return base
+    // Voltage spacing (IPC-2221): on the layer when known, else the strictest copper layer (a via is on all).
+    const layers = layer ? [layer] : ['F.Cu', 'B.Cu', 'In1.Cu']
+    return Math.max(base, ...layers.map((l) => voltageGap(cls.voltage, ov ?? 0, l, b.coated)))
+  }
   const tracks: Track[] = [...pcb.tracks]
   const vias: Via[] = [...pcb.vias]
   // Pours of other nets are no obstacle: they are filled again around the new copper.
@@ -90,13 +98,13 @@ export function planFanout(pcb: Pcb, b: ResolvedBoard, fills: ZoneFill[], net: s
     for (const [e0, e1] of edges) if (distSS(a, c, e0, e1) < w / 2 + edgeGap) return false
     for (const p of b.pads) {
       if (p.net === net || !p.layers.includes(layer)) continue
-      if (distSegEdges(a, c, p.outline) < w / 2 + clr(p.net) - 1e-9) return false
+      if (distSegEdges(a, c, p.outline) < w / 2 + clr(p.net, layer) - 1e-9) return false
     }
     for (const h of b.holes) if (distPS([h.at.x, h.at.y], a, c) < w / 2 + h.d / 2 + HOLE_TO_COPPER) return false
-    for (const v of vias) if (v.net !== net && (!v.span || viaLayers(v, b.layers).includes(layer as never)) && distPS(v.at, a, c) < w / 2 + v.diameter / 2 + clr(v.net)) return false
+    for (const v of vias) if (v.net !== net && (!v.span || viaLayers(v, b.layers).includes(layer as never)) && distPS(v.at, a, c) < w / 2 + v.diameter / 2 + clr(v.net, layer)) return false
     for (const t of tracks) {
       if (t.net === net || t.layer !== layer) continue
-      for (let i = 1; i < t.points.length; i++) if (distSS(a, c, t.points[i - 1], t.points[i]) < w / 2 + t.width / 2 + clr(t.net) - 1e-9) return false
+      for (let i = 1; i < t.points.length; i++) if (distSS(a, c, t.points[i - 1], t.points[i]) < w / 2 + t.width / 2 + clr(t.net, layer) - 1e-9) return false
     }
     for (const k of b.keepouts) if (k.forbid.has('tracks') && k.layers.includes(layer as never) && distSegEdges(a, c, k.polygon) < w / 2) return false
     return true
@@ -129,7 +137,7 @@ export function planFanout(pcb: Pcb, b: ResolvedBoard, fills: ZoneFill[], net: s
         }
         // Narrower than the class only where the class width would come within clearance of another
         // net's pad (a neck, which run_drc accepts); elsewhere the class width or nothing.
-        const nearPad = (w: number) => b.pads.some((p) => p.net !== net && p.layers.includes(layer) && distSegEdges(a, c, p.outline) < w / 2 + clr(p.net))
+        const nearPad = (w: number) => b.pads.some((p) => p.net !== net && p.layers.includes(layer) && distSegEdges(a, c, p.outline) < w / 2 + clr(p.net, layer))
         const width = widths.find((w) => stubFits(layer, a, c, w) && (w >= cls.track - 1e-9 || nearPad(cls.track)))
         if (width === undefined) {
           const w = `no clear stub on ${layer}`

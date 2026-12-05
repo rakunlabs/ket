@@ -61,7 +61,7 @@ class Heap {
 
 /** The search state of one run and the operations on it. */
 export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
-  const { VIA_TO_VIA, expired, pitch, L, x0, y0, W, H, N, cx, cy, cellOf, classes, netId, blocked, edges, onBoard, obstacles, li, viaKeepouts, routedNets, edgeGap, pourCells } = grid
+  const { hvGap, anyVolt, VIA_TO_VIA, expired, pitch, L, x0, y0, W, H, N, cx, cy, cellOf, classes, netId, blocked, edges, onBoard, obstacles, li, viaKeepouts, routedNets, edgeGap, pourCells } = grid
   // Dynamic occupancy by routed tracks. usage: how many nets' keep-out
   // zones (track half width + clearance + the widest track's half width
   // around each path cell) cover a cell; owner: the last of them. A path
@@ -92,7 +92,54 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   }
   const fp = new Map(classes.map((c) => [c, footprint(c)]))
 
+  // Voltage spacing between routed nets (IPC-2221, only when a class gives a voltage): per voltage u of a routed
+  // class, hv.get(u) counts the routed nets of another voltage whose spacing zone covers a cell. A net of voltage u
+  // treats those cells like another net's keep-out zone (cost, conflict, no via). The zone's radius is the track
+  // half width + the pair's spacing + the widest track's half width, per layer (the column depends on it).
+  const volts = anyVolt ? [...new Set([0, ...classes.map((c) => c.voltage ?? 0)])] : []
+  const hv = new Map(volts.map((u) => [u, new Uint8Array(N * L)]))
+  const maxTrack = Math.max(...classes.map((x) => x.track))
+  const ring = (r: number) => {
+    const k = Math.ceil(r / pitch)
+    const offs: number[] = []
+    for (let dj = -k; dj <= k; dj++) for (let di = -k; di <= k; di++) if (Math.hypot(di, dj) * pitch < r) offs.push(dj * W + di)
+    return offs
+  }
+  const hvRings = new Map<string, number[]>()
+  const hvRing = (c: NetClass, u: number, l: number, radius: number) => {
+    const key = `${c.name}|${c.track}|${radius}|${u}|${l}`
+    let offs = hvRings.get(key)
+    if (!offs) hvRings.set(key, (offs = ring(radius + Math.max(c.clearance, hvGap(c, u, l)) + maxTrack / 2)))
+    return offs
+  }
+  const hvMark = (net: Conn, r: NetRoute, sign: 1 | -1) => {
+    const v = net.cls.voltage ?? 0
+    for (const u of volts) {
+      if (u === v) continue
+      const zone = hv.get(u)!
+      for (let l = 0; l < L; l++) {
+        const seen = new Set<number>()
+        const mark = (c: number, offs: number[]) => {
+          for (const o of offs) {
+            const n2 = c + o
+            if (n2 < 0 || n2 >= N || seen.has(n2)) continue
+            seen.add(n2)
+            const k = l * N + n2
+            zone[k] = Math.max(0, zone[k] + sign)
+          }
+        }
+        const vOffs = hvRing(net.cls, u, l, net.cls.via_diameter / 2)
+        for (const [vx, vy] of r.vias) mark(cellOf(vx, vy), vOffs)
+        const tOffs = hvRing(net.cls, u, l, net.cls.track / 2)
+        for (const c of r.cells.get(l) ?? []) mark(c, tOffs)
+      }
+    }
+  }
+  /** Cell k is within the voltage spacing of routed copper of another voltage than the net's. */
+  const hvHit = (net: Conn, k: number) => anyVolt && hv.get(net.cls.voltage ?? 0)![k] > 0
+
   const occupy = (net: Conn, r: NetRoute, sign: 1 | -1) => {
+    if (anyVolt) hvMark(net, r, sign)
     const id = netId.get(net.net)!
     const offs = fp.get(net.cls)!
     const seen = new Set<number>()
@@ -213,6 +260,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         // Inside another net's keep-out zone (usage counts zones; ours is not there while we route).
         const other = usage[k] > 0
         if (other) cost += (1 + hist[k]) * pres * usage[k] * 4
+        else if (hvHit(net, k)) cost += (1 + hist[k]) * pres * 4
         else cost += hist[k] * 0.5
         if (near[k] && owner[k] !== id) cost += 0.3
         const ns = state(nc, layer, d)
@@ -381,7 +429,8 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     if (nearEdge) hits.set('the board edge', nearEdge)
     for (const o of obstacles) {
       if (!o.id || (o.net === id && id)) continue
-      const reach = half + Math.max(net.cls.clearance, o.clr ?? 0)
+      let reach = half + Math.max(net.cls.clearance, o.clr ?? 0)
+      if (anyVolt) for (const l of o.layers) reach = Math.max(reach, half + hvGap(net.cls, o.volt, l))
       let n = 0
       for (const w of wall) {
         if (!o.layers.has(w.layer) || w.x < o.box[0] - reach || w.x > o.box[2] + reach || w.y < o.box[1] - reach || w.y > o.box[3] + reach) continue
@@ -455,7 +504,8 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
       const own = netId.get(net.net)
       for (const o of obstacles) {
         if (o.net === own && own) continue
-        const need = vr + Math.max(net.cls.clearance, o.clr ?? 0)
+        let need = vr + Math.max(net.cls.clearance, o.clr ?? 0)
+        if (anyVolt) for (const l of o.layers) need = Math.max(need, vr + hvGap(net.cls, o.volt, l))
         if (x < o.box[0] - need || x > o.box[2] + need || y < o.box[1] - need || y > o.box[3] + need) continue
         if (o.dist(x, y) < need - 1e-6) return false
       }
@@ -467,7 +517,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         const v = blk[l * N + c]
         if (v !== 0 && v !== id) return false
         // Not in another net's routed keep-out zone.
-        if (usage[l * N + c] > 0) return false
+        if (usage[l * N + c] > 0 || hvHit(net, l * N + c)) return false
         // Not on a pad of its own net (via in pad).
         if (v === id && b.pads.some((p) => p.net === net.net && distPolyXY(cx(c), cy(c), p.outline) === 0)) return false
       }
@@ -586,10 +636,10 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     for (const [layer, cells] of r.cells)
       for (const c of cells) {
         const k = layer * N + c
-        if (usage[k] > 1 || (usage[k] === 1 && owner[k] !== id)) return true
+        if (usage[k] > 1 || (usage[k] === 1 && owner[k] !== id) || hvHit(n, k)) return true
       }
     return false
   }
 
-  return { usage, owner, path, hist, near, routes, occupy, routeNet, conflicts, whyBlocked }
+  return { usage, owner, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked }
 }

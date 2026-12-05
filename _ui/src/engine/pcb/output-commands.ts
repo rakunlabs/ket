@@ -34,6 +34,7 @@ define({
     const r2 = (v: number) => Math.round(v * 100) / 100
     return {
       outline: { bbox: [[r2(Math.min(...xs)), r2(Math.min(...ys))], [r2(Math.max(...xs)), r2(Math.max(...ys))]], cutouts: board.cutouts.length },
+      ...(pcb.slots?.length ? { isolation_slots: pcb.slots } : {}),
       thickness: board.thickness,
       z: board.z,
       layers: board.layers,

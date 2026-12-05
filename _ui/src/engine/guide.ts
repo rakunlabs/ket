@@ -102,6 +102,43 @@ it changes, so every dimension can be an expression over parameters.
 - sweep_motion steps the motion and reports the first parameter value
   where moving parts collide; run it before calling a mechanism done.
 
+## Shafts, fits and mass
+- Shaft details by standard, on a cylindrical face: shaft_feature keyway
+  (DIN 6885), circlip_groove (DIN 471 shaft / 472 bore), flat (D-flat),
+  cross_hole (pin or set screw). They follow the face when the shaft changes.
+- Bores and shafts that must fit: fit nominal + "H7/g6" gives the limits;
+  model machined parts at mid and add a fit check (hole/shaft faces) so they
+  stay in class and coaxial. Bearings: housing H7, shaft k6. Printed parts
+  need clearance on top (0.1-0.2 mm); a printer does not hold IT7.
+- Weight and balance: set_material density (metal/wood presets have one),
+  mass_properties for mass, center of mass and inertia; mass checks keep a
+  weight budget.
+
+## Machines and assemblies
+- Bought parts are std_part, not hand-made cylinders: bearings (608, 6001,
+  LM8UU...), T-slot extrusion, rods, nuts, washers, screws, bolts, with
+  catalogue sizes. find_std_parts picks by fit (shaft: 8 → 608, its housing
+  and shaft fits); get_bom lists them by designation, with the made parts.
+- Place parts by mate, not by computed offsets: a connector (a flat face,
+  a cylinder axis, or a std_part connector like "bore", "head_seat") onto
+  one of an earlier body. concentric for shafts in bores, fastened for a
+  part on a face; offset, angle, flip, offset_uv adjust it. It follows the
+  other body when parameters change.
+- list_connectors shows the frames and how a mate sits; then no_overlap and
+  min_distance checks between the parts.
+- Mechanisms by mates: revolute (hinge, value angle), slider (value offset)
+  or cylindrical with limits; make the value a parameter and Play,
+  get_motion and sweep_motion move the body (no set_motion joint needed).
+  Parts mated to a moving body ride with it, so mate the chain link by link.
+  get_mates lists kind, axis, value, limits, dof and what moves.
+- Closed loops (four-bar, slider-crank, scissor, Jansen/Klann legs): mate
+  link by link from the driven crank; the dependent joints get solve: true
+  (their angle/offset is only the guess that picks the branch) and the link
+  that meets the other side gets close: { to, to_connector, connector }.
+  Pins on a moving link: point + axis with local: true. solve_linkage
+  reports angles, coupler paths (track), transmission angles, dead points
+  and where the loop cannot close; Play and sweep_motion follow the solve.
+
 ## Appearance (display only)
 - set_material from a preset (aluminum, brushed_steel, chrome, glass,
   rubber, wood, screen, ...) and assign_material to bodies. Materials are
@@ -127,7 +164,14 @@ it changes, so every dimension can be an expression over parameters.
 2. find_parts by part number, part_info to see pins, add_component by LCSC
    number. Prefer JLCPCB basic parts in stock.
 3. connect pins into nets by name ("U1.VIN", "J1.GND"); set_net_class for
-   power nets (e.g. 0.5 mm).
+   power nets (e.g. 0.5 mm). Give power classes current (A) and mains/HV
+   classes voltage (peak V): run_drc then reports current_capacity and
+   hv_clearance (IPC-2221; trace_width calculates widths and spacings).
+   autoroute, route_leg and fanout follow them: current classes route at
+   least at the IPC-2221 width (tidy_tracks widens older tracks to it),
+   nets of different voltage keep the Table 6-1 spacing. For creepage
+   between mains and low-voltage copper, add_isolation_slot mills a slot.
+   IPC-2221 is not a safety certification: mains creepage needs a human.
 4. Place parts with room to route: connectors at the edge, decoupling caps
    next to their pins. get_board shows sizes; run_drc catches overlaps.
    Moving a routed part: move_component with unroute: true, then
@@ -378,6 +422,95 @@ it changes, so every dimension can be an expression over parameters.
 - More: The Unofficial LEGO Technic Builder's Guide (chapters on steering,
   suspension, tracks), Eurobricks "Offroad vehicle design bible",
   technicopedia.com (fundamentals), HispaBrick Magazine steering articles.
+
+## Sheet metal and strength
+- Laser-cut and bent parts: sheet_metal (base rect/polygon, outside sizes,
+  thickness, flanges by side "+X" or edge index, then for Z/U bends; bend
+  radius default T, k_factor 0.44). Cut holes after with hole/boolean, then
+  export_flat: flat DXF (CUT + BEND layers), bend table, near-bend warnings.
+  Cuts across a bend are unrolled at the neutral radius. Hems: hem
+  "closed" (R 0.5·T, shop flattens it) or { kind: "open", gap }, or
+  "teardrop" (round end R default T, bent past 180° back onto the sheet;
+  the angle follows from length, BA over the real angle, last bend only).
+  Boxes:
+  corner "closed" (mitred legs, corner_gap apart), corner_relief "round".
+  A transformed, mirrored or patterned part unfolds too (instance picks
+  the copy).
+- Anything that carries load (arms, shelves, brackets, frames): beam_check,
+  or a check kind beam so it re-runs. Section from a standard shape or
+  target + axis (cut of the body). Printed parts: half strength across
+  layers. Beam theory, not FEA: say a person must check critical parts.
+- Load paths that are not a straight beam (L-brackets, hooks, mounts,
+  printed parts with holes): fea on the B-rep body. fixed: faces held
+  (selectors), loads: force N over a face, pressure MPa, gravity. Read
+  hot_spots and add material there (rib, inside-corner fillet, thicker
+  wall), then re-run; a check kind fea keeps it. Voxel bricks: ≥ 2 elements
+  through load-carrying walls (resolution), peaks at clamp edges and sharp
+  corners are mesh-dependent (compare away_from_supports_and_loads and a
+  finer resolution). Several loadings (standing, landing, wind): cases
+  [{ name, loads, fixed? }] on one mesh, combinations { dead: 1.35,
+  live: 1.5 }; the governing case sets ok and the top results. modal: true
+  (or min_frequency) gives the first natural frequency: keep it well above
+  motor and prop speeds for legs, arms and drone frames. Look at the
+  returned picture (von Mises on a section through the max, view.deformed
+  for the bent shape). Linear only: no contact, buckling, fatigue; a human
+  checks critical parts.
+
+## Robot design (expert rules; handbook robotics has the details)
+- Read handbook topic rules, then workflows for the robot type (hexapod,
+  quadruped, arm, linkage walker); handbook find "<words>" for one fact.
+- Torque from the worst static pose (fewest feet down, legs stretched, or
+  standing up from the belly) × 1.5-2 dynamic, and keep it under 30-50 % of
+  stall. Hexapod tripod: the lone middle leg carries m·g/2, not m·g/3.
+  Quadruped trot: m·g/2 per leg. Arm: reach doubles → shoulder torque ×4.
+- Servo class by mass: SG90/MG90S up to ~0.5 kg; MG996R/DS3218 1.5-2.5 kg;
+  35 kg class or bus servos (STS3215, XL430) 2-3 kg; BLDC QDD for dynamic.
+  Servos are 35-50 % of a servo robot's mass: budget them first.
+- Never hang a load on the spline alone: a bearing (623/624/6800) on a pin
+  coaxial with the output on the other side of the servo (U-bracket), horn
+  bolted with 2-4 screws, no printed splines, no axial load on the shaft.
+- Hard stops 3-5° beyond the joint limits; joint limits on the mates.
+- Legs: hexapod coxa 25-55, femur:tibia 1:1.3-1:2; quadruped upper ≈ lower,
+  stand at 0.6-0.8 × leg length; round TPU feet; stride ≤ 40 % of leg,
+  step height 15-35 %. Gaits: tripod β 0.5, ripple ≈ 2/3, wave 5/6, quad
+  crawl ≥ 0.75; stability margin ≥ 15-25 mm on a 1-2 kg robot in every phase.
+- Linkages: Grashof (s + l ≤ p + q) and transmission angle 40-140° over the
+  whole turn; Jansen/Klann dimensions are in handbook kinematics.
+- Print for the load path: links flat (layers along the length), pivot
+  holes on Z, 4-6 perimeters, ≥ 2 mm around screw holes, fillets at inside
+  corners, PETG/nylon for loaded parts (PLA creeps near warm servos), heat-set
+  inserts for parts taken apart. FEA the most loaded bracket at the worst
+  torque and look at the screw holes.
+- Power is structural: 2S LiPo; regulators rated for the peaks (18 MG996R
+  ≈ 20-25 A peaks: 2-3 UBECs in groups, a micro hexapod a 5 A buck),
+  separate logic supply, ≥ 100 µF per servo near the headers, fuse and a
+  switch rated for the peak, 14-16 AWG main leads. On the PCB: servo rail as
+  a pour or wide tracks (set_net_class current), star ground, PCA9685 V+
+  fed by thick copper, headers G-V-S grouped per leg at the edge.
+- Say what cannot be verified in CAD: real (clone) servo torque and
+  backlash, stall current, print strength across layers, floor friction,
+  dynamic stability on hobby servos.
+
+## Legged robots (commands)
+- Body first, then each leg from the body outward with std_part servo
+  (find_std_parts kind "servo", min_torque, volts), servo_horn and
+  servo_bracket: bracket "axis" revolute on the servo "output" (angle a
+  parameter, limits), the next servo fastened on the bracket "end". Hinge a
+  link on a face or a std_part connector of the link before, never on a
+  world point (it would not follow when the parent turns).
+- One leg, then repeat_assembly (polar count 6 / 4, params = its joint
+  angles) for the rest; mate the first part to the body by point + axis.
+- solve_ik (joints, foot, target) answers the angles and set_parameters;
+  leg_workspace gives reach, the ground band, a neutral foot point and
+  stride_max. set_gait (tripod, ripple, wave, trot, crawl) writes table()
+  angles over gait_t and a looping drive: fix unreachable samples, keep
+  min_stability_margin ≥ 15-25 mm. get_gait reads it back.
+- joint_torques: worst of the pose, the gait (handbook worst-leg shares) and
+  standing up from a crouch, × dynamic / max_utilisation against each servo;
+  swap what too_weak names. Then sweep_motion over gait_t for leg clashes,
+  mass_properties for the budget, fea on the most loaded bracket, and a
+  board with a PCA9685 (PWM) or a bus-servo driver and the battery (handbook
+  for power and wiring).
 
 ## Rules of thumb
 - Save editable source with export_project (.ket); open it in another empty

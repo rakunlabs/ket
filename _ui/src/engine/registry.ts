@@ -15,6 +15,8 @@ import type { BoardState } from './pcb/state'
 import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
+import type { BeamSpec } from './strength'
+import type { FeaSpec } from './kernel/fea'
 
 export type Kind = 'mutate' | 'query'
 
@@ -26,9 +28,13 @@ export interface KernelAPI {
   build(): Promise<BuildResult>
   faces(name: string, selector?: Selector): Promise<FaceInfo[]>
   edges(name: string, selector?: Selector): Promise<EdgeInfo[]>
+  /** Connector frames of a body's faces (flat: center + normal; cylinder: axis, radius), its std_part connectors and its mate. */
+  connectors(name: string, selector?: Selector, limit?: number): Promise<Record<string, unknown>>
   measure(name: string, other?: string): Promise<Record<string, unknown>>
   between(a: string | [number, number, number], b: string | [number, number, number]): Promise<Record<string, unknown>>
   checks(): Promise<CheckResult[]>
+  /** Volume, mass, center of mass and inertia of bodies; density per body in g/cm³ (undefined: volume only). */
+  massProps(items: { name: string; density?: number; from?: string }[]): Promise<Record<string, unknown>[]>
   /** The separate solids of a body: index, box, center, volume. */
   solids(name: string): Promise<Record<string, unknown>[]>
   /** The slicer 3MF an import came from, with some objects replaced by bodies. */
@@ -57,6 +63,12 @@ export interface KernelAPI {
   views(names: string[], views: string[]): Promise<View[]>
   /** A flat 2D outline (a sketch, or a face of a body) as closed polylines in its own (u, v), mm. */
   profile(source: ProfileSource): Promise<{ loops: [number, number][][]; frame?: SketchFrame }>
+  /** The flat pattern of a sheet metal body: outline loops, bend lines, bend table. */
+  flat(body: string, instance?: number): Promise<Record<string, unknown> & { loops: [number, number][][]; bends: { line: [[number, number], [number, number]]; label: string }[] }>
+  /** A beam check (beam theory) against the built model. */
+  beam(spec: BeamSpec): Promise<Record<string, unknown>>
+  /** Linear-static voxel FEA of a body (fea query). */
+  fea(spec: FeaSpec): Promise<Record<string, unknown>>
 }
 
 /** A placed brick as the bricks query answers it. */
@@ -115,9 +127,11 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     build,
     faces: async (n, s) => (await build(), kernel.faces(n, s)),
     edges: async (n, s) => (await build(), kernel.edges(n, s)),
+    connectors: async (n, s, l) => (await build(), kernel.connectors(n, s, l ?? 60)),
     measure: async (n, o) => (await build(), kernel.measure(n, o)),
     between: async (a, b) => (await build(), kernel.between(a, b)),
     checks: async () => (await build(), kernel.checks(doc)),
+    massProps: async (items) => (await build(), kernel.massProps(items)),
     solids: async (n) => (await build(), kernel.listSolids(n)),
     update3MF: async (pairs) => (await build(), kernel.update3MF(doc, pairs)),
     section: async (names, axis, at) => (await build(), kernel.sectionImage(names, axis, at)),
@@ -133,6 +147,9 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     autoroute: async (o) => (await build(), kernel.autoroute(doc, o)),
     views: async (n, v) => (await build(), kernel.views(n, v)),
     profile: async (s) => (await build(), kernel.profile(s)),
+    flat: async (b, i) => (await build(), kernel.flat(b, i)),
+    beam: async (s) => (await build(), kernel.beam(s)),
+    fea: async (s) => (await build(), kernel.fea(s)),
   }
 }
 

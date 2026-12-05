@@ -220,6 +220,18 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   tapped), heat-set insert bosses, threads, draft, snap fits, assembly
   instances (one STEP product per body), parameter configurations, and
   printability checks (`overhang`, `min_wall`).
+- **Machines and assemblies**: standard parts with catalogue sizes
+  (`std_part`: ball and linear bearings, T-slot extrusion, rods, nuts,
+  washers, screws, bolts; `find_std_parts` picks by fit), mates that place
+  a body by connectors (flat faces, cylinder axes, named part connectors;
+  `list_connectors` to verify) and a mechanical parts list (`get_bom`).
+- **Legged robots**: servos as standard parts (SG90 … CLS6336HV, STS3215,
+  LX-16A, Dynamixel XL430/XL330 with datasheet torque, speed and current),
+  horns and U-brackets; `repeat_assembly` copies a leg around the body,
+  `solve_ik` / `leg_workspace` for the reach, `set_gait` (tripod, ripple,
+  wave, trot, crawl) drives the joint mates with `table()` curves so Play
+  walks, with support polygon and stability margin, and `joint_torques` sizes
+  the servos (gait, stand-up from a crouch, utilisation of stall).
 - **Drawings**: hidden-line views with dimensions as SVG, PDF or DXF.
 - **Electrical rules**: pin intent from datasheets (`set_pin_rules`) and
   `run_erc` for driver conflicts, no-connects and required pins.

@@ -32,23 +32,23 @@ const textureMap = z
   .refine((m) => !!m.pattern !== !!m.image, 'give either pattern or image')
 
 const PRESETS: Record<string, Omit<Material, 'name'>> = {
-  aluminum: { color: '#c7c9cc', metalness: 0.9, roughness: 0.38, uv: { projection: 'box', scale: 6 }, maps: { roughness: { pattern: 'noise', strength: 0.15 }, normal: { pattern: 'noise', strength: 0.05 } } },
-  aluminum_dark: { color: '#3b3d42', metalness: 0.85, roughness: 0.42, uv: { projection: 'box', scale: 6 }, maps: { roughness: { pattern: 'noise', strength: 0.15 }, normal: { pattern: 'noise', strength: 0.05 } } },
-  brushed_steel: { color: '#b9bbbe', metalness: 1, roughness: 0.32, uv: { projection: 'box', scale: 20 }, maps: { normal: { pattern: 'brushed', strength: 0.25 }, roughness: { pattern: 'brushed', strength: 0.3 } } },
-  chrome: { color: '#e8e8ea', metalness: 1, roughness: 0.06 },
-  gold: { color: '#d4a640', metalness: 1, roughness: 0.25 },
-  brass: { color: '#c9a45a', metalness: 1, roughness: 0.3, uv: { projection: 'box', scale: 10 }, maps: { roughness: { pattern: 'scratches', strength: 0.3 } } },
-  copper: { color: '#c27a52', metalness: 1, roughness: 0.3 },
-  cast_iron: { color: '#3d3c3a', metalness: 0.7, roughness: 0.75, uv: { projection: 'box', scale: 4 }, maps: { normal: { pattern: 'noise', strength: 0.6 }, ao: { pattern: 'noise', strength: 0.4 }, roughness: { pattern: 'noise', strength: 0.3 } } },
+  aluminum: { density: 2.7, color: '#c7c9cc', metalness: 0.9, roughness: 0.38, uv: { projection: 'box', scale: 6 }, maps: { roughness: { pattern: 'noise', strength: 0.15 }, normal: { pattern: 'noise', strength: 0.05 } } },
+  aluminum_dark: { density: 2.7, color: '#3b3d42', metalness: 0.85, roughness: 0.42, uv: { projection: 'box', scale: 6 }, maps: { roughness: { pattern: 'noise', strength: 0.15 }, normal: { pattern: 'noise', strength: 0.05 } } },
+  brushed_steel: { density: 7.85, color: '#b9bbbe', metalness: 1, roughness: 0.32, uv: { projection: 'box', scale: 20 }, maps: { normal: { pattern: 'brushed', strength: 0.25 }, roughness: { pattern: 'brushed', strength: 0.3 } } },
+  chrome: { density: 7.85, color: '#e8e8ea', metalness: 1, roughness: 0.06 },
+  gold: { density: 19.3, color: '#d4a640', metalness: 1, roughness: 0.25 },
+  brass: { density: 8.5, color: '#c9a45a', metalness: 1, roughness: 0.3, uv: { projection: 'box', scale: 10 }, maps: { roughness: { pattern: 'scratches', strength: 0.3 } } },
+  copper: { density: 8.96, color: '#c27a52', metalness: 1, roughness: 0.3 },
+  cast_iron: { density: 7.2, color: '#3d3c3a', metalness: 0.7, roughness: 0.75, uv: { projection: 'box', scale: 4 }, maps: { normal: { pattern: 'noise', strength: 0.6 }, ao: { pattern: 'noise', strength: 0.4 }, roughness: { pattern: 'noise', strength: 0.3 } } },
   painted_metal: { color: '#1f3b2d', metalness: 0.3, roughness: 0.45, clearcoat: 0.4 },
   plastic_matte: { color: '#2b2b2b', metalness: 0, roughness: 0.8, uv: { projection: 'box', scale: 3 }, maps: { normal: { pattern: 'noise', strength: 0.15 } } },
   plastic_glossy: { color: '#d8d8d8', metalness: 0, roughness: 0.2, clearcoat: 0.6 },
-  rubber: { color: '#1e1e1e', metalness: 0, roughness: 0.95 },
-  glass: { color: '#dfe8ec', metalness: 0, roughness: 0.03, opacity: 0.25, clearcoat: 1 },
+  rubber: { density: 1.2, color: '#1e1e1e', metalness: 0, roughness: 0.95 },
+  glass: { density: 2.5, color: '#dfe8ec', metalness: 0, roughness: 0.03, opacity: 0.25, clearcoat: 1 },
   screen: { color: '#0b0f17', metalness: 0, roughness: 0.08, clearcoat: 1, emissive: 0.15 },
-  wood: { color: '#a8743f', metalness: 0, roughness: 0.6, uv: { projection: 'box', scale: 40 }, maps: { albedo: { pattern: 'wood', color2: '#6e4522', strength: 0.8 }, normal: { pattern: 'wood', strength: 0.2 } } },
+  wood: { density: 0.6, color: '#a8743f', metalness: 0, roughness: 0.6, uv: { projection: 'box', scale: 40 }, maps: { albedo: { pattern: 'wood', color2: '#6e4522', strength: 0.8 }, normal: { pattern: 'wood', strength: 0.2 } } },
   leather: { color: '#5a3a26', metalness: 0, roughness: 0.7, uv: { projection: 'box', scale: 8 }, maps: { normal: { pattern: 'leather', strength: 0.5 }, ao: { pattern: 'leather', strength: 0.3 } } },
-  knurled_steel: { color: '#a9abae', metalness: 1, roughness: 0.4, uv: { projection: 'cylindrical', axis: 'Z', scale: 3 }, maps: { normal: { pattern: 'knurl', strength: 0.8 }, ao: { pattern: 'knurl', strength: 0.4 } } },
+  knurled_steel: { density: 7.85, color: '#a9abae', metalness: 1, roughness: 0.4, uv: { projection: 'cylindrical', axis: 'Z', scale: 3 }, maps: { normal: { pattern: 'knurl', strength: 0.8 }, ao: { pattern: 'knurl', strength: 0.4 } } },
 }
 
 export const PRESET_NAMES = Object.keys(PRESETS)
@@ -58,7 +58,7 @@ define({
   group: 'appearance',
   kind: 'mutate',
   description:
-    'Create or change a PBR material (display only: geometry, exports and checks do not change), then give it to bodies with assign_material. Start from a preset (aluminum, brushed_steel, chrome, glass, rubber, wood, screen, ...) and override fields. color is the base color (albedo); metalness 0 plastic .. 1 metal; roughness 0 mirror .. 1 matte; emissive makes it glow (screens, LEDs); clearcoat adds a lacquer layer. maps add surface detail from tileable procedural patterns or images: albedo (color variation), normal (fake small bumps, scratches, grain), roughness, metallic, ao (darkens crevices), displacement (moves the displayed surface; real relief that must print belongs in geometry). uv says how maps wrap around the body: box (any shape), planar or cylindrical along an axis, scale = tile size in mm.',
+    'Create or change a PBR material (display only: geometry and exports do not change; density, when set, gives bodies a mass for mass_properties and mass checks), then give it to bodies with assign_material. Start from a preset (aluminum, brushed_steel, chrome, glass, rubber, wood, screen, ...) and override fields. color is the base color (albedo); metalness 0 plastic .. 1 metal; roughness 0 mirror .. 1 matte; emissive makes it glow (screens, LEDs); clearcoat adds a lacquer layer. maps add surface detail from tileable procedural patterns or images: albedo (color variation), normal (fake small bumps, scratches, grain), roughness, metallic, ao (darkens crevices), displacement (moves the displayed surface; real relief that must print belongs in geometry). uv says how maps wrap around the body: box (any shape), planar or cylindrical along an axis, scale = tile size in mm.',
   args: z.object({
     name: ident.describe('Material name, e.g. "case_alu"'),
     preset: z.enum(PRESET_NAMES as [string, ...string[]]).optional().describe('Start from these values; the other fields override them'),
@@ -68,6 +68,7 @@ define({
     opacity: z.number().min(0.05).max(1).optional(),
     emissive: unit.optional().describe('Glow, as a fraction of the color'),
     clearcoat: unit.optional(),
+    density: z.number().positive().max(25).optional().describe('g/cm³, for mass: PLA 1.24, PETG 1.27, ABS 1.04, nylon 1.14, aluminium 2.70, steel 7.85, brass 8.5, oak 0.75. Presets for metals and wood set one'),
     uv: z
       .object({
         projection: z.enum(['box', 'planar', 'cylindrical']),

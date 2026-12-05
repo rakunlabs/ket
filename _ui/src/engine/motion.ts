@@ -7,9 +7,11 @@
 // from their features; other bodies from motion joints. Physics bodies are
 // listed for the simulator.
 
-import { type Doc, type Joint, bodies, effectiveParameters } from './doc'
-import { evaluate, num, resolveParameters } from './expr'
+import { type Doc, type Expr, type Joint, type Parameter, bodies, effectiveParameters } from './doc'
+import { evaluate, namesIn, num, resolveParameters } from './expr'
 import { type GearState, GearError, gearStates } from './gears'
+import { type LinkModel, linkMotion } from './linkage'
+import { type MateInfo, type MateKind, JOINT_DOF, jointLimits, limitProblems } from './mates'
 import { beltStates, camStates, genevaAngle, genevaStates } from './mechanisms'
 import { dot3 as dot, sub3 as sub } from './vec3'
 
@@ -24,7 +26,9 @@ export type V3 = [number, number, number]
 export type Curve =
   | { kind: 'table'; period: number; values: number[]; rate: number; at: number }
   | { kind: 'geneva'; slots: number; k: number; rate: number; at: number }
-  | { kind: 'expr'; expr: string; param: string; vars: Record<string, number>; rate: number; at: number }
+  | { kind: 'expr'; expr: string; param: string; vars: Record<string, number>; rate: number; at: number; defs?: Parameter[] }
+  /** Values at from, from + step, ... (linear between); with period it repeats, adding drift each period (a link that turns all the way round), else it holds its end values. */
+  | { kind: 'samples'; from: number; step: number; values: number[]; period?: number; drift?: number; rate: number; at: number }
 
 export interface BodyMotion {
   body: string
@@ -36,8 +40,38 @@ export interface BodyMotion {
   curve?: Curve
   /** Also turns about this axis (a planet around its sun), degrees per unit, applied after the own motion. */
   orbit?: { axis: V3; origin: V3; rate: number }
+  /** Then moves with this motion too (a mated body riding on the body it is mated to, or the slide of a cylindrical mate), applied after the own motion and orbit. */
+  then?: BodyMotion
   /** Where it came from. */
-  from: 'gear' | 'joint' | 'cam' | 'geneva' | 'belt'
+  from: 'gear' | 'joint' | 'cam' | 'geneva' | 'belt' | 'mate'
+}
+
+/** A mate as get_mates and get_motion report it. */
+export interface MateRow {
+  body: string
+  to: string
+  kind: MateKind
+  /** The fixed connector: hinge line (revolute, cylindrical) or slide direction (slider), world coordinates as built. */
+  axis: V3
+  origin: V3
+  /** Values as built: degrees and mm. */
+  angle: number
+  offset: number
+  /** Degrees of freedom the mate leaves (0 = placement only). */
+  dof: number
+  limits?: { angle?: [number, number]; offset?: [number, number] }
+  /** Joint value follows the driven parameter. */
+  driven: boolean
+  /** The body moves in Play (its own joint and / or the body it is mated to). */
+  moves: boolean
+  /** The moving body it rides on, when it does. */
+  rides_on?: string
+  /** Values of the driven parameter where the joint stays within its limits (null = no end). */
+  param_range?: [number | null, number | null]
+  /** A solve mate of a closed loop: its value is solved from the driven one (Play follows the solve). */
+  solved?: boolean
+  /** A close joint: the body it closes the loop on. */
+  closes_on?: string
 }
 
 export interface MotionPlan {
@@ -51,6 +85,12 @@ export interface MotionPlan {
   physics: { name: string; density: number; friction: number; restitution: number; velocity: V3; spin: V3 }[]
   gravity: number
   floor: boolean
+  /** Every mate: kind, bodies, axis, value, limits and whether it moves. */
+  mates: MateRow[]
+  /** Values of the driven parameter where every joint mate stays within its limits; Play bounces in it and sweep_motion sweeps it by default. */
+  joint_range?: [number, number]
+  /** Closed loops (solve / close mates): the model solve_linkage samples. */
+  links?: LinkModel
   problems: string[]
 }
 
@@ -70,8 +110,28 @@ function curveValue(c: Curve, x: number): number {
     }
     case 'geneva':
       return genevaAngle(c.slots, c.k, x)
-    case 'expr':
-      return evaluate(c.expr, (n) => (n === c.param ? x : c.vars[n]))
+    case 'samples': {
+      let u = x - c.from
+      let add = 0
+      if (c.period) {
+        const k = Math.floor(u / c.period)
+        u -= k * c.period
+        add = k * (c.drift ?? 0)
+      }
+      const n = c.values.length
+      const p = Math.max(0, Math.min(n - 1, u / c.step))
+      const i = Math.min(n - 2, Math.floor(p))
+      if (n < 2) return (c.values[0] ?? 0) + add
+      const f = p - i
+      return c.values[i] * (1 - f) + c.values[i + 1] * f + add
+    }
+    case 'expr': {
+      if (!c.defs?.length) return evaluate(c.expr, (n) => (n === c.param ? x : c.vars[n]))
+      // Parameters derived from the driven one follow it.
+      const outer = (n: string) => (n === c.param ? x : c.vars[n])
+      const derived = resolveParameters(c.defs, outer)
+      return evaluate(c.expr, (n) => derived.get(n) ?? outer(n))
+    }
   }
 }
 
@@ -86,7 +146,7 @@ export function amountOf(mv: BodyMotion, d: number): number {
   }
 }
 
-/** The parameter that drives the model: the motion drive, or the first gear's (or mechanism's) rotation parameter. */
+/** The parameter that drives the model: the motion drive, or the first gear's (or mechanism's, or joint mate's) rotation parameter. */
 function driveParam(doc: Doc): string | undefined {
   if (doc.motion?.drive?.param) return doc.motion.drive.param
   const isName = (e: unknown) => typeof e === 'string' && /^[A-Za-z_]\w*$/.test(e.trim())
@@ -95,10 +155,141 @@ function driveParam(doc: Doc): string | undefined {
     if (f.type === 'cam' && isName(f.rotation)) return (f.rotation as string).trim()
     if (f.type === 'geneva' && f.part === 'drive' && isName(f.angle)) return (f.angle as string).trim()
   }
+  for (const f of doc.features) {
+    if (!('mate' in f) || !f.mate || f.mate.solve) continue
+    const d = JOINT_DOF[f.mate.kind]
+    if (d.rotate && isName(f.mate.angle)) return (f.mate.angle as string).trim()
+    if (d.slide && isName(f.mate.offset)) return (f.mate.offset as string).trim()
+  }
   return undefined
 }
 
-export function motionPlan(doc: Doc, params: Map<string, number>): MotionPlan {
+/** Parameters whose value follows param (directly or through others). */
+function dependents(doc: Doc, param: string): Set<string> {
+  const ps = effectiveParameters(doc)
+  const out = new Set<string>([param])
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const p of ps) {
+      if (out.has(p.name) || typeof p.expr !== 'string') continue
+      if (namesIn(p.expr).some((n) => out.has(n))) {
+        out.add(p.name)
+        changed = true
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Motions of mated bodies: a revolute / cylindrical mate whose angle (a
+ * slider / cylindrical whose offset) follows the driven parameter turns
+ * (slides) about the fixed connector's axis as built; a body mated to a
+ * moving body moves with it too. Mates come in feature order, so the body
+ * mated to is done first and chains compose.
+ */
+function mateMotions(doc: Doc, params: Map<string, number>, plan: MotionPlan, infos: MateInfo[], byBody: Map<string, BodyMotion>, visible: Set<string>, final: boolean, solved = new Map<string, Curve>()) {
+  const param = plan.param
+  const deps = param ? dependents(doc, param) : new Set<string>()
+  const ps = effectiveParameters(doc)
+  const defs = ps.filter((p) => deps.has(p.name) && p.name !== param)
+  const vars = Object.fromEntries([...params].filter(([k]) => !deps.has(k)))
+  const follows = (e: Expr | undefined) => typeof e === 'string' && namesIn(e).some((n) => deps.has(n))
+  const feats = new Map(doc.features.map((f) => [f.name, f]))
+  const rows: MateRow[] = []
+  for (const info of infos) {
+    const f = feats.get(info.body)
+    const m = f && 'mate' in f ? f.mate : undefined
+    if (!m) continue
+    const dof = JOINT_DOF[m.kind]
+    const lim = jointLimits(m)
+    const turns = !!param && !m.solve && dof.rotate && follows(m.angle)
+    const slides = !!param && !m.solve && dof.slide && follows(m.offset)
+    if (final && param && !dof.dof && (follows(m.angle) || follows(m.offset))) plan.problems.push(`mate on "${info.body}" is ${m.kind}: its ${follows(m.angle) ? 'angle' : 'offset'} follows ${param}, but a ${m.kind} mate is a placement, not a joint, so Play does not move it; use kind revolute (angle), slider (offset) or cylindrical (both)`)
+    let own: BodyMotion | undefined
+    const curve = (e: Expr): Curve => ({ kind: 'expr', expr: String(e), param: param!, vars, rate: 1, at: plan.base, ...(defs.length ? { defs } : {}) })
+    if (turns) own = { body: info.body, kind: 'rotate', axis: info.axis, origin: info.origin, rate: 0, curve: curve(m.angle!), from: 'mate' }
+    // A solve mate of a closed loop: its value follows the loop solve.
+    const sc = m.solve ? solved.get(info.body) : undefined
+    if (sc) own = { body: info.body, kind: m.kind === 'slider' ? 'slide' : 'rotate', axis: info.axis, origin: info.origin, rate: 0, curve: sc, from: 'mate' }
+    if (slides) {
+      const s: BodyMotion = { body: info.body, kind: 'slide', axis: info.axis, origin: info.origin, rate: 0, curve: curve(m.offset!), from: 'mate' }
+      own = own ? { ...own, then: s } : s
+    }
+    const existing = byBody.get(info.body)
+    const parent = byBody.get(info.to)
+    if (existing && existing.from !== 'mate') {
+      if (final && (own || parent)) plan.problems.push(`"${info.body}" moves by its ${existing.from}; that motion replaces the motion of its ${m.kind} mate`)
+    } else if (visible.has(info.body)) {
+      let mv: BodyMotion | undefined = own
+      if (parent) mv = mv ? appendThen(mv, parent) : { ...parent, body: info.body, from: 'mate' }
+      if (mv) byBody.set(info.body, mv)
+      else byBody.delete(info.body)
+    }
+    if (!final) continue
+    const row: MateRow = {
+      body: info.body,
+      to: info.to,
+      kind: m.kind,
+      axis: info.axis.map(r6) as V3,
+      origin: info.origin.map(r6) as V3,
+      angle: r6(info.angle),
+      offset: r6(info.offset),
+      dof: dof.dof,
+      ...(lim.angle || lim.offset ? { limits: lim } : {}),
+      driven: turns || slides || !!sc,
+      ...(m.solve ? { solved: true } : {}),
+      ...(m.close ? { closes_on: m.close.to } : {}),
+      moves: byBody.get(info.body)?.from === 'mate' || (!!existing && existing.from !== 'mate'),
+      ...(parent ? { rides_on: info.to } : {}),
+    }
+    if (!sc) for (const p of limitProblems(m, info.angle, info.offset, `"${info.body}": `)) plan.problems.push(`${p}; change ${turns || slides ? param : 'its angle / offset'} or the limits`)
+    // Where the driven parameter keeps the joint within its limits (linear expressions).
+    if (param && (turns || slides)) {
+      let range: [number, number] = [-Infinity, Infinity]
+      let nonlinear = false
+      const fit = (e: Expr, l: [number, number] | undefined) => {
+        if (!l) return
+        const c = curve(e)
+        const v = (x: number) => curveValue(c, x)
+        const b = plan.base
+        try {
+          const f0 = v(b)
+          const rate = v(b + 1) - f0
+          if (Math.abs(v(b + 37) - f0 - 37 * rate) > 1e-6 || Math.abs(v(b - 53) - f0 + 53 * rate) > 1e-6) {
+            nonlinear = true
+            return
+          }
+          if (Math.abs(rate) < 1e-12) return
+          const a = b + (l[0] - f0) / rate
+          const z = b + (l[1] - f0) / rate
+          range = [Math.max(range[0], Math.min(a, z)), Math.min(range[1], Math.max(a, z))]
+        } catch {
+          nonlinear = true
+        }
+      }
+      if (turns) fit(m.angle!, lim.angle)
+      if (slides) fit(m.offset!, lim.offset)
+      if (nonlinear) plan.problems.push(`"${info.body}": its ${m.kind} value is not linear in ${param}, so its limits are checked only at the current value`)
+      if (range[0] > -Infinity || range[1] < Infinity) {
+        row.param_range = [Number.isFinite(range[0]) ? r6(range[0]) : null, Number.isFinite(range[1]) ? r6(range[1]) : null]
+        const j = plan.joint_range ?? [-Infinity, Infinity]
+        plan.joint_range = [Math.max(j[0], range[0]), Math.min(j[1], range[1])]
+      }
+    }
+    rows.push(row)
+  }
+  if (final) plan.mates = rows
+}
+
+/** mv, then also outer (a parent's motion) after it. */
+function appendThen(mv: BodyMotion, outer: BodyMotion): BodyMotion {
+  return { ...mv, then: mv.then ? appendThen(mv.then, outer) : outer }
+}
+
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6 || 0
+
+export function motionPlan(doc: Doc, params: Map<string, number>, mates: MateInfo[] = [], links?: LinkModel): MotionPlan {
   const problems: string[] = []
   const m = doc.motion ?? {}
   const param = driveParam(doc)
@@ -112,6 +303,7 @@ export function motionPlan(doc: Doc, params: Map<string, number>): MotionPlan {
     physics: [],
     gravity: m.physics?.gravity ?? 9810,
     floor: m.physics?.floor ?? true,
+    mates: [],
     problems,
   }
   const visible = new Set(bodies(doc).map((f) => f.name))
@@ -207,6 +399,19 @@ export function motionPlan(doc: Doc, params: Map<string, number>): MotionPlan {
     }
   }
 
+  // Closed loops: the solve mates follow the driven parameter through the loop solve.
+  const solved = new Map<string, Curve>()
+  if (links) plan.links = links
+  if (links && param) {
+    const lm = linkMotion(links, param, plan.base, m.drive?.range)
+    for (const [body, c] of lm.curves) solved.set(body, c)
+    problems.push(...lm.problems)
+    if (lm.range && !plan.range) {
+      plan.range = lm.range
+      if (!m.drive?.mode) plan.mode = 'bounce'
+    }
+  } else if (links && !param) problems.push('the closed loop has no driven parameter: make the driving joint\'s angle (offset) a parameter, e.g. angle: "crank"')
+
   const resolvePending = (final: boolean) => {
     for (const j of [...pending]) {
       if (j.kind === 'follow') {
@@ -248,6 +453,7 @@ export function motionPlan(doc: Doc, params: Map<string, number>): MotionPlan {
   // followers, follow joints. Repeat so chains resolve in any order.
   const belts = beltStates(doc, params)
   for (let round = 0; round < 6; round++) {
+    mateMotions(doc, params, plan, mates, byBody, visible, false, solved)
     resolvePending(false)
     for (const [, g] of genevas) {
       if (g instanceof Error || byBody.has(g.wheel) || !visible.has(g.wheel)) continue
@@ -280,6 +486,22 @@ export function motionPlan(doc: Doc, params: Map<string, number>): MotionPlan {
     }
   }
   resolvePending(true)
+  mateMotions(doc, params, plan, mates, byBody, visible, true, solved)
+  if (plan.joint_range) {
+    const [lo, hi] = plan.joint_range
+    if (lo > hi) {
+      problems.push(`no value of ${param} keeps every joint mate within its limits (they need ${param} ≥ ${r6(lo)} and ≤ ${r6(hi)}); widen the limits`)
+      delete plan.joint_range
+    } else {
+      plan.joint_range = [r6(lo), r6(hi)]
+      if (plan.base < lo - 1e-9 || plan.base > hi + 1e-9) problems.push(`${param} = ${r6(plan.base)} puts a joint mate outside its limits; within them ${param} runs ${r6(lo)}..${r6(hi)}`)
+      // Play stays within the limits unless the drive gives its own range.
+      if (!plan.range && Number.isFinite(lo) && Number.isFinite(hi)) {
+        plan.range = [r6(lo), r6(hi)]
+        if (!m.drive?.mode) plan.mode = 'bounce'
+      }
+    }
+  }
   plan.moves = [...byBody.values()]
 
   for (const b of m.physics?.bodies ?? []) {

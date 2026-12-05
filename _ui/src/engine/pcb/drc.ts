@@ -8,6 +8,8 @@ import { type Poly, distPointSeg, distPolyPoly, distSegPoly, distSegSeg, inside,
 import { area, circle, difference, inRegion, intersect, offset, overlaps, stroke } from './poly'
 import { boardDrills } from './drills'
 import { lengthViolations } from './lengths'
+import { creepageViolations } from './creepage'
+import { ipcSpacing, isOuterLayer, layerCopperUm, minTraceWidth, spacingColumn, traceCurrent, DEFAULT_TEMP_RISE } from './current'
 import type { Teardrop } from './teardrops'
 import type { ZoneFill } from './zones'
 
@@ -292,6 +294,34 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       checkEdge(`track ${ti + 1}`, a, c, t.width / 2)
     }
   })
+  // Current capacity: the narrowest track of each net and layer against the IPC-2221 minimum.
+  const narrowest = new Map<string, { ti: number; t: Pcb['tracks'][number] }>()
+  pcb.tracks.forEach((t, ti) => {
+    if (!b.netClass.get(t.net)?.current) return
+    const key = `${t.net}|${t.layer}`
+    const old = narrowest.get(key)
+    if (!old || t.width < old.t.width) narrowest.set(key, { ti, t })
+  })
+  for (const { ti, t } of narrowest.values()) {
+    const cls = b.netClass.get(t.net)!
+    const rise = cls.temp_rise ?? DEFAULT_TEMP_RISE
+    const um = layerCopperUm(pcb, t.layer)
+    const external = isOuterLayer(t.layer)
+    const need = minTraceWidth(cls.current!, rise, um, external)
+    if (t.width < need - 1e-3) {
+      const carries = traceCurrent(t.width, rise, um, external)
+      const wide = Math.ceil(need * 100) / 100
+      out.push({
+        rule: 'current_capacity',
+        message: `track ${ti + 1} (${t.net}, class ${cls.name}) on ${t.layer} is ${f(t.width)} mm wide and carries about ${carries.toFixed(2)} A at ΔT ${rise} °C in ${um} µm ${external ? 'outer' : 'inner'} copper; ${cls.current} A needs ${f(need)} mm (IPC-2221)`,
+        at: t.points[0],
+        objects: [`track ${ti + 1}`, t.net],
+        measured: t.width,
+        required: need,
+        fix: `Widen ${t.net} on ${t.layer} to ${wide} mm or more with tidy_tracks width or set_net_class track (then re-route), or add a pour for the net. Narrower necks at fine-pitch pads are short; check the narrowest run.`,
+      })
+    }
+  }
   pcb.vias.forEach((v, vi) => {
     const c = { x: v.at[0], y: v.at[1] }
     checkEdge(`via ${vi + 1}`, c, c, v.diameter / 2)
@@ -348,8 +378,31 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
 
   const seen = new Set<string>()
   const refOf = (c: Cu) => (c.kind === 'pad' ? c.id.slice(0, c.id.indexOf('.')) : '')
+  // Voltage spacing (IPC-2221B Table 6-1) between nets whose classes give a voltage (unset = 0 V):
+  // on every layer both share, by the difference of their voltages; the strictest layer counts.
+  const coated = !!pcb.conformal_coating
+  const voltOf = (net?: string) => b.netClass.get(net ?? '')?.voltage ?? 0
+  const hvSpacing = (na: string | undefined, nb: string | undefined, la: string[], lb: string[]): { need: number; dv: number; layer: string; column: string } | undefined => {
+    const va = voltOf(na)
+    const vb = voltOf(nb)
+    if (!va && !vb) return undefined
+    const dv = Math.abs(va - vb)
+    let best: { need: number; dv: number; layer: string; column: string } | undefined
+    for (const l of la) {
+      if (!lb.includes(l)) continue
+      const column = spacingColumn(l, coated)
+      const need = ipcSpacing(dv, column)
+      if (!best || need > best.need) best = { need, dv, layer: l, column }
+    }
+    return best
+  }
+  const maxVolt = Math.max(0, ...[...b.classes.values()].map((c) => c.voltage ?? 0))
+  const hvReach = maxVolt ? Math.max(...(['B1', 'B2', 'B4', 'A6'] as const).map((c) => ipcSpacing(maxVolt, c))) : 0
+  const hvMessage = (s: { dv: number; layer: string; column: string }) =>
+    `IPC-2221B Table 6-1 spacing for ${s.dv} V on ${s.layer} (column ${s.column}); mains safety creepage/clearance (IEC 62368-1 and similar) usually needs more and must be checked by a human`
+  const hvFix = 'Move the copper apart (move_component, edit_copper, autoroute again), or add a slot in the board between the nets. Check the class voltages are the peak working voltages.'
   // Boxes, and a sort along x: a pair whose boxes are further apart than any clearance cannot clash.
-  const reach = Math.max(R.minClearance, ...[...b.classes.values()].map((c) => c.clearance)) + 0.01
+  const reach = Math.max(R.minClearance, hvReach, ...[...b.classes.values()].map((c) => c.clearance)) + 0.01
   const boxOf = (c: Cu): [number, number, number, number] => {
     if (c.poly) {
       const xs = c.poly.map((q) => q.x)
@@ -377,7 +430,9 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       // pattern; checking them against the board default only adds noise.
       if (x.kind === 'pad' && y.kind === 'pad' && refOf(x) === refOf(y) && !x.id.startsWith('teardrop')) continue
       if (!x.layers.some((l) => y.layers.includes(l))) continue
-      const need = Math.max(b.netClass.get(x.net ?? '')?.clearance ?? R.minClearance, b.netClass.get(y.net ?? '')?.clearance ?? R.minClearance, R.minClearance)
+      const base = Math.max(b.netClass.get(x.net ?? '')?.clearance ?? R.minClearance, b.netClass.get(y.net ?? '')?.clearance ?? R.minClearance, R.minClearance)
+      const hv = hvSpacing(x.net, y.net, x.layers, y.layers)
+      const need = Math.max(base, hv?.need ?? 0)
       const d = shapeDist(x, y)
       // 5 µm of tolerance absorbs rounding in footprints and router output.
       if (d < need - 0.005) {
@@ -385,14 +440,18 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
         if (seen.has(key)) continue
         seen.add(key)
         const where = x.kind === 'pad' ? x.poly![0] : x.kind === 'track' ? x.seg![0] : x.c!
+        const byVoltage = d > 0 && hv && hv.need > base
         out.push({
-          rule: d <= 0 ? 'short' : 'clearance',
+          rule: d <= 0 ? 'short' : byVoltage ? 'hv_clearance' : 'clearance',
           message:
             d <= 0
               ? `${x.id} (${x.net ?? 'no net'}) touches ${y.id} (${y.net ?? 'no net'}): short circuit`
-              : `${x.id} (${x.net ?? 'no net'}) is ${f(d)} mm from ${y.id} (${y.net ?? 'no net'}); needs ${f(need)}`,
+              : byVoltage
+                ? `${x.id} (${x.net ?? 'no net'}) is ${f(d)} mm from ${y.id} (${y.net ?? 'no net'}); needs ${f(need)}: ${hvMessage(hv)}`
+                : `${x.id} (${x.net ?? 'no net'}) is ${f(d)} mm from ${y.id} (${y.net ?? 'no net'}); needs ${f(need)}`,
           at: pt(where),
           objects: [x.id, y.id],
+          ...(byVoltage ? { measured: d, required: need, fix: hvFix } : {}),
         })
       }
     }
@@ -426,7 +485,9 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
     })
     for (const [ci, copper] of cu.entries()) {
       if (copper.net === z.net || !copper.layers.includes(z.layer) || !rings.length) continue
-      const need = Math.max(b.netClass.get(z.net)?.clearance ?? R.minClearance, b.netClass.get(copper.net ?? '')?.clearance ?? R.minClearance, R.minClearance)
+      const base = Math.max(b.netClass.get(z.net)?.clearance ?? R.minClearance, b.netClass.get(copper.net ?? '')?.clearance ?? R.minClearance, R.minClearance)
+      const hv = hvSpacing(z.net, copper.net, [z.layer], copper.layers)
+      const need = Math.max(base, hv?.need ?? 0)
       const cb = boxes[ci]
       const near = z.regions.filter((_, ri) => {
         const rb = regionBoxes[ri]
@@ -450,8 +511,17 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
               for (const [s0, s1] of segs) gap = Math.min(gap, distSegSeg(s0, s1, e[0], e[1]) - r)
             }
       }
-      if (gap < need - 0.005)
-        out.push({ rule: 'clearance', message: `zone ${z.index + 1} (${z.net}) is too close to ${copper.id} (${copper.net ?? 'no net'}); keep ${f(need)} mm`, objects: [`zone ${z.index + 1}`, copper.id], required: need, at: pt(copper.poly?.[0] ?? copper.seg?.[0] ?? copper.c!) })
+      if (gap < need - 0.005) {
+        const byVoltage = gap > 0 && hv && hv.need > base
+        out.push({
+          rule: byVoltage ? 'hv_clearance' : 'clearance',
+          message: `zone ${z.index + 1} (${z.net}) is too close to ${copper.id} (${copper.net ?? 'no net'}); keep ${f(need)} mm${byVoltage ? `: ${hvMessage(hv)}` : ''}`,
+          objects: [`zone ${z.index + 1}`, copper.id],
+          required: need,
+          at: pt(copper.poly?.[0] ?? copper.seg?.[0] ?? copper.c!),
+          ...(byVoltage ? { fix: `Refill the zone with a larger clearance (zone clearance ≥ ${f(need)} mm), or move the copper away. ${hvFix}` } : {}),
+        })
+      }
     }
   }
 
@@ -516,6 +586,7 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
   }
 
   out.push(...lengthViolations(pcb, b))
+  out.push(...creepageViolations(pcb, b, zones, drops))
 
   // Holes.
   const holes = drilled.map((h) => ({ ...h, c: h.at, npth: !h.plated }))

@@ -9,6 +9,7 @@ import { namesIn } from './expr'
 import { pruneLDrawFiles } from './ldraw-files'
 import { define } from './registry'
 import { checkDef, common, expr, featureName, featureRef, ident, placement, plane, profile, selector, vec2, vec3 } from './schema'
+import { mateSchema } from './mates'
 
 const replace = z
   .boolean()
@@ -48,7 +49,7 @@ export function compact<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T
 }
 
-function featureCommand<S extends z.ZodRawShape>(
+export function featureCommand<S extends z.ZodRawShape>(
   name: string,
   type: Feature['type'],
   description: string,
@@ -610,7 +611,7 @@ featureCommand(
 featureCommand(
   'transform',
   'transform',
-  'Move and/or rotate a copy of a feature; the original is consumed. align places the body by its bounding box instead of by hand-computed offsets: after rotate, the anchor point of its box (default the middle of the bottom) goes to align.to; translate is added after that. Use it to lay a part into a pocket ("center, center, min" at the pocket floor center) or stand it on the plate.',
+  'Move and/or rotate a copy of a feature; the original is consumed. align places the body by its bounding box instead of by hand-computed offsets: after rotate, the anchor point of its box (default the middle of the bottom) goes to align.to; translate is added after that. Use it to lay a part into a pocket ("center, center, min" at the pocket floor center) or stand it on the plate. mate places it by geometry instead: a connector on it (a face, a cylinder axis, a std_part connector) onto a connector of another body (fastened: on a face; concentric: shaft in a bore); list_connectors shows the frames and the result.',
   {
     target: featureRef,
     align: z
@@ -619,19 +620,21 @@ featureCommand(
         anchor: z.tuple([anchor, anchor, anchor]).optional().describe('Box point per axis X, Y, Z: min, center or max (default ["center", "center", "min"])'),
       })
       .optional(),
+    mate: mateSchema.optional(),
     ...placement,
   },
   [
     { name: 'lid_placed', target: 'lid', translate: [0, 0, 30], rotate: [180, 0, 0] },
     { name: 'queen_in_pocket', target: 'queen', rotate: [0, 90, 0], align: { to: ['pocket_x', 'pocket_y', 'floor_z + 0.2'] } },
+    { name: 'shaft_in', target: 'shaft', mate: { to: 'bearing_1', to_connector: { name: 'bore' }, connector: { face: { type: 'cylinder' } }, kind: 'concentric' } },
   ],
 )
 
 featureCommand(
   'instance',
   'instance',
-  'Place another copy of a body without consuming it: the second (third, ...) of the same part in an assembly, e.g. four identical feet, two hinges. The source stays a body where it is; the instance follows it whenever it changes (edit the source once). Each instance is its own body for checks, measure, explode, motion joints and export (STEP writes one named product per instance). For a pattern that becomes one merged body, use pattern instead.',
-  { of: featureRef.describe('The body to place again'), ...placement },
+  'Place another copy of a body without consuming it: the second (third, ...) of the same part in an assembly, e.g. four identical feet, two hinges. The source stays a body where it is; the instance follows it whenever it changes (edit the source once). Each instance is its own body for checks, measure, explode, motion joints and export (STEP writes one named product per instance). For a pattern that becomes one merged body, use pattern instead. mate places the copy by connectors (see transform).',
+  { of: featureRef.describe('The body to place again'), mate: mateSchema.optional(), ...placement },
   [{ name: 'foot_2', of: 'foot', translate: [60, 0, 0] }],
 )
 
@@ -863,6 +866,8 @@ define({
       if (typeof g.drive === 'string') g.drive = ren(g.drive)
       const at = g.attach as { to?: string } | undefined
       if (at && typeof at.to === 'string') g.attach = { ...at, to: ren(at.to) }
+      const mt = g.mate as { to?: string; close?: { to?: string } } | undefined
+      if (mt && typeof mt.to === 'string') g.mate = { ...mt, to: ren(mt.to), ...(mt.close && typeof mt.close.to === 'string' ? { close: { ...mt.close, to: ren(mt.close.to) } } : {}) }
       return g as unknown as Feature
     })
     // Sketches on a face of it follow the new name.
@@ -936,7 +941,7 @@ define({
   group: 'checks',
   kind: 'mutate',
   description:
-    'Add or replace (by name) design checks: requirements that run_checks verifies after every change. Write the requirements first, then model, then run_checks. Kinds: expr (boolean over parameters), min_distance (clearance between two bodies), no_overlap, inside (inner fits in outer with margin), volume (min/max), overhang (surface steeper than angle from vertical for the print direction, which needs support) and min_wall (walls thinner than min, found by sampling: approximate).',
+    'Add or replace (by name) design checks: requirements that run_checks verifies after every change. Write the requirements first, then model, then run_checks. Kinds: expr (boolean over parameters), min_distance (clearance between two bodies), no_overlap, inside (inner fits in outer with margin), volume (min/max), overhang (surface steeper than angle from vertical for the print direction, which needs support) and min_wall (walls thinner than min, found by sampling: approximate). beam: a beam-theory strength check (fields as beam_check). fea: a voxel FEA strength check of one body (fields as the fea query; a few seconds per run).',
   args: z.object({ checks: z.array(checkDef).min(1) }),
   examples: [
     {

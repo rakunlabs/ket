@@ -22,8 +22,8 @@ export interface DesignProblem {
   location?: { at: [number, number]; side?: 'top' | 'bottom' }
 }
 
-const commandsFor = (rule: string) => rule.startsWith('silk_') ? ['update_board_artwork', 'render_board', 'run_drc'] : ['outside_board', 'courtyard_overlap'].includes(rule) ? ['move_component', 'edit_copper', 'autoroute', 'run_drc'] : ['get_board', 'set_net_class', 'edit_copper', 'autoroute', 'run_drc']
-const checkObjects = (c: Check | undefined): string[] => !c ? [] : 'a' in c ? [c.a, c.b] : 'inner' in c ? [c.inner, c.outer] : 'target' in c ? [c.target] : []
+const commandsFor = (rule: string) => rule.startsWith('silk_') ? ['update_board_artwork', 'render_board', 'run_drc'] : ['outside_board', 'courtyard_overlap'].includes(rule) ? ['move_component', 'edit_copper', 'autoroute', 'run_drc'] : rule === 'current_capacity' ? ['trace_width', 'tidy_tracks', 'set_net_class', 'add_zone', 'run_drc'] : rule === 'hv_clearance' ? ['trace_width', 'move_component', 'edit_copper', 'autoroute', 'run_drc'] : rule === 'creepage' ? ['creepage', 'add_isolation_slot', 'move_component', 'edit_copper', 'run_drc'] : ['get_board', 'set_net_class', 'edit_copper', 'autoroute', 'run_drc']
+const checkObjects = (c: Check | undefined): string[] => !c ? [] : 'a' in c ? [c.a, c.b] : 'inner' in c ? [c.inner, c.outer] : 'target' in c && c.target ? [c.target] : []
 
 export async function designProblems(ctx: Ctx) {
   const build = await ctx.kernel.build()

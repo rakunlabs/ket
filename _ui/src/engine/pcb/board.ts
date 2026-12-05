@@ -28,6 +28,10 @@ export interface ResolvedBoard {
   artwork?: ResolvedArtwork[]
   /** Keep-out regions with their layers resolved (every copper layer when none were given). */
   keepouts: { name: string; polygon: Poly; layers: string[]; forbid: Set<'tracks' | 'vias' | 'pours' | 'parts'> }[]
+  /** The board is conformally coated (outer-layer voltage spacing uses IPC-2221 column A6). */
+  coated?: boolean
+  /** Copper thickness per layer (from the stackup), for current capacity. */
+  stackup?: Pcb['stackup']
 }
 
 
@@ -144,6 +148,17 @@ export function resolveBoard(doc: Doc, params: Map<string, number>, sketch: (nam
     }
   }
   if (outline.length && polyArea(outline) < 0) outline.reverse()
+  // Milled isolation slots: rounded-end cutouts (the router's 1 mm end mill leaves round ends).
+  for (const s of pcb.slots ?? []) {
+    const [ax, ay] = s.from
+    const [bx, by] = s.to
+    const a = Math.atan2(by - ay, bx - ax)
+    const r = s.width / 2
+    const ring: Poly = []
+    for (const [cx, cy, a0] of [[bx, by, a - Math.PI / 2], [ax, ay, a + Math.PI / 2]] as const)
+      for (let i = 0; i <= 8; i++) ring.push({ x: cx + r * Math.cos(a0 + (i / 8) * Math.PI), y: cy + r * Math.sin(a0 + (i / 8) * Math.PI) })
+    cutouts.push(ring)
+  }
 
   const classes = new Map<string, NetClass>([[DEFAULT_CLASS.name, DEFAULT_CLASS]])
   for (const c of pcb.classes) classes.set(c.name, c)
@@ -205,5 +220,7 @@ export function resolveBoard(doc: Doc, params: Map<string, number>, sketch: (nam
       layers: k.layers?.length ? k.layers : copperLayersOf(pcb.layers),
       forbid: new Set(k.forbid),
     })),
+    ...(pcb.conformal_coating ? { coated: true } : {}),
+    ...(pcb.stackup ? { stackup: pcb.stackup } : {}),
   }
 }
