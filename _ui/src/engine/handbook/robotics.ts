@@ -910,6 +910,88 @@ Real servo torque and backlash (clones), true stall current, print strength
 gait stability on hobby servos (needs a physical test or a simulator with
 servo models), whether "7.4 V" servos tolerate a full 8.4 V 2S pack.`,
   },
+  assembly: {
+    title: 'Making parts hold together (fastening, mounting, service access)',
+    text: `## Making parts hold together
+
+Every part in a robot is held by something, and the agent must be able to name
+what. A hole is half of a joint: it exists because a screw, pin, insert or
+standoff goes through it into something else. Sources: SolidWorks Hole Series
+and Onshape hole merge scope (one hole axis through several parts),
+bd_warehouse/build123d (ClearanceHole/TapHole/InsertHole store the axis and the
+fastener goes on it), DFA's "every part fully constrained" rule, Orinovate and
+CNC Kitchen insert/boss tables, hexapod build notes (R. Meisner 2026, MakeYourPet,
+Freenove) [assembly refs below].
+
+### The joint stack (one axis through every part)
+- Top part (the one the screw head bears on): clearance hole, counterbore or
+  countersink. M3 clearance 3.4–3.6 mm on FDM; socket head M3 needs Ø6 × 3.2 mm
+  counterbore.
+- Middle parts: clearance holes on the same axis.
+- Last part, choose one: heat-set insert (M3: Ø4.0 hole, 5.7 long, depth
+  insert + 1 mm, boss OD ≥ 8 mm, ≥ 3–4 perimeters), captive nut (M3 pocket
+  5.7–5.8 across flats, 2.6 deep), tapped/self-tap (0.9·d hole, engagement
+  ≥ 2·d, for rarely opened joints), or a through-bolt with washer + nyloc.
+- Screw length = stack thickness − 0.5…1 mm short of the blind end (insert),
+  or stack + nut height + 1 mm (through-bolt); round to a stocked length
+  (M3: 6, 8, 10, 12, 16, 20, 25, 30).
+- Same hole pattern in both parts comes from ONE source: in Ket, hole on the
+  first part, hole from: on the next ones, fasteners on the stack. Never draw
+  holes on one side only.
+- Torque M3 in plastic 0.3–0.5 N·m, always with a washer (halves bearing
+  pressure); inserts go on the side the screw pulls toward.
+
+### What holds what in a servo robot
+- Servo case: its 4 tab screws (MG996R M3 on 49.5 × 10 mm; SG90 M2 on 27.7)
+  into inserts/nuts in the bracket or plate it sits in, or clamped between
+  two plates with a pocket for the case. The plate that clamps it has those
+  tab holes; the bracket bolted to it has the horn's bolt circle.
+- Horn → link: 2–4 screws on the horn's hole circle (25T round horn:
+  M3/M2.5 on ≈ Ø14–20, check the actual horn) plus the centre screw into the
+  spline. Opposite side: a bearing (623/625/6800) on a shoulder bolt coaxial
+  with the output (U-bracket idler).
+- Body: two plates (3–4 mm printed, or 2 mm CF/G10) joined by ≥ 4 standoffs or
+  printed pillars near the leg mounts; coxa servos clamped between them with
+  tab screws through the top plate.
+- Foot: screws through the tibia web into inserts in the foot (or a foot
+  slid on and pinned); the TPU pad pressed on a spigot with a barb or glued.
+- Electronics: the board on M2.5/M3 standoffs (≥ 5–6 mm, room for solder
+  joints and airflow) over its mounting holes, screwed to a plate that is
+  itself screwed to the body. Raspberry Pi: M2.5 on 58 × 49 mm. A custom PCB:
+  put 3.2 mm (M3) or 2.7 mm (M2.5) mounting holes ≥ 3 mm from the edge,
+  usually 4 corners, and match them to standoffs/bosses on the plate.
+- Battery: a tray with a strap (velcro through slots) or a clip; never loose.
+  Reachable to unplug without opening the body.
+- Cables: tie points (slots for zip ties) on every link; service loop at
+  each joint.
+
+### Layout and service access
+- Electronics on a removable plate (controller can come out without
+  unplugging all servo leads; Meisner moved the Pi to the roof plate for this).
+- Connectors face an opening; the main switch and fuse reachable from outside.
+- Print one complete leg and test fit before printing six.
+- A stand that lifts the body for bench tests.
+
+### Checks before calling a mechanical design done
+- Every body touches the part that holds it (nothing floats); the agent can
+  name the fastener or mate for each contact.
+- Every hole continues into a matching hole of the next part or holds a
+  fastener/standoff/pin; holes that face air are deleted.
+- Screw heads and nuts are reachable with a hex key (tool access ≥ head Ø +
+  2 mm clear above the head).
+- Screws do not cross other screws, cables or moving parts over the motion.
+- In Ket: check_assembly (floating parts, open holes, unfastened contacts,
+  board mounting), get_bom (fasteners counted), sweep_motion, render a section
+  through one joint.
+
+### Assembly references
+- SolidWorks Hole Series: help.solidworks.com/2025/english/SolidWorks/sldworks/c_Hole_Series_Overview.htm
+- Onshape Tech Tip, holes through multiple parts: onshape.com/en/resource-center/tech-tips/tech-tip-creating-holes-through-multiple-parts
+- bd_warehouse fastener (ClearanceHole, TapHole, InsertHole, HeatSetNut): bd-warehouse.readthedocs.io/en/stable/fastener.html
+- Fastening 3D-printed parts (self-tap, insert, nut, through-bolt tables): design.orinovate.com/en/library/learn/fastening-3d-printed-parts
+- Heat-set insert bosses: insertguide.com/guides/guides-how-to-design-bosses-for-heat-set-inserts
+- Hexapod build, service access and one-leg-first: catchit.pl/blog/hexapod-build-guide-tools-hardware-and-3d-printed-parts`,
+  },
   references: {
     title: 'References',
     text: `## 10. References

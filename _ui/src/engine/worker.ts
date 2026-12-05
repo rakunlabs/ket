@@ -13,6 +13,7 @@ import type { Doc, Selector } from './doc'
 import type { AutorouteOptions, ProfileSource, SweepOptions } from './registry'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
+import type { AssemblyOptions } from './kernel/assembly-check'
 import { type BuildResult, Kernel } from './kernel'
 import { meshTransfer } from './mesh-transfer'
 import { setGcs } from './sketch'
@@ -87,6 +88,8 @@ export type WorkerRequest =
   | { id: number; type: 'flat'; body: string; instance?: number }
   | { id: number; type: 'beam'; spec: BeamSpec }
   | { id: number; type: 'fea'; spec: FeaSpec }
+  | { id: number; type: 'assembly'; opts?: AssemblyOptions }
+  | { id: number; type: 'holes'; name?: string }
   | { id: number; type: 'autoroute'; opts: AutorouteOptions }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
@@ -207,6 +210,13 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'fea':
         result = await k.fea(req.spec)
+        break
+      case 'assembly':
+        if (!doc) throw new Error('nothing is built yet')
+        result = k.assembly(doc, req.opts)
+        break
+      case 'holes':
+        result = k.holeReport(req.name)
         break
       case 'mass':
         result = k.massProps(req.items)

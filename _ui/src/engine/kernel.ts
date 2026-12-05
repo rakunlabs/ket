@@ -44,9 +44,11 @@ import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
 import { linkKey, linkModel, listConnectors, mateInfos, solveBuiltLinks } from './kernel/assembly'
+import { type FastenerPart, type HoleAxisInfo, fastenerParts, holeAxes, listHoles } from './kernel/holes'
 import { massProps } from './kernel/mass'
 import { flatReport } from './kernel/sheetmetal'
 import { beamReport } from './kernel/strength'
+import { type AssemblyOptions, type AssemblyReport, assemblyCheck } from './kernel/assembly-check'
 import { type FeaSpec, feaWithImage } from './kernel/fea'
 import type { BeamSpec } from './strength'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
@@ -1044,7 +1046,7 @@ export class Kernel {
       st.volume = round(s.volume(), 3)
       st.solids = s.solids()
       st.triangles = s.triangles
-      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
+      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && f.type !== 'fasteners' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
       if (st.volume <= 0) warnings.push('the result has no volume')
       if (warnings.length) st.warnings = warnings
       return st
@@ -1063,7 +1065,7 @@ export class Kernel {
     } catch {
       // A shape without a bounding box is still valid (empty intersect).
     }
-    if ((st.solids ?? 1) > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
+    if ((st.solids ?? 1) > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && f.type !== 'fasteners' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
     if (st.volume !== undefined && st.volume <= 0) warnings.push('the result has no volume')
     if (warnings.length) st.warnings = warnings
     return st
@@ -1355,6 +1357,36 @@ export class Kernel {
   /** A beam check against the built model (beam_check). */
   beam(spec: BeamSpec): Record<string, unknown> {
     return { ...beamReport(this, spec) }
+  }
+
+  /** What holds each part: floating bodies, open hole axes, unfastened contacts, board mounting (check_assembly). */
+  assembly(doc: Doc, opts: AssemblyOptions = {}): AssemblyReport {
+    return assemblyCheck(this, doc, opts)
+  }
+
+  /** The axes of a built hole feature where its part is now: entry point, direction into the material, diameter, depth, kind. */
+  holeAxes(name: string): HoleAxisInfo[] {
+    return holeAxes(this, name)
+  }
+
+  /** Hole features with their axes, the hole each continues (from) and what uses them (list_holes). */
+  holes(name?: string): Record<string, unknown>[] {
+    return listHoles(this, name)
+  }
+
+  /** list_holes and the parts each built fasteners feature put in (get_bom). */
+  holeReport(name?: string): { holes: Record<string, unknown>[]; fasteners: Record<string, FastenerPart[]> } {
+    const fasteners: Record<string, FastenerPart[]> = {}
+    for (const f of this.doc?.features ?? []) {
+      const parts = f.type === 'fasteners' ? fastenerParts(this, f.name) : undefined
+      if (parts) fasteners[f.name] = parts
+    }
+    return { holes: name === '' ? [] : listHoles(this, name), fasteners }
+  }
+
+  /** The screws, nuts and washers a built fasteners feature put in (for the BOM). */
+  fastenerParts(name: string): FastenerPart[] | undefined {
+    return fastenerParts(this, name)
   }
 
   /** Linear-static voxel FEA of a body (fea), with a stress picture when a canvas is available. */

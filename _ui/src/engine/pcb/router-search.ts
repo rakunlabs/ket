@@ -460,6 +460,28 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   const keptVias = pcb.vias.filter((v) => !routedNets.has(v.net))
   /** Vias of the net whose tree is being built right now. */
   let growing: XY[] = []
+  // What viaFits checks against fixed things (holes, keep-outs, pins, other nets' copper) does not change
+  // during a run: cache it per class and cell (0 unknown, 1 fits, 2 does not).
+  const viaStatic = new Map<NetClass, Map<string, Uint8Array>>()
+  // Cells inside a net's own pads (no via in pad), marked once per net.
+  const padCellCache = new Map<string, Uint8Array>()
+  const padCells = (netName: string) => {
+    let m = padCellCache.get(netName)
+    if (m) return m
+    m = new Uint8Array(N)
+    for (const p of b.pads) {
+      if (p.net !== netName) continue
+      const px = p.outline.map((q) => q.x)
+      const py = p.outline.map((q) => q.y)
+      const i0 = Math.max(0, Math.floor((Math.min(...px) - x0) / pitch) - 1)
+      const i1 = Math.min(W - 1, Math.ceil((Math.max(...px) - x0) / pitch) + 1)
+      const j0 = Math.max(0, Math.floor((Math.min(...py) - y0) / pitch) - 1)
+      const j1 = Math.min(H - 1, Math.ceil((Math.max(...py) - y0) / pitch) + 1)
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (distPolyXY(cx(j * W + i), cy(j * W + i), p.outline) === 0) m[j * W + i] = 1
+    }
+    padCellCache.set(netName, m)
+    return m
+  }
   const viaFits = (net: Conn, cell: number, id: number) => {
     let offs = viaOffs.get(net.cls)
     if (!offs) {
@@ -471,12 +493,17 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
       viaOffs.set(net.cls, offs)
     }
     const blk = blocked.get(net.cls)!
-    // Drill to drill: the via's hole keeps holeToHole from every other hole
-    // (mounting, part pins and pegs, plated pins), whatever their net.
-    {
-      const x = cx(cell)
-      const y = cy(cell)
-      const vd = net.cls.via_drill / 2
+    const x = cx(cell)
+    const y = cy(cell)
+    const vd = net.cls.via_drill / 2
+    // Fixed things: the via's drill keeps holeToHole from every other hole (mounting, part pins and pegs,
+    // plated pins, kept vias) whatever their net, and its pad clears other nets' fixed copper.
+    let byNet = viaStatic.get(net.cls)
+    if (!byNet) viaStatic.set(net.cls, (byNet = new Map()))
+    let memo = byNet.get(net.net)
+    if (!memo) byNet.set(net.net, (memo = new Uint8Array(N)))
+    if (memo[cell] === 0) {
+      memo[cell] = ((): boolean => {
       for (const h of b.holes) if (Math.hypot(x - h.at.x, y - h.at.y) - h.d / 2 - vd < HOLE_TO_HOLE) return false
       // The router's vias go through every layer: they keep clear of other nets' blind/buried
       // vias on all layers (pad and drill), which the grid only blocks on their own span.
@@ -493,12 +520,6 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
       // Drill to drill from vias already on the board and placed in this run (any net, own too):
       // their copper clearance alone lets two 0.3 mm holes come closer than the fab allows.
       for (const v of keptVias) if (Math.hypot(x - v.at[0], y - v.at[1]) - v.drill / 2 - vd < VIA_TO_VIA) return false
-      for (const [k, r] of routes) if (k !== net.net) for (const [vx, vy] of r.vias) if (Math.hypot(x - vx, y - vy) - 2 * vd < VIA_TO_VIA) return false
-      // and from the vias this net has placed so far in the tree being built (the same spot is that via again).
-      for (const [vx, vy] of growing) {
-        const d = Math.hypot(x - vx, y - vy)
-        if (d > pitch / 2 && d - 2 * vd < VIA_TO_VIA) return false
-      }
       // Exact copper clearance to fixed copper of other nets: the grid samples miss a few µm next to angled tracks.
       const vr = net.cls.via_diameter / 2
       const own = netId.get(net.net)
@@ -509,7 +530,19 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         if (x < o.box[0] - need || x > o.box[2] + need || y < o.box[1] - need || y > o.box[3] + need) continue
         if (o.dist(x, y) < need - 1e-6) return false
       }
+        return true
+      })()
+        ? 1
+        : 2
     }
+    if (memo[cell] === 2) return false
+    // Vias placed in this run (other nets, and this net's tree so far).
+      for (const [k, r] of routes) if (k !== net.net) for (const [vx, vy] of r.vias) if (Math.hypot(x - vx, y - vy) - 2 * vd < VIA_TO_VIA) return false
+      // and from the vias this net has placed so far in the tree being built (the same spot is that via again).
+      for (const [vx, vy] of growing) {
+        const d = Math.hypot(x - vx, y - vy)
+        if (d > pitch / 2 && d - 2 * vd < VIA_TO_VIA) return false
+      }
     for (let l = 0; l < L; l++)
       for (const o of offs) {
         const c = cell + o
@@ -519,7 +552,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         // Not in another net's routed keep-out zone.
         if (usage[l * N + c] > 0 || hvHit(net, l * N + c)) return false
         // Not on a pad of its own net (via in pad).
-        if (v === id && b.pads.some((p) => p.net === net.net && distPolyXY(cx(c), cy(c), p.outline) === 0)) return false
+        if (v === id && padCells(net.net)[c]) return false
       }
     return true
   }

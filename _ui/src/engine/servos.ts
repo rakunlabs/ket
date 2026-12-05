@@ -326,8 +326,9 @@ export function bracketDims(s: ServoData, reach?: number) {
   const t = s.L < 30 ? 2 : 3
   // The horn-side arm sits on the horn; the other arm clears the case bottom by 0.5 mm.
   const gap = s.top + horn.t + 0.5
-  // The web clears the short end of the case when the bracket turns.
-  const shortEnd = Math.hypot(s.axis_from_end, s.W / 2)
+  // The web clears the short end of the case, and the mounting tabs that stick out past it, when the bracket turns.
+  const tabEnd = s.tabs ? s.axis_from_end - s.L / 2 + s.tabs.L / 2 : 0
+  const shortEnd = Math.hypot(Math.max(s.axis_from_end, tabEnd), s.W / 2)
   const minReach = shortEnd + 1.5
   const r = reach ?? Math.ceil(minReach * 2) / 2
   return { gap: r2(gap), w: r2(Math.max(s.W, horn.D + 4)), t, reach: r2(r), min_reach: r2(minReach), horn }
@@ -350,6 +351,7 @@ const servoConnectors = (s: ServoData): StdConnector[] => {
       { name: 'mount', origin: [cx, 0, s.tabs.z], z: DOWN, note: `underside of the mounting tabs at the case center, z down: fasten it to the top face of a plate with a ${r2(s.L + 0.6)} × ${r2(s.W + 0.6)} mm cutout` },
       { name: 'tab_output', origin: [cx + s.tabs.hole_x / 2, 0, s.tabs.z], z: DOWN, note: `tab underside on the output end, between its ${s.tabs.screw} holes` },
       { name: 'tab_back', origin: [cx - s.tabs.hole_x / 2, 0, s.tabs.z], z: DOWN, note: `tab underside on the back end, between its ${s.tabs.screw} holes` },
+      { name: 'tabs_back', origin: [cx - s.tabs.L / 2, 0, s.H / 2], z: [-1, 0, 0], note: 'the back end of the tabs (they stick out past the case end): fasten the servo against a bracket web or a plate here; end_back would push the tabs into it' },
     )
   }
   return out

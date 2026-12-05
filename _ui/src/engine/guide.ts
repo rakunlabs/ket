@@ -126,6 +126,13 @@ it changes, so every dimension can be an expression over parameters.
   other body when parameters change.
 - list_connectors shows the frames and how a mate sits; then no_overlap and
   min_distance checks between the parts.
+- Holes that fasten parts are a stack: hole on the first part (counterbore
+  or clearance), then hole from: "<that hole>" on each next part (kind
+  insert, tapped, or plain with a nut): it follows those axes wherever the
+  parts move. Then fasteners holes: "<first hole>" (length auto picks a
+  stock length; get_bom counts them); list_holes shows the axes.
+- Boards and plates sit on std_part standoff (M2..M3, "-MF" male-female)
+  on the add_mounting_hole / hole positions, screwed through with fasteners.
 - Mechanisms by mates: revolute (hinge, value angle), slider (value offset)
   or cylindrical with limits; make the value a parameter and Play,
   get_motion and sweep_motion move the body (no set_motion joint needed).
@@ -456,9 +463,19 @@ it changes, so every dimension can be an expression over parameters.
   for the bent shape). Linear only: no contact, buckling, fatigue; a human
   checks critical parts.
 
+## Every part is held
+- Run check_assembly before calling a design done (keep it: set_checks
+  kind "assembly"); fix floating and open_hole errors, read the warnings.
+- Holes come in stacks: hole on the first part, hole from: <it> on the
+  next (insert or tapped where the screw ends), then fasteners on the stack.
+- Boards sit on standoffs or bosses under their mounting holes, screwed.
+- A plate that clamps a servo has the servo's tab holes; nothing floats.
+
 ## Robot design (expert rules; handbook robotics has the details)
-- Read handbook topic rules, then workflows for the robot type (hexapod,
-  quadruped, arm, linkage walker); handbook find "<words>" for one fact.
+- Read handbook topic rules, assembly and workflows for the robot type
+  (hexapod, quadruped, arm, linkage walker); handbook find "<words>" for one
+  fact. Every part is held by something you can name: no holes on one side
+  only, no board without standoffs, no plate without the servo's tab holes.
 - Torque from the worst static pose (fewest feet down, legs stretched, or
   standing up from the belly) × 1.5-2 dynamic, and keep it under 30-50 % of
   stall. Hexapod tripod: the lone middle leg carries m·g/2, not m·g/3.
@@ -495,9 +512,10 @@ it changes, so every dimension can be an expression over parameters.
 - Body first, then each leg from the body outward with std_part servo
   (find_std_parts kind "servo", min_torque, volts), servo_horn and
   servo_bracket: bracket "axis" revolute on the servo "output" (angle a
-  parameter, limits), the next servo fastened on the bracket "end". Hinge a
-  link on a face or a std_part connector of the link before, never on a
-  world point (it would not follow when the parent turns).
+  parameter, limits), the next servo fastened on the bracket "end" by its
+  "tabs_back" (servos with tabs; "end_back" pushes the tabs into the web).
+  Hinge a link on a face or a std_part connector of the link before, never
+  on a world point (it would not follow when the parent turns).
 - One leg, then repeat_assembly (polar count 6 / 4, params = its joint
   angles) for the rest; mate the first part to the body by point + axis.
 - solve_ik (joints, foot, target) answers the angles and set_parameters;

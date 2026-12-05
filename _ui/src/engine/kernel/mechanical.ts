@@ -19,7 +19,7 @@ type F<T extends Feature['type']> = Extract<Feature, { type: T }>
 
 
 /** World points of (u, v) positions on a face frame. */
-function points(fr: SketchFrame, at: Vec2E[], params: Map<string, number>, what: string): V3[] {
+export function points(fr: SketchFrame, at: Vec2E[], params: Map<string, number>, what: string): V3[] {
   if (!at.length) throw new Error(`${what}: at needs at least one [u, v] position`)
   return at.map((p, i) => {
     const u = num(p[0], params, `${what}.at[${i}][0]`)
@@ -29,12 +29,12 @@ function points(fr: SketchFrame, at: Vec2E[], params: Map<string, number>, what:
 }
 
 /** A cylinder of radius r from p along dir for length (cylinder along any direction). */
-function rod(p: V3, dir: V3, r: number, length: number): Shape3D {
+export function rod(p: V3, dir: V3, r: number, length: number): Shape3D {
   return R.makeCylinder(r, length, p, dir)
 }
 
 /** Cone frustum from p along dir: radius r1 at p, r2 at length (a revolved trapezoid, moved into place). */
-function cone(p: V3, dir: V3, r1: number, r2: number, length: number): Shape3D {
+export function cone(p: V3, dir: V3, r1: number, r2: number, length: number): Shape3D {
   const half = R.draw([0, 0]).lineTo([r1, 0]).lineTo([r2, length]).lineTo([0, length]).close().sketchOnPlane('XZ') as R.Sketch
   let s = half.revolve([0, 0, 1], { origin: [0, 0, 0] }) as Shape3D
   // Turn +Z onto dir.
@@ -49,53 +49,12 @@ function cone(p: V3, dir: V3, r1: number, r2: number, length: number): Shape3D {
 }
 
 /** How far a body reaches below a face along -normal (for through holes), plus a margin. */
-function throughDepth(k: Kernel, target: string, fr: SketchFrame): number {
+export function throughDepth(k: Kernel, target: string, fr: SketchFrame): number {
   const [lo, hi] = bboxOf(k.shape(target))
   const corners: V3[] = []
   for (const x of [lo[0], hi[0]]) for (const y of [lo[1], hi[1]]) for (const z of [lo[2], hi[2]]) corners.push([x, y, z])
   const depth = Math.max(...corners.map((c) => -((c[0] - fr.origin[0]) * fr.normal[0] + (c[1] - fr.origin[1]) * fr.normal[1] + (c[2] - fr.origin[2]) * fr.normal[2])))
   return Math.max(depth, 0) + 1
-}
-
-export function makeHole(k: Kernel, f: F<'hole'>, warnings: string[]): Shape3D {
-  const p = k.parameters
-  const n = (e: Parameters<typeof num>[0], field: string, fb?: number) => num(e, p, `${f.name}.${field}`, fb)
-  const kind = f.kind ?? 'plain'
-  const fr = k.faceFrame(f.target, f.face, 0, f.name)
-  const into = mul(fr.normal, -1)
-  const s = f.size ? screw(f.size, f.name) : undefined
-  const extra = n(f.clearance, 'clearance', 0)
-  let d: number
-  if (f.d !== undefined) d = n(f.d, 'd')
-  else if (!s) throw new Error('give size (M2..M6) or d')
-  else d = kind === 'tapped' ? s.tap : f.fit === 'close' ? s.close : s.normal
-  d += extra
-  if (!(d > 0)) throw new Error('the hole diameter must be > 0')
-  if ((kind === 'counterbore' || kind === 'countersink') && !s) throw new Error(`a ${kind} needs size (M2..M6) for the head`)
-  const through = throughDepth(k, f.target, fr)
-  const depth = f.depth !== undefined ? n(f.depth, 'depth') : through
-  if (!(depth > 0)) throw new Error('depth must be > 0')
-  if (f.depth === undefined && kind === 'tapped') warnings.push('a tapped hole through the whole body: give depth for a blind hole')
-  const tools: Shape3D[] = []
-  // Tools start 0.5 mm above the face so the cut leaves no skin.
-  const lift = 0.5
-  for (const c of points(fr, f.at, p, f.name)) {
-    const top = add(c, mul(fr.normal, lift))
-    tools.push(rod(top, into, d / 2, depth + lift))
-    if (kind === 'counterbore') tools.push(rod(top, into, (s!.head_d + 0.4 + extra) / 2, s!.head_h + 0.2 + lift))
-    if (kind === 'countersink') {
-      // 90° cone: from the head diameter at the face down to the hole.
-      const rh = (s!.csk_d + extra) / 2
-      tools.push(cone(top, into, rh + lift, d / 2, rh - d / 2 + lift))
-    }
-  }
-  let body = k.shape(f.target)
-  const before = volumeOf(body)
-  // Per hole the drill and its head pocket overlap: fuse them first, then cut all holes in one pass.
-  const holes = tools.length === 1 ? tools[0] : (tools.reduce((a, b) => a.fuse(b) as Shape3D) as Shape3D)
-  body = body.cut(holes)
-  if (Math.abs(volumeOf(body) - before) < 1e-6) warnings.push(`the holes removed no material: they are not on "${f.target}" (check at; the face center is the origin)`)
-  return body
 }
 
 export function makeInsertBoss(k: Kernel, f: F<'insert_boss'>, warnings: string[]): Shape3D {

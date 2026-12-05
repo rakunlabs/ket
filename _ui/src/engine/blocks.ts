@@ -39,7 +39,7 @@ function renameExpr(e: unknown, map: Map<string, string>): unknown {
  */
 const NOT_EXPR = new Set([
   'name', 'type', 'kind', 'op', 'plane', 'axis', 'side', 'anchor', 'align', 'valign', 'mode', 'preset', 'face', 'faces', 'edges', 'selector', 'select',
-  'id', 'a', 'b', 'line', 'point', 'on', 'of', 'about', 'center', 'start', 'end', 'with', 'body', 'target', 'source', 'hook', 'drive', 'tools', 'sketch', 'material', 'inner', 'outer',
+  'id', 'a', 'b', 'line', 'point', 'on', 'of', 'about', 'center', 'start', 'end', 'with', 'body', 'target', 'source', 'hook', 'drive', 'from', 'holes', 'tools', 'sketch', 'material', 'inner', 'outer',
   'text', 'note', 'description', 'url', 'image', 'font', 'color', 'background', 'ref', 'net', 'layer', 'lcsc', 'mpn', 'package', 'footprint', 'pins', 'pin_names', 'model', 'part',
 ])
 
@@ -55,7 +55,7 @@ function deepExpr(v: unknown, map: Map<string, string>, key = ''): unknown {
 const plus = (e: unknown, d: number) => (!d ? e : typeof e === 'number' ? e + d : `(${e}) + ${d}`)
 
 /** Feature fields that hold the name of another feature. */
-const FEATURE_REFS = ['target', 'source', 'of', 'hook', 'drive'] as const
+const FEATURE_REFS = ['target', 'source', 'of', 'hook', 'drive', 'from', 'holes'] as const
 
 export interface BlockResult {
   doc: Doc

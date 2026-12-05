@@ -59,3 +59,35 @@ export function insert(size: string, what: string): InsertSize {
   if (!s) throw new Error(`${what}: unknown insert size "${size}"; use one of ${Object.keys(INSERTS).join(', ')}`)
   return s
 }
+
+/** Stock lengths of socket head cap screws (ISO 4762), countersunk screws (ISO 10642) and full-thread hex bolts (ISO 4017), mm. */
+export const SCREW_LENGTHS = [3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100, 110, 120]
+
+/** Shortest and longest stock length per size (common catalogue ranges). */
+const LENGTH_RANGE: Record<string, [number, number]> = {
+  M2: [3, 20],
+  'M2.5': [4, 25],
+  M3: [4, 40],
+  M4: [5, 50],
+  M5: [6, 60],
+  M6: [8, 80],
+  M8: [10, 100],
+  M10: [12, 120],
+  M12: [16, 120],
+}
+
+/** Stock lengths of a size. */
+export function stockLengths(size: string): number[] {
+  const [lo, hi] = LENGTH_RANGE[size] ?? [3, 120]
+  return SCREW_LENGTHS.filter((l) => l >= lo && l <= hi)
+}
+
+/**
+ * The stock length for a wanted length: the longest not above it (down: a
+ * screw into a blind hole) or the shortest not below it (up: through a nut).
+ * Undefined when the size has none that way.
+ */
+export function stockLength(size: string, want: number, way: 'down' | 'up'): number | undefined {
+  const list = stockLengths(size)
+  return way === 'down' ? [...list].reverse().find((l) => l <= want + 1e-6) : list.find((l) => l >= want - 1e-6)
+}

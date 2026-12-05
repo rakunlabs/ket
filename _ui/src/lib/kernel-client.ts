@@ -9,6 +9,8 @@ import type { MotionPlan } from '../engine/motion'
 import type { SolvedSketch } from '../engine/sketch'
 import type { BeamSpec } from '../engine/strength'
 import type { FeaSpec } from '../engine/kernel/fea'
+import type { AssemblyOptions, AssemblyReport } from '../engine/kernel/assembly-check'
+import type { FastenerPart } from '../engine/kernel/holes'
 import type { BoardState } from '../engine/pcb/state'
 import type { WorkerRequest } from '../engine/worker'
 import { type SentMesh, restoreMeshes } from '../engine/mesh-transfer'
@@ -202,6 +204,8 @@ export class KernelClient {
       flat: (body: string, instance?: number) => query<Awaited<ReturnType<KernelAPI['flat']>>>({ type: 'flat', body, instance }),
       beam: (spec: BeamSpec) => query<Record<string, unknown>>({ type: 'beam', spec }),
       fea: (spec: FeaSpec) => query<Record<string, unknown>>({ type: 'fea', spec }),
+      assembly: (opts?: AssemblyOptions) => query<AssemblyReport>({ type: 'assembly', opts }),
+      holes: (name?: string) => query<{ holes: Record<string, unknown>[]; fasteners: Record<string, FastenerPart[]> }>({ type: 'holes', name }),
     }
   }
 }

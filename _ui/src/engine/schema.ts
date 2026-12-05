@@ -216,5 +216,14 @@ export const checkDef = z
     }),
     z.object({ name: ident, kind: z.literal('beam'), ...beamFields, note: z.string().optional() }),
     z.object({ name: ident, kind: z.literal('fea'), ...feaFields, note: z.string().optional() }),
+    z.object({
+      name: ident,
+      kind: z.literal('assembly'),
+      ignore: z.array(featureRef).optional().describe('Bodies held by something not modelled (a cable, glue): left out'),
+      ground: z.array(featureRef).optional().describe('Bodies that hold the rest (default the largest body)'),
+      tol: z.number().positive().optional().describe('Contact tolerance, mm (default 0.05)'),
+      strict: z.boolean().optional().describe('Also fail on warnings (holes with no fasteners, parts resting with nothing holding them)'),
+      note: z.string().optional(),
+    }),
   ])
   .describe('A requirement the design must keep meeting')

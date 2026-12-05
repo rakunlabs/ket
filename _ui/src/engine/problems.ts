@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import type { Check } from './doc'
 import { diffDocs } from './diff'
-import { applyOp, define, type Ctx, type FocusTarget } from './registry'
+import { applyOp, command, define, type Ctx, type FocusTarget } from './registry'
 import { prepareOperation, requireHealthyHistory } from './operations'
 import { electricalCheck } from './pcb/erc'
 
@@ -20,6 +20,8 @@ export interface DesignProblem {
   measured?: number
   required?: number
   location?: { at: [number, number]; side?: 'top' | 'bottom' }
+  /** Where a 3D problem is, mm (check_assembly). */
+  point?: [number, number, number]
 }
 
 const commandsFor = (rule: string) => rule.startsWith('silk_') ? ['update_board_artwork', 'render_board', 'run_drc'] : ['outside_board', 'courtyard_overlap'].includes(rule) ? ['move_component', 'edit_copper', 'autoroute', 'run_drc'] : rule === 'current_capacity' ? ['trace_width', 'tidy_tracks', 'set_net_class', 'add_zone', 'run_drc'] : rule === 'hv_clearance' ? ['trace_width', 'move_component', 'edit_copper', 'autoroute', 'run_drc'] : rule === 'creepage' ? ['creepage', 'add_isolation_slot', 'move_component', 'edit_copper', 'run_drc'] : ['get_board', 'set_net_class', 'edit_copper', 'autoroute', 'run_drc']
@@ -44,6 +46,15 @@ export async function designProblems(ctx: Ctx) {
   }
   for (const c of checks.filter((c) => !c.ok)) add({ domain: 'cad', severity: 'error', rule: `check_${c.name}`, message: `${c.name}: ${c.detail}`, objects: checkObjects(ctx.doc.checks.find((x) => x.name === c.name)), fix: c.note ?? 'Adjust the design to satisfy this requirement. Do not delete or weaken a requirement just to pass it.', suggested_commands: ['measure_between', 'get_document', 'update_feature', 'set_parameters'] })
   for (const message of build.appearance ?? []) add({ domain: 'cad', severity: 'warning', rule: 'appearance', message, objects: [], fix: 'Correct the material/decal target or its dimensions; verify with a realistic render.', suggested_commands: ['get_document', 'set_material', 'render'] })
+  // What holds each part (check_assembly); info items (holes facing nothing) stay in check_assembly.
+  if (build.bodies.length > 1 || ctx.doc.pcb) {
+    try {
+      const asm = await ctx.kernel.assembly()
+      for (const p of asm.problems) if (p.severity !== 'info') add({ domain: 'cad', severity: p.severity, rule: `assembly_${p.rule}`, message: p.message, objects: p.objects, fix: p.fix, suggested_commands: ['check_assembly', 'hole', ...(command('fasteners') ? ['fasteners'] : []), 'render'], ...(p.at ? { point: p.at } : {}) })
+    } catch (e) {
+      add({ domain: 'cad', severity: 'warning', rule: 'assembly_unavailable', message: `check_assembly could not run: ${(e as Error).message}`, objects: [], fix: 'Fix failed features first, then run check_assembly.', suggested_commands: ['check_assembly', 'get_document'] })
+    }
+  }
   if (build.features.length && !ctx.doc.checks.length) add({ domain: 'cad', severity: 'warning', rule: 'requirements_missing', message: 'No explicit design requirements have been added.', objects: [], fix: 'Translate fit, wall and clearance requirements into set_checks before treating this design as verified.', suggested_commands: ['set_checks', 'run_checks'] })
   if (ctx.doc.pcb && !board) add({ domain: 'pcb', severity: 'error', rule: 'board_unavailable', message: 'The PCB could not be resolved.', objects: ['board'], fix: 'Correct the board outline, sketches and parameters first.', suggested_commands: ['get_board', 'set_board', 'solve_sketch'] })
   for (const v of board?.drc ?? []) add({ domain: v.rule.startsWith('silk_') ? 'manufacturing' : 'pcb', severity: 'error', rule: v.rule, message: v.message, objects: v.objects ?? [], fix: v.fix ?? 'Read the affected geometry in get_board and move/reroute or resize it to satisfy the reported rule.', suggested_commands: commandsFor(v.rule), measured: v.measured, required: v.required, ...(v.at ? { location: { at: v.at } } : {}) })

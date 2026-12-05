@@ -222,9 +222,12 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   printability checks (`overhang`, `min_wall`).
 - **Machines and assemblies**: standard parts with catalogue sizes
   (`std_part`: ball and linear bearings, T-slot extrusion, rods, nuts,
-  washers, screws, bolts; `find_std_parts` picks by fit), mates that place
+  washers, screws, bolts, hex standoffs; `find_std_parts` picks by fit), mates that place
   a body by connectors (flat faces, cylinder axes, named part connectors;
-  `list_connectors` to verify) and a mechanical parts list (`get_bom`).
+  `list_connectors` to verify), hole stacks (`hole` with `from` continues
+  another part's hole axes as clearance, tapped or heat-set insert holes;
+  `fasteners` puts screws, nuts and washers of a stock length on them;
+  `list_holes` to verify) and a mechanical parts list (`get_bom`).
 - **Legged robots**: servos as standard parts (SG90 … CLS6336HV, STS3215,
   LX-16A, Dynamixel XL430/XL330 with datasheet torque, speed and current),
   horns and U-brackets; `repeat_assembly` copies a leg around the body,

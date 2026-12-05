@@ -666,7 +666,7 @@ define({
 
 // ── repeat_assembly ──────────────────────────────────────────────────
 
-const REF_KEYS = new Set(['target', 'of', 'tools', 'to', 'source', 'with', 'hook', 'drive', 'follow', 'body', 'feature'])
+const REF_KEYS = new Set(['target', 'of', 'tools', 'to', 'source', 'with', 'hook', 'drive', 'follow', 'body', 'feature', 'from', 'holes'])
 const NOT_EXPR = new Set(['name', 'type', 'kind', 'size', 'where', 'url', 'material', 'font', 'text', 'sketch', 'note', 'description'])
 
 function renameExpr(e: string, map: Map<string, string>): string {

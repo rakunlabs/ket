@@ -9,6 +9,7 @@ import { fitCheck } from './fit-check'
 import { massProps } from './mass'
 import { beamCheck } from './strength'
 import { feaCheck } from './fea'
+import { assemblyCheck } from './assembly-check'
 import { bodyBox, bodyVolume, kernelMessage } from './shapes'
 import type { CheckResult } from './types'
 
@@ -110,6 +111,13 @@ export function runCheck(k: Kernel, c: Check): CheckResult {
         return { ...base, ...beamCheck(k, c) }
       case 'fea':
         return { ...base, ...feaCheck(k, c) }
+      case 'assembly': {
+        if (!k.doc) throw new Error('nothing is built yet')
+        const r = assemblyCheck(k, k.doc, { ignore: c.ignore, ground: c.ground, tol: c.tol })
+        const bad = r.problems.filter((x) => x.severity === 'error' || (c.strict && x.severity === 'warning'))
+        if (!bad.length) return { ...base, ok: true, detail: `every part is held (${r.bodies} bodies, ${r.holes.checked} hole axes${r.counts.warnings ? `; ${r.counts.warnings} warning(s): check_assembly lists them` : ''})` }
+        return { ...base, ok: false, detail: `${bad.slice(0, 3).map((x) => x.message).join('; ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''}. check_assembly lists each with its fix` }
+      }
       case 'min_wall': {
         const min = num(c.min, p, `check ${c.name}.min`)
         if (!(min > 0)) throw new Error('min must be > 0')

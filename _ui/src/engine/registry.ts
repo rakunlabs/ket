@@ -17,6 +17,8 @@ import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
+import type { AssemblyOptions, AssemblyReport } from './kernel/assembly-check'
+import type { FastenerPart } from './kernel/holes'
 
 export type Kind = 'mutate' | 'query'
 
@@ -69,6 +71,10 @@ export interface KernelAPI {
   beam(spec: BeamSpec): Promise<Record<string, unknown>>
   /** Linear-static voxel FEA of a body (fea query). */
   fea(spec: FeaSpec): Promise<Record<string, unknown>>
+  /** What holds each part (check_assembly): floating bodies, open hole axes, unfastened contacts, board mounting. */
+  assembly(opts?: AssemblyOptions): Promise<AssemblyReport>
+  /** Hole features with their axes (list_holes; name '' for none) and the parts of each built fasteners feature. */
+  holes(name?: string): Promise<{ holes: Record<string, unknown>[]; fasteners: Record<string, FastenerPart[]> }>
 }
 
 /** A placed brick as the bricks query answers it. */
@@ -150,6 +156,8 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     flat: async (b, i) => (await build(), kernel.flat(b, i)),
     beam: async (s) => (await build(), kernel.beam(s)),
     fea: async (s) => (await build(), kernel.fea(s)),
+    assembly: async (o) => (await build(), kernel.assembly(doc, o)),
+    holes: async (n) => (await build(), kernel.holeReport(n)),
   }
 }
 

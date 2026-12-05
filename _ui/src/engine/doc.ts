@@ -175,21 +175,45 @@ export type Feature =
   | (FeatureBase & {
       type: 'hole'
       target: string
-      /** The flat face the holes start from (e.g. { where: ">Z" }); they go in along its normal. */
-      face: Selector
-      /** Hole centers in the face's (u, v) coordinates (see sketch on a face). */
-      at: Vec2E[]
-      kind?: 'plain' | 'counterbore' | 'countersink' | 'tapped'
-      /** Metric screw size (M2..M6): sets the diameters. */
+      /** The flat face the holes start from (e.g. { where: ">Z" }); they go in along its normal. Not needed with from. */
+      face?: Selector
+      /** Hole centers in the face's (u, v) coordinates (see sketch on a face). Not needed with from. */
+      at?: Vec2E[]
+      /**
+       * Another hole feature (on the part this one is fastened to): this hole
+       * follows its axes as built (world), drilled where each axis meets target.
+       */
+      from?: string
+      kind?: HoleKind
+      /** Metric screw size (M2..M6): sets the diameters (with from: default the from hole's size). */
       size?: string
       /** Hole diameter, overrides the size's clearance (or tap) diameter. */
       d?: Expr
       /** Clearance fit for plain/counterbore/countersink holes: close or normal (ISO 273, default normal). */
       fit?: 'close' | 'normal'
-      /** Depth below the face; default through the whole body. */
+      /** Depth below the face (with from: below where the axis enters target); default through, tapped with from 2 × d, insert its length + 0.5. */
       depth?: Expr
       /** Extra diameter for 3D printing (added to every diameter), default 0. */
       clearance?: Expr
+    })
+  | (FeatureBase & {
+      /**
+       * Screws (bolts, nuts, washers) on every axis of a hole stack: holes is
+       * the first hole feature (where the heads go); hole features with from
+       * pointing to it (transitively) are the rest of the stack.
+       */
+      type: 'fasteners'
+      holes: string
+      /** screw: socket head ISO 4762 (countersunk ISO 10642 in countersinks); bolt: hex ISO 4014. Default screw. */
+      kind?: 'screw' | 'bolt'
+      /** Default the size of the hole feature. */
+      size?: string
+      /** Length under the head (countersunk: overall), or "auto" (default): from the stack, rounded to a standard length. */
+      length?: Expr | 'auto'
+      /** A nut on the far side of the stack. */
+      nut?: boolean
+      /** A washer under the head (and under the nut). */
+      washer?: boolean
     })
   | (FeatureBase & {
       type: 'insert_boss'
@@ -477,7 +501,10 @@ export interface BrickAttach {
   flip?: boolean
 }
 
-export type StdPartKind = 'bearing' | 'linear_bearing' | 'extrusion' | 'rod' | 'nut' | 'washer' | 'screw' | 'bolt' | 'servo' | 'servo_horn' | 'servo_bracket'
+export type StdPartKind = 'bearing' | 'linear_bearing' | 'extrusion' | 'rod' | 'nut' | 'washer' | 'screw' | 'bolt' | 'standoff' | 'servo' | 'servo_horn' | 'servo_bracket'
+
+/** plain: clearance; tapped: tap drill; insert: heat-set insert hole. */
+export type HoleKind = 'plain' | 'counterbore' | 'countersink' | 'tapped' | 'insert'
 
 /**
  * A connector: a frame on a face of a body, picked by selector. Flat face:
@@ -568,6 +595,8 @@ export type Check =
   | ({ name: string; kind: 'beam'; note?: string } & BeamCheckSpec)
   /** Voxel FEA of a body keeps its safety factor and displacement limit (kernel/fea.ts). */
   | ({ name: string; kind: 'fea'; note?: string } & import('./kernel/fea').FeaSpec)
+  /** Every visible part is held (check_assembly): no floating bodies, no hole pointing into a part without a hole; ok when it finds no errors. */
+  | { name: string; kind: 'assembly'; ignore?: string[]; ground?: string[]; tol?: number; strict?: boolean; note?: string }
 
 export interface Doc {
   version: 1
@@ -1120,6 +1149,8 @@ export function refsOf(f: Feature): string[] {
   if (f.type === 'snap_fit' && f.part === 'window' && f.hook) return [f.hook]
   if (f.type === 'brick' && f.attach) return [f.attach.to]
   if ((f.type === 'transform' || f.type === 'std_part') && f.mate) return f.mate.close ? [f.mate.to, f.mate.close.to] : [f.mate.to]
+  if (f.type === 'hole' && f.from) return [f.from]
+  if (f.type === 'fasteners') return [f.holes]
   return []
 }
 
@@ -1140,7 +1171,53 @@ export function dependsOn(f: Feature, doc?: Doc): string[] {
   // A mated body needs the body it is mated to (read, not consumed).
   const mate = (f.type === 'transform' || f.type === 'instance' || f.type === 'std_part') && f.mate ? [f.mate.to, ...(f.mate.close ? [f.mate.close.to] : [])] : []
   if (mate.length) faces.push(...mate)
+  // Hole stacks: a hole follows the hole it continues (where that part is now); fasteners need the whole stack.
+  if (f.type === 'hole' && f.from) faces.push(f.from, ...(doc ? placeChain(doc, f.from, f.name).map((x) => x.name) : []))
+  if (f.type === 'fasteners') {
+    faces.push(f.holes)
+    if (doc) for (const m of [f.holes, ...holeStack(doc, f.holes, f.name)]) faces.push(m, ...placeChain(doc, m, f.name).map((x) => x.name))
+  }
   return faces.length ? [...new Set([...own, ...faces])] : own
+}
+
+/** Features that keep their input where it is (the result is the input changed in place). */
+const KEEPS_PLACE = new Set<Feature['type']>(['fillet', 'chamfer', 'shell', 'hole', 'insert_boss', 'shaft_feature', 'draft', 'brick_interface', 'pattern', 'mirror'])
+
+/**
+ * The features that carry a body on after it is built, in order, as long as
+ * it stays one rigid piece: changes in place (fillet, a further hole, a
+ * union) and moves (transform). A hole's axes follow this chain. Only
+ * features before `before` count (what is built when that feature builds).
+ */
+export function placeChain(doc: Doc, name: string, before?: string): Feature[] {
+  const stop = before ? doc.features.findIndex((f) => f.name === before) : -1
+  const lim = stop < 0 ? doc.features.length : stop
+  const out: Feature[] = []
+  let cur = name
+  for (let guard = 0; guard < 500; guard++) {
+    const f = doc.features.slice(0, lim).find((x) => inputsOf(x).includes(cur))
+    if (!f) break
+    const rigid = f.type === 'transform' || KEEPS_PLACE.has(f.type) || (f.type === 'boolean' && (f.target === cur || f.op === 'union'))
+    if (!rigid) break
+    out.push(f)
+    cur = f.name
+  }
+  return out
+}
+
+/** Hole features that continue a hole stack (from pointing to it, transitively), in document order, before `before`. */
+export function holeStack(doc: Doc, first: string, before?: string): string[] {
+  const stop = before ? doc.features.findIndex((f) => f.name === before) : -1
+  const feats = stop < 0 ? doc.features : doc.features.slice(0, stop)
+  const inStack = new Set([first])
+  const out: string[] = []
+  for (const f of feats) {
+    if (f.type === 'hole' && f.from && inStack.has(f.from) && !inStack.has(f.name)) {
+      inStack.add(f.name)
+      out.push(f.name)
+    }
+  }
+  return out
 }
 
 /** Features that consume other features; consumed bodies are not shown. */

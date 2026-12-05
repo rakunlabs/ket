@@ -96,7 +96,17 @@ export const METRIC: Record<string, MetricSize> = {
   M12: { d: 12, pitch: 1.75, nut: { s: 18, m: 10.8 }, washer: { d1: 13, d2: 24, h: 2.5 }, shcs: { dk: 18, k: 12, s: 10, t: 6 }, hex: { s: 18, k: 7.5 } },
 }
 
-export const STD_KINDS: StdPartKind[] = ['bearing', 'linear_bearing', 'extrusion', 'rod', 'nut', 'washer', 'screw', 'bolt', 'servo', 'servo_horn', 'servo_bracket']
+export const STD_KINDS: StdPartKind[] = ['bearing', 'linear_bearing', 'extrusion', 'rod', 'nut', 'washer', 'screw', 'bolt', 'standoff', 'servo', 'servo_horn', 'servo_bracket']
+
+/** Hex standoffs (brass/aluminium spacers for boards and plates): thread, across flats s, male stud length. */
+export const STANDOFFS: Record<string, { d: number; s: number; stud: number }> = {
+  M2: { d: 2, s: 4, stud: 3 },
+  'M2.5': { d: 2.5, s: 5, stud: 5 },
+  M3: { d: 3, s: 5.5, stud: 6 },
+}
+
+/** Standoff sizes: "M3" female-female, "M3-MF" male-female. */
+export const STANDOFF_SIZES = Object.keys(STANDOFFS).flatMap((s) => [s, `${s}-MF`])
 
 /** A named connector of a standard part, in its natural frame: origin and z (out of the face, or along the axis). */
 export interface StdConnector {
@@ -208,6 +218,27 @@ export function stdSpec(kind: StdPartKind, size: string, length?: number): StdSp
         ],
       }
     }
+    case 'standoff': {
+      const m = /^(M[0-9.]+)(-MF|-FF)?$/i.exec(size.trim())
+      const st = m ? STANDOFFS[m[1].toUpperCase()] : undefined
+      if (!m || !st) throw new Error(`unknown standoff "${size}"; sizes: ${STANDOFF_SIZES.join(', ')} ("M3" female-female, "M3-MF" male-female with the male stud down); give length (the hex body)`)
+      const L = needLength()
+      const t = m[1].toUpperCase()
+      const male = (m[2] ?? '').toUpperCase() === '-MF'
+      const s = male ? `${t}-MF` : t
+      return {
+        kind,
+        size: s,
+        designation: male ? `Hex standoff ${t}×${L}+${st.stud} male-female` : `Hex standoff ${t}×${L} female-female`,
+        dims: { d: st.d, s: st.s, length: L, ...(male ? { stud: st.stud } : {}) },
+        connectors: [
+          { name: 'axis', origin: [0, 0, L / 2], z: UP, radius: st.d / 2, note: 'thread axis, at the middle of the hex body, z along +Z' },
+          { name: 'bottom', origin: [0, 0, 0], z: DOWN, note: male ? 'bottom of the hex body (the male stud goes on down from here), z out of it: fasten it on the plate face over the hole' : 'bottom face center (female thread), z out of it: fasten it on a face over a hole' },
+          { name: 'top', origin: [0, 0, L], z: UP, note: 'top face center (female thread), z out of it: the board or plate sits here' },
+          ...(male ? [{ name: 'stud_tip', origin: [0, 0, -st.stud] as [number, number, number], z: DOWN, radius: st.d / 2, note: 'end of the male stud, z out of it' }] : []),
+        ],
+      }
+    }
     case 'nut':
     case 'washer':
     case 'screw':
@@ -240,7 +271,7 @@ export function stdCatalog(kind?: StdPartKind, length = 20): StdSpec[] {
   const kinds = kind ? [kind] : STD_KINDS
   const out: StdSpec[] = []
   for (const k of kinds) {
-    const sizes = k === 'servo' || k === 'servo_bracket' ? Object.keys(SERVOS) : k === 'servo_horn' ? Object.keys(HORNS) : k === 'bearing' ? Object.keys(BEARINGS) : k === 'linear_bearing' ? Object.keys(LINEAR_BEARINGS) : k === 'extrusion' ? Object.keys(EXTRUSIONS) : k === 'rod' ? ['3', '4', '5', '6', '8', '10', '12', '15', '16', '20'] : Object.keys(METRIC)
+    const sizes = k === 'servo' || k === 'servo_bracket' ? Object.keys(SERVOS) : k === 'servo_horn' ? Object.keys(HORNS) : k === 'bearing' ? Object.keys(BEARINGS) : k === 'linear_bearing' ? Object.keys(LINEAR_BEARINGS) : k === 'extrusion' ? Object.keys(EXTRUSIONS) : k === 'standoff' ? STANDOFF_SIZES : k === 'rod' ? ['3', '4', '5', '6', '8', '10', '12', '15', '16', '20'] : Object.keys(METRIC)
     for (const s of sizes) out.push(stdSpec(k, s, k === 'servo_bracket' ? undefined : length))
   }
   return out

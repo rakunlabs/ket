@@ -10,7 +10,8 @@ import { mechanismShape } from '../mechanisms'
 import { MeshBody, paintAll } from '../mesh-body'
 import type { Kernel } from '../kernel'
 import { PLANE_AXES, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
-import { makeDraft, makeHole, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
+import { makeDraft, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
+import { makeFasteners, makeHole } from './holes'
 import { makeBrick, makeBrickInterface } from './bricks'
 import { makeShaftFeature } from './shaft'
 import { makeSheetMetal } from './sheetmetal'
@@ -89,6 +90,8 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       return makeHole(k, f, warnings)
     case 'insert_boss':
       return makeInsertBoss(k, f, warnings)
+    case 'fasteners':
+      return makeFasteners(k, f, warnings)
     case 'shaft_feature':
       return makeShaftFeature(k, f, warnings)
     case 'thread':

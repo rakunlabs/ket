@@ -246,6 +246,11 @@ export function faceConnector(shape: Shape3D, sel: Selector, params: Map<string,
   throw fail(faces.length > 1 ? 'they are not one flat face or one cylinder' : `a ${typeList.replace(/^1 /, '')} face has no connector`)
 }
 
+/** The rigid move a mated transform / instance / std_part made when it was built (undefined for others). */
+export function matePoseOf(k: Kernel, name: string): Pose | undefined {
+  return recs(k).get(name)?.pose
+}
+
 /** The std part a body is (through plain transforms, instances and mates), with its pose from the part's natural frame. */
 export function stdPoseOf(k: Kernel, name: string, depth = 0): { pose: Pose; spec: StdSpec; mated?: boolean } | undefined {
   if (depth > 100) return undefined
@@ -373,6 +378,13 @@ export function stdShape(spec: StdSpec, chamfer: number): Shape3D {
     }
     case 'nut':
       return hex(d.s, d.m).cut(cyl(d.d / 2, d.m + 2, -1))
+    case 'standoff': {
+      // Hex body with tapped (tap drill) bores at both ends; male-female: a stud below.
+      const tap = d.d * 0.8
+      let s = hex(d.s, d.length).cut(cyl(tap / 2, d.length + 2, -1))
+      if (d.stud) s = s.fuse(cyl(d.d / 2, d.stud + 0.01, -d.stud))
+      return s
+    }
     case 'washer':
       return tube(d.d2 / 2, d.d1 / 2, d.h)
     case 'screw': {
@@ -389,7 +401,7 @@ export function makeStdPart(k: Kernel, f: F<'std_part'>, warnings: string[]): Sh
   const p = k.parameters
   const length = f.length !== undefined ? num(f.length, p, `${f.name}.length`) : undefined
   const spec = stdSpec(f.kind, f.size, length)
-  if (f.length !== undefined && !['extrusion', 'rod', 'screw', 'bolt', 'servo_bracket'].includes(f.kind)) warnings.push(`length is not used by a ${f.kind} (its size fixes it)`)
+  if (f.length !== undefined && !['extrusion', 'rod', 'screw', 'bolt', 'standoff', 'servo_bracket'].includes(f.kind)) warnings.push(`length is not used by a ${f.kind} (its size fixes it)`)
   const chamfer = num(f.chamfer, p, `${f.name}.chamfer`, 0)
   if (chamfer && f.kind !== 'rod') warnings.push('chamfer is only used by rods')
   const pre = axisPose(f.axis)

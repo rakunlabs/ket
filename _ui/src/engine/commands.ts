@@ -527,19 +527,41 @@ const metric = z.enum(['M2', 'M2.5', 'M3', 'M4', 'M5', 'M6'])
 featureCommand(
   'hole',
   'hole',
-  'Drill screw holes into a face of a body: plain (clearance hole, ISO 273 normal fit by default), counterbore (room for a socket head cap screw, ISO 4762), countersink (90° for a flat head, ISO 10642) or tapped (tap drill for a thread cut later or a self-tapping screw in plastic). size (M2..M6) sets the diameters; d overrides the hole diameter. Through the whole body unless depth is given. clearance adds to every diameter for 3D printing (0.1..0.2 mm). The face is found by selector on every rebuild.',
+  'Drill screw holes into a face of a body: plain (clearance hole, ISO 273 normal fit by default), counterbore (room for a socket head cap screw, ISO 4762), countersink (90° for a flat head, ISO 10642), tapped (tap drill for a thread cut later or a self-tapping screw in plastic) or insert (heat-set insert hole, M2..M5, its length + 0.5 deep). size (M2..M6) sets the diameters; d overrides the hole diameter. Through the whole body unless depth is given. clearance adds to every diameter for 3D printing (0.1..0.2 mm). The face is found by selector on every rebuild. Holes that fasten one part to another are a stack: drill the first part on a face (counterbore / plain), then give each next part a hole with from: "<that hole>" instead of face/at: it follows those axes as built (also after the part moved) and is drilled where each axis meets this target (default through; tapped 2 × d deep, insert its length + 0.5), so the holes always line up. Then fasteners holes: "<first hole>" puts the screws in. list_holes shows the axes.',
   {
     target: featureRef,
-    face: faceSel,
-    at: z.array(vec2).min(1).max(200).describe('Hole centers [u, v] on the face'),
-    kind: z.enum(['plain', 'counterbore', 'countersink', 'tapped']).optional().describe('Default plain'),
+    face: faceSel.optional().describe('One flat face of target the holes start from, e.g. { where: ">Z" }; they go in along its normal. Not with from'),
+    at: z.array(vec2).min(1).max(200).optional().describe('Hole centers [u, v] on the face (from its center, as for a sketch on a face). Not with from'),
+    from: featureRef.optional().describe('A hole feature on the part this one is fastened to: use its axes (where that part is now) instead of face/at; the size defaults to its size'),
+    kind: z.enum(['plain', 'counterbore', 'countersink', 'tapped', 'insert']).optional().describe('Default plain'),
     size: metric.optional(),
     d: expr.optional().describe('Hole diameter, mm (overrides the size)'),
     fit: z.enum(['close', 'normal']).optional().describe('Clearance fit for plain/counterbore/countersink (default normal)'),
-    depth: expr.optional().describe('Depth below the face, mm (default through)'),
+    depth: expr.optional().describe('Depth below the face (with from: below where the axis enters target), mm; default through, with from: tapped 2 × d, insert its length + 0.5'),
     clearance: expr.optional().describe('Added to every diameter, mm (default 0)'),
   },
-  [{ name: 'lid_screws', target: 'lid', face: { where: '>Z' }, at: [[-16, -10], [16, -10], [-16, 10], [16, 10]], kind: 'countersink', size: 'M3', clearance: 0.15 }],
+  [
+    { name: 'lid_screws', target: 'lid', face: { where: '>Z' }, at: [[-16, -10], [16, -10], [-16, 10], [16, 10]], kind: 'countersink', size: 'M3', clearance: 0.15 },
+    { name: 'base_inserts', target: 'base', from: 'lid_screws', kind: 'insert' },
+  ],
+)
+
+featureCommand(
+  'fasteners',
+  'fasteners',
+  'Put screws (or bolts) into every axis of a hole stack, as one body: holes is the first hole of the stack (where the heads go); hole features with from pointing to it (transitively) are the rest. Each screw sits on its hole axis with the head on the counterbore floor, flush in a countersink (countersunk ISO 10642) or on the face of a plain hole; washer adds a washer under the head, nut a nut (and washer) at the far end. length auto (default) takes the stack along the axis: into a tapped or insert hole at the end, the longest stock length (ISO 4762: M3 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 30, 35, 40) that does not bottom out (0.5 mm short of the end); through with a nut, the shortest that passes the nut by 1 mm. Warns when no hole continues the axis (the screw holds nothing), the stack ends in a clearance hole without a nut, a screw sticks out or bottoms out, or less than 1.5 × d is in a tapped hole. get_bom counts the screws, nuts and washers; list_holes shows the stack.',
+  {
+    holes: featureRef.describe('The first hole feature of the stack (counterbore / countersink / plain on the part the heads are on)'),
+    kind: z.enum(['screw', 'bolt']).optional().describe('screw: socket head cap screw ISO 4762 (countersunk ISO 10642 in a countersink), default; bolt: hex bolt ISO 4014'),
+    size: z.enum(['M2', 'M2.5', 'M3', 'M4', 'M5', 'M6', 'M8', 'M10', 'M12']).optional().describe('Default the hole\'s size'),
+    length: z.union([expr, z.literal('auto')]).optional().describe('Length under the head (countersunk: overall), mm, or "auto" (default): from the stack, a stock length'),
+    nut: z.boolean().optional().describe('A hex nut ISO 4032 at the far end of the stack (through clearance holes)'),
+    washer: z.boolean().optional().describe('Washers ISO 7089 under the head (and the nut)'),
+  },
+  [
+    { name: 'lid_fasteners', holes: 'lid_screws' },
+    { name: 'bracket_bolts', holes: 'bracket_holes', nut: true, washer: true },
+  ],
 )
 
 featureCommand(
@@ -858,6 +880,9 @@ define({
       if (typeof g.source === 'string') g.source = ren(g.source)
       if (typeof g.of === 'string') g.of = ren(g.of)
       if (typeof g.hook === 'string') g.hook = ren(g.hook)
+      // Hole stacks: a hole continues another (from), fasteners name the first hole.
+      if (g.type === 'hole' && typeof g.from === 'string') g.from = ren(g.from)
+      if (g.type === 'fasteners' && typeof g.holes === 'string') g.holes = ren(g.holes)
       // Gears follow the gear they mesh with or share a shaft with; a geneva wheel its drive.
       for (const k of ['mesh', 'coaxial'] as const) {
         const m = g[k] as { with?: string } | undefined

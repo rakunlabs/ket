@@ -177,7 +177,7 @@ describe('find_std_parts and get_bom', () => {
     const small = await query(emptyDoc(), 'find_std_parts', { kind: 'bearing', shaft: 12, max_od: 25 })
     expect(small.parts.map((p: { size: string }) => p.size).sort()).toEqual(['6801', '6901'])
     const m3 = await query(emptyDoc(), 'find_std_parts', { shaft: 3 })
-    expect(new Set(m3.parts.map((p: { kind: string }) => p.kind))).toEqual(new Set(['bearing', 'rod', 'nut', 'washer', 'screw', 'bolt']))
+    expect(new Set(m3.parts.map((p: { kind: string }) => p.kind))).toEqual(new Set(['bearing', 'rod', 'nut', 'washer', 'screw', 'bolt', 'standoff']))
     expect((await query(emptyDoc(), 'find_std_parts', { kind: 'bearing', shaft: 7 })).hint).toMatch(/608/)
     expect(Object.keys(BEARINGS).length).toBeGreaterThanOrEqual(22)
     expect(stdSpec('bearing', '6204').dims).toEqual({ d: 20, D: 47, B: 14 })

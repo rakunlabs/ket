@@ -11,6 +11,7 @@ import { mateSchema } from './mates'
 import { define } from './registry'
 import { common, expr, featureRef, placement, selector } from './schema'
 import { servoData, servoTorque } from './servos'
+import type { FastenerPart } from './kernel/holes'
 import { type StdSpec, BEARINGS, EXTRUSIONS, LINEAR_BEARINGS, METRIC, STD_KINDS, stdCatalog, stdSpec } from './stdparts'
 
 const kind = z.enum(STD_KINDS as [StdPartKind, ...StdPartKind[]])
@@ -20,7 +21,7 @@ define({
   group: 'cad',
   kind: 'mutate',
   description:
-    'Add a standard part with real catalogue dimensions as a solid: bearing (deep groove ISO 15: 623..626, 608, 6000..6004, 6200..6204, 6800..6802, 6900, 6901, MR85, MR105), linear_bearing (LM6UU..LM12UU), extrusion (T-slot 2020, 2040, 3030, 4040; length), rod (size = diameter, length, optional chamfer), nut (ISO 4032), washer (ISO 7089), screw (socket head ISO 4762; length) and bolt (hex ISO 4014; length), metric M2..M12; threads are plain shanks. Robots: servo (SG90, MG90S, MG996R, DS3218, CLS6336HV, STS3215, STS3215_12V, LX-16A, XL430-W250, XL330-M288: case, tabs, output spline, datasheet torque/speed/current; output axis is Z through the origin, case on z = 0..H, output end toward +X; connectors output, idler, mount, tab_output, tab_back, top, bottom, end_output, end_back, side, side_neg), servo_horn (round_micro, arm_micro, round_25T, arm_25T, round_XL430, round_XL330; connectors hub, top, tip) and servo_bracket (size = the servo; length = reach from the axis to the web; connectors horn, axis, pivot, end, end_axis): mate the bracket revolute on the servo output, the next servo fastened on its end. Natural place: axis +Z, bearings/nuts/washers/rods/extrusion standing on z = 0, screws with the head on z = 0..k and the shank down to -length; axis turns that frame. Place it with translate/rotate, or better with mate (e.g. its "bore" connector concentric on a shaft). find_std_parts picks a size by fit; list_connectors shows its named connectors; get_bom lists the parts.',
+    'Add a standard part with real catalogue dimensions as a solid: bearing (deep groove ISO 15: 623..626, 608, 6000..6004, 6200..6204, 6800..6802, 6900, 6901, MR85, MR105), linear_bearing (LM6UU..LM12UU), extrusion (T-slot 2020, 2040, 3030, 4040; length), rod (size = diameter, length, optional chamfer), nut (ISO 4032), washer (ISO 7089), screw (socket head ISO 4762; length) and bolt (hex ISO 4014; length), metric M2..M12; threads are plain shanks; standoff (hex spacer for boards and plates: "M2", "M2.5", "M3" female-female, "M2-MF", "M2.5-MF", "M3-MF" male-female with the stud down; length = the hex body; connectors bottom, top, axis, stud_tip: fasten its bottom on the plate over a hole, the board sits on top). Screws in hole stacks: fasteners puts them on the hole axes with the length chosen. Robots: servo (SG90, MG90S, MG996R, DS3218, CLS6336HV, STS3215, STS3215_12V, LX-16A, XL430-W250, XL330-M288: case, tabs, output spline, datasheet torque/speed/current; output axis is Z through the origin, case on z = 0..H, output end toward +X; connectors output, idler, mount, tab_output, tab_back, tabs_back, top, bottom, end_output, end_back, side, side_neg), servo_horn (round_micro, arm_micro, round_25T, arm_25T, round_XL430, round_XL330; connectors hub, top, tip) and servo_bracket (size = the servo; length = reach from the axis to the web; connectors horn, axis, pivot, end, end_axis): mate the bracket revolute on the servo output, the next servo fastened on its end by tabs_back (servos with tabs) or end_back. Natural place: axis +Z, bearings/nuts/washers/rods/extrusion standing on z = 0, screws with the head on z = 0..k and the shank down to -length; axis turns that frame. Place it with translate/rotate, or better with mate (e.g. its "bore" connector concentric on a shaft). find_std_parts picks a size by fit; list_connectors shows its named connectors; get_bom lists the parts.',
   args: z.object({
     ...common,
     kind,
@@ -90,7 +91,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Search the standard parts library (std_part): bearings, linear bearings, T-slot extrusion, rods, nuts, washers, screws, bolts with their key dimensions, connectors and, for bearings, the recommended ISO 286 fits (housing H7, shaft k6 / j6). Filter by kind, by the shaft it must take (shaft: 8 → bearings with an 8 mm bore, nuts/washers/screws M8), by the largest outside diameter or width, or by text in the designation. Robot servos (kind servo): min_torque (kg·cm stall) and volts pick the lightest servo strong enough; size it with joint_torques (keep it under 30-50 % of stall).',
+    'Search the standard parts library (std_part): bearings, linear bearings, T-slot extrusion, rods, nuts, washers, screws, bolts, hex standoffs with their key dimensions, connectors and, for bearings, the recommended ISO 286 fits (housing H7, shaft k6 / j6). Filter by kind, by the shaft it must take (shaft: 8 → bearings with an 8 mm bore, nuts/washers/screws M8), by the largest outside diameter or width, or by text in the designation. Robot servos (kind servo): min_torque (kg·cm stall) and volts pick the lightest servo strong enough; size it with joint_torques (keep it under 30-50 % of stall).',
   args: z.object({
     kind: kind.optional(),
     shaft: z.number().positive().optional().describe('Bore / thread / rod diameter that must match, mm'),
@@ -123,7 +124,7 @@ define({
       list = list.filter((s) => s.size.toLowerCase().includes(t) || s.designation.toLowerCase().includes(t))
     }
     const limit = a.limit ?? 40
-    const lengthNote = 'extrusion, rod, screw and bolt designations show a sample length of 20 mm: give length in std_part'
+    const lengthNote = 'extrusion, rod, screw, bolt and standoff designations show a sample length of 20 mm: give length in std_part'
     if (!list.length) {
       return {
         count: 0,
@@ -145,8 +146,18 @@ function stdOf(doc: Doc, name: string, depth = 0): Extract<Feature, { type: 'std
   return undefined
 }
 
+/** The fasteners feature a body is, through plain transforms and instances. */
+function stdFasteners(doc: Doc, name: string, depth = 0): string | undefined {
+  const f = doc.features.find((x) => x.name === name)
+  if (!f || depth > 100) return undefined
+  if (f.type === 'fasteners') return f.name
+  if (f.type === 'transform') return stdFasteners(doc, f.target, depth + 1)
+  if (f.type === 'instance') return stdFasteners(doc, f.of, depth + 1)
+  return undefined
+}
+
 /** Parts list of the mechanical design: standard parts by designation, and the other bodies (made parts). */
-export function bom(doc: Doc): Record<string, unknown> {
+export function bom(doc: Doc, fasteners: Record<string, FastenerPart[]> = {}): Record<string, unknown> {
   let params = new Map<string, number>()
   try {
     params = resolveParameters(effectiveParameters(doc))
@@ -159,6 +170,21 @@ export function bom(doc: Doc): Record<string, unknown> {
   const errors: string[] = []
   // Std parts that went into a boolean as tools are cut away, not bought: only visible bodies count.
   for (const f of bodies(doc)) {
+    // Fasteners: the screws, nuts and washers the kernel put on each axis.
+    const fs = fasteners[stdFasteners(doc, f.name) ?? '']
+    if (fs) {
+      for (const x of fs) {
+        const r = rows.get(x.designation) ?? { kind: x.kind, size: x.size, designation: x.designation, count: 0, bodies: [] }
+        r.count += x.count
+        if (!r.bodies.includes(f.name)) r.bodies.push(f.name)
+        rows.set(x.designation, r)
+      }
+      continue
+    }
+    if (stdFasteners(doc, f.name)) {
+      errors.push(`${f.name}: the fasteners are not built (fix the failed feature first), so they are not counted`)
+      continue
+    }
     const sp = stdOf(doc, f.name)
     if (!sp) {
       made.push(f.name)
@@ -193,9 +219,23 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Bill of materials of the mechanical design: standard parts (std_part bodies and their transforms / instances) grouped by designation with count and body names, and the other visible bodies as made parts (printed, machined). Std parts used up as cutting tools are not counted. The board\'s electronic BOM is check_bom / export_fab.',
+    'Bill of materials of the mechanical design: standard parts (std_part bodies and their transforms / instances, and the screws, nuts and washers of fasteners features, one per hole axis) grouped by designation with count and body names, and the other visible bodies as made parts (printed, machined). Std parts used up as cutting tools are not counted. The board\'s electronic BOM is check_bom / export_fab.',
   args: z.object({}),
-  run(ctx) {
-    return bom(ctx.doc)
+  async run(ctx) {
+    const fasteners = ctx.doc.features.some((f) => f.type === 'fasteners') ? (await ctx.kernel.holes('')).fasteners : {}
+    return bom(ctx.doc, fasteners)
+  },
+})
+
+define({
+  name: 'list_holes',
+  group: 'query',
+  kind: 'query',
+  description:
+    'The hole features and their axes, where the parts are now: per hole feature its target, the body it ends up in, from (the hole it continues), used_by (holes with from pointing to it, and fasteners on its stack), and each axis: origin (entry point on the part, world), dir (into the material), d, depth (into the part), kind, through, size, seat (where a head sits along dir: the counterbore floor). missed lists from axes that do not meet the target (parts not aligned). Use it to check that a stack lines up and before fasteners.',
+  args: z.object({ name: featureRef.optional().describe('One hole feature (default all)') }),
+  async run(ctx, a) {
+    const r = await ctx.kernel.holes(a.name)
+    return { holes: r.holes, ...(Object.keys(r.fasteners).length ? { fasteners: r.fasteners } : {}) }
   },
 })
