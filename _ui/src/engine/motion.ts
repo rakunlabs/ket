@@ -486,7 +486,26 @@ export function motionPlan(doc: Doc, params: Map<string, number>, mates: MateInf
     }
   }
   resolvePending(true)
+  // A moving body changed in place later (holes drilled, filleted, a union onto it): the visible
+  // result moves like its input. Mates name the input, so carry the motion down the chain.
+  const all = new Set([...visible, ...doc.features.map((f) => f.name)])
+  for (let round = 0; round < 50; round++) {
+    mateMotions(doc, params, plan, mates, byBody, all, false, solved)
+    let changed = false
+    for (const f of doc.features) {
+      if (byBody.has(f.name) || f.type === 'transform' || f.type === 'instance') continue
+      // Screws on a hole stack move with the part their heads are on (the first hole's body).
+      const input = f.type === 'fasteners' ? f.holes : f.type === 'boolean' ? f.target : 'target' in f && typeof f.target === 'string' ? f.target : undefined
+      const mv = input ? byBody.get(input) : undefined
+      if (!mv) continue
+      byBody.set(f.name, { ...mv, body: f.name })
+      changed = true
+    }
+    if (!changed) break
+  }
+  // Mates onto a body that moves through such a chain ride on it too.
   mateMotions(doc, params, plan, mates, byBody, visible, true, solved)
+  for (const [name] of byBody) if (!visible.has(name)) byBody.delete(name)
   if (plan.joint_range) {
     const [lo, hi] = plan.joint_range
     if (lo > hi) {

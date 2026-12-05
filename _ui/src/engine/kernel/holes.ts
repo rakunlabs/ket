@@ -11,10 +11,12 @@ import { type Feature, holeStack, placeChain } from '../doc'
 import { num } from '../expr'
 import { INSERTS, SCREWS, insert, screw, stockLength } from '../fasteners'
 import type { Kernel } from '../kernel'
+import type { SketchFrame } from './types'
+import type { Selector } from '../doc'
 import { type Pose, IDENTITY, applyPose, compose, placePose, rotate } from '../mates'
 import { METRIC, stdSpec } from '../stdparts'
 import { type V3, add3 as add, dot3 as dot, len3, mul3 as mul, norm3, sub3 as sub } from '../vec3'
-import { matePoseOf, poseShape, stdShape } from './assembly'
+import { matePoseOf, poseShape, stdPoseOf, stdShape } from './assembly'
 import { cone, points, rod, throughDepth } from './mechanical'
 import { place, vec } from './placement'
 import { bboxOf, volumeOf } from './shapes'
@@ -130,6 +132,117 @@ export function raySegments(shape: Shape3D, o: V3, u: V3): [number, number][] {
   return out
 }
 
+/**
+ * A face frame whose u follows the part: on a moved part (mate, instance, transform) the
+ * face's u is the part's own X turned with it (else world X, which differs per copy),
+ * so the same at lands on the same spot of every copy of a part.
+ */
+function partFrame(k: Kernel, target: string, fr: SketchFrame): SketchFrame {
+  const pose = bodyPose(k, target)
+  if (!pose) return fr
+  const n = fr.normal
+  for (const ref of [[1, 0, 0], [0, 1, 0]] as V3[]) {
+    const w = rotate(pose.r, ref)
+    const d = dot(w, n)
+    const u0: V3 = [w[0] - d * n[0], w[1] - d * n[1], w[2] - d * n[2]]
+    if (len3(u0) < 0.3) continue
+    const u = norm3(u0)
+    const v: V3 = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+    return { ...fr, u: r6v(u), v: r6v(v) }
+  }
+  return fr
+}
+
+/**
+ * A face selector given in the part's own coordinates (local: true): its near / inBox points and its
+ * direction words are taken in the frame the part was modelled in, then moved with the part, so the
+ * selector keeps picking the same face of every copy and in every pose.
+ */
+function worldFace(k: Kernel, target: string, sel: Selector): Selector {
+  if (!sel.local) return sel
+  const pose = bodyPose(k, target) ?? IDENTITY
+  const p = k.parameters
+  const { local: _l, ...rest } = sel
+  const out: Selector = { ...rest }
+  if (sel.near) out.near = r6v(applyPose(pose, vec(sel.near, p, 'face.near')))
+  if (sel.inBox) {
+    // The box's 8 corners moved with the part; the world box around them (a turned box grows a little).
+    const a = vec(sel.inBox[0], p, 'face.inBox[0]')
+    const b = vec(sel.inBox[1], p, 'face.inBox[1]')
+    const pts: V3[] = []
+    for (const x of [a[0], b[0]]) for (const y of [a[1], b[1]]) for (const z of [a[2], b[2]]) pts.push(applyPose(pose, [x, y, z]))
+    out.inBox = [r6v([0, 1, 2].map((i) => Math.min(...pts.map((q) => q[i]))) as V3), r6v([0, 1, 2].map((i) => Math.max(...pts.map((q) => q[i]))) as V3)]
+  }
+  if (sel.where) out.where = undefined
+  return { ...out, ...(sel.where ? { where: sel.where } : {}), __pose: pose } as Selector
+}
+
+/** Picks one flat face of target by a local selector: direction words are tested against the part's own axes. */
+function localFaceIndex(k: Kernel, target: string, sel: Selector): Selector {
+  const anySel = sel as Selector & { __pose?: Pose }
+  const pose = anySel.__pose
+  const { __pose: _p, ...plain } = anySel
+  if (!pose || !sel.where) return plain
+  const faces = k.faces(target, { ...plain, where: undefined })
+  const terms = sel.where.split(/\s+and\s+/)
+  const axisOf = (ax: string): V3 => rotate(pose.r, [ax === 'X' ? 1 : 0, ax === 'Y' ? 1 : 0, ax === 'Z' ? 1 : 0])
+  let picked = faces
+  for (const term of terms) {
+    const m = /^(not\s+)?([<>+\-|#])([XYZ])$/.exec(term.trim())
+    if (!m) throw new Error(`face selector "${term}" with local: use >Z <Z +Z -Z |Z #Z (part axes), joined with " and "`)
+    const [, neg, op, ax] = m
+    const u = axisOf(ax)
+    let keep: (f: (typeof faces)[number]) => boolean
+    if (op === '>' || op === '<') {
+      const vals = picked.map((f) => dot(f.center, u))
+      const ext = op === '>' ? Math.max(...vals) : Math.min(...vals)
+      keep = (f) => Math.abs(dot(f.center, u) - ext) < 1e-3
+    } else if (op === '+' || op === '-') keep = (f) => !!f.normal && dot(f.normal, u) * (op === '+' ? 1 : -1) > 1 - 1e-3
+    else if (op === '|') keep = (f) => !!f.normal && Math.abs(dot(f.normal, u)) > 1 - 1e-3
+    else keep = (f) => !!f.normal && Math.abs(dot(f.normal, u)) < 1e-3
+    picked = picked.filter((f) => (neg ? !keep(f) : keep(f)))
+  }
+  if (picked.length !== 1) throw new Error(`the local face selector picks ${picked.length} faces of "${target}"; make it pick one (add near or inBox in the part's own coordinates; list_faces shows them)`)
+  const c = picked[0].center
+  return { type: 'plane', inBox: [c.map((v) => v - 1e-3) as V3, c.map((v) => v + 1e-3) as V3] }
+}
+
+/** The placement of a body from the shape it was made from: through mates, instances and transforms (undefined when it was not moved). */
+function bodyPose(k: Kernel, name: string, depth = 0): Pose | undefined {
+  const f = k.doc?.features.find((x) => x.name === name)
+  if (!f || depth > 100) return undefined
+  const p = k.parameters
+  if (f.type === 'std_part') return stdPoseOf(k, name)?.pose
+  if (f.type === 'instance' || f.type === 'transform') {
+    const src = f.type === 'instance' ? f.of : f.target
+    const own = f.mate ? matePoseOf(k, f.name) : f.type === 'transform' && f.align ? undefined : placePose(vec(f.rotate, p, `${f.name}.rotate`), vec(f.translate, p, `${f.name}.translate`))
+    if (!own) return undefined
+    const inner = bodyPose(k, src, depth + 1)
+    return inner ? compose(own, inner) : own
+  }
+  // Changes in place (holes, fillets, unions onto it) keep the placement of what they change.
+  const inputs = f.type === 'boolean' ? [f.target] : 'target' in f && typeof f.target === 'string' ? [f.target] : []
+  return inputs[0] ? bodyPose(k, inputs[0], depth + 1) : undefined
+}
+
+/**
+ * Where the axis runs through a part that already has a bore there (a standoff, a servo tab, a bought part):
+ * no material on the axis itself, so read the material around it, 8 directions at radius r; the first wall.
+ */
+function aroundAxis(target: Shape3D, o: V3, dir: V3, r: number): [number, number][] {
+  const u = norm3(Math.abs(dir[2]) < 0.9 ? cross(dir, [0, 0, 1]) : cross(dir, [1, 0, 0]))
+  const v = cross(dir, u)
+  let best: [number, number] | undefined
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4
+    const segs = raySegments(target, add(o, add(mul(u, Math.cos(a) * r), mul(v, Math.sin(a) * r))), dir).filter((g) => g[1] > 1e-3)
+    if (segs.length && (!best || segs[0][0] < best[0] - 1e-6)) best = segs[0]
+  }
+  return best ? [best] : []
+}
+
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
 /** The rigid move of one feature that carries a body on (identity for changes in place). */
 function stepPose(k: Kernel, f: Feature): Pose | undefined {
   if (f.type !== 'transform') return IDENTITY
@@ -228,7 +341,8 @@ export function makeHole(k: Kernel, f: F<'hole'>, warnings: string[]): Shape3D {
       fromD = src.axes[0]?.d
       entries = []
       for (const a of src.axes) {
-        const segs = raySegments(target, a.origin, a.dir).filter((g) => g[1] > 1e-3)
+        let segs = raySegments(target, a.origin, a.dir).filter((g) => g[1] > 1e-3)
+        if (!segs.length) segs = aroundAxis(target, a.origin, a.dir, a.d / 2 + 0.4)
         if (!segs.length) {
           missed.push(a.index)
           continue
@@ -237,15 +351,38 @@ export function makeHole(k: Kernel, f: F<'hole'>, warnings: string[]): Shape3D {
         const t0 = Math.max(g[0], 0)
         entries.push({ index: a.index, origin: add(a.origin, mul(a.dir, t0)), dir: a.dir, seg: [t0, g[1]] })
       }
-      for (const i of missed) warnings.push(`hole ${i} of ${f.from} misses ${f.target}: the parts are not aligned (the axis runs from the ${f.from} entry face along its direction and never meets ${f.target}); move ${f.target} under the holes, or check list_holes`)
+      // A part that takes only some axes on purpose (one standoff of four, one bracket of two) is fine when the
+      // missed axes are taken by other holes continuing the same from; warn only about axes nothing takes.
+      const takenElsewhere = new Set<number>()
+      for (const g of k.doc!.features) {
+        if (g.type !== 'hole' || g.from !== f.from || g.name === f.name) continue
+        const r = recs(k).get(g.name)
+        if (r) for (const a of r.axes) takenElsewhere.add(a.index)
+      }
+      const lone = missed.filter((i) => !takenElsewhere.has(i))
+      const sibling = k.doc!.features.some((g) => g.type === 'hole' && g.from === f.from && g.name !== f.name)
+      if (!sibling) for (const i of lone) warnings.push(`hole ${i} of ${f.from} misses ${f.target}: the parts are not aligned (the axis runs from the ${f.from} entry face along its direction and never meets ${f.target}); move ${f.target} under the holes, or check list_holes`)
       if (!entries.length) throw new Error(`no axis of "${f.from}" meets "${f.target}": the parts are not aligned. The axes go from the face of ${f.from} into its part and on; ${f.target} must lie further along them (list_holes shows the axes; measure_between the parts)`)
     } else {
       if (!f.face || !f.at) throw new Error('give face and at (holes on a face of target), or from (the hole on the part this one is fastened to)')
-      const fr = k.faceFrame(f.target, f.face, 0, f.name)
+      const fr = partFrame(k, f.target, k.faceFrame(f.target, localFaceIndex(k, f.target, worldFace(k, f.target, f.face)), 0, f.name))
       const into = mul(fr.normal, -1)
       entries = points(fr, f.at, p, f.name).map((c, index) => {
-        // The wall under the point, for the record (through depth, entry below a step).
-        const segs = raySegments(target, c, into).filter((g) => g[1] > 1e-3 && g[0] > -1e-3)
+        // The wall under the point, for the record (through depth, entry below a step). Where the part already
+        // has a hole there (a servo tab, a bought part), the axis finds no material: read the wall beside it.
+        let segs = raySegments(target, c, into).filter((g) => g[1] > 1e-3 && g[0] > -1e-3)
+        if (!segs.length || segs[0][0] > 1e-3) {
+          // Around the hole in 8 directions, just outside its radius: the thinnest wall that starts at the face.
+          const r0 = (s?.normal ?? (f.d !== undefined ? n(f.d, 'd') : 3)) / 2 + 0.4
+          let best: [number, number] | undefined
+          for (let i = 0; i < 8; i++) {
+            const a = (i * Math.PI) / 4
+            const off = add(mul(fr.u, Math.cos(a) * r0), mul(fr.v, Math.sin(a) * r0))
+            const ring = raySegments(target, add(c, off), into).filter((g) => g[1] > 1e-3 && g[0] > -1e-3 && g[0] < 1e-3)
+            if (ring.length && (!best || ring[0][1] < best[1])) best = ring[0]
+          }
+          if (best) segs = [best]
+        }
         return { index, origin: c, dir: into, ...(segs[0] ? { seg: segs[0] } : {}) }
       })
     }
@@ -267,7 +404,7 @@ export function makeHole(k: Kernel, f: F<'hole'>, warnings: string[]): Shape3D {
   if (given !== undefined && !(given > 0)) throw new Error('depth must be > 0')
   const blindDefault = ins ? ins.length + 0.5 : kind === 'tapped' && f.from && s ? 2 * s.d : undefined
   if (f.depth === undefined && kind === 'tapped' && !f.from) warnings.push('a tapped hole through the whole body: give depth for a blind hole')
-  const faceThrough = !f.from && f.face ? throughDepth(k, f.target, k.faceFrame(f.target, f.face, 0, f.name)) : undefined
+  const faceThrough = !f.from && f.face ? throughDepth(k, f.target, k.faceFrame(f.target, localFaceIndex(k, f.target, worldFace(k, f.target, f.face)), 0, f.name)) : undefined
 
   const tools: Shape3D[] = []
   const axes: AxisRec[] = []
@@ -281,10 +418,15 @@ export function makeHole(k: Kernel, f: F<'hole'>, warnings: string[]): Shape3D {
     else if (blindDefault !== undefined) depth = blindDefault
     else {
       through = true
-      depth = f.from ? wall! + 1 : faceThrough!
+      // Through the wall under the point (a tab, a flange), not the whole body behind it; the box depth when the wall is unknown.
+      depth = f.from ? wall! + 1 : wall !== undefined ? wall + 1 : faceThrough!
     }
     if (blindDefault !== undefined && given === undefined && wall !== undefined && depth >= wall - 1e-6) {
       warnings.push(`hole ${e.index}: the ${kind === 'insert' ? `insert hole (${depth.toFixed(1)} mm)` : `tapped hole (${depth.toFixed(1)} mm)`} goes through the ${wall.toFixed(1)} mm wall of ${f.target}; make the part thicker there or give depth`)
+    }
+    if ((kind === 'counterbore' || kind === 'countersink') && wall !== undefined) {
+      const head = kind === 'counterbore' ? seat : (s!.csk_d - s!.d) / 2
+      if (head > wall - 0.8 - 1e-6) warnings.push(`hole ${e.index}: the ${kind} (${head.toFixed(1)} mm deep) leaves ${Math.max(0, wall - head).toFixed(1)} mm of the ${wall.toFixed(1)} mm wall under the head; the head would sink into the next part. Make the wall at least ${(head + 1.2).toFixed(1)} mm, or use a plain hole with the head on the face`)
     }
     const top = add(e.origin, mul(e.dir, -lift))
     tools.push(rod(top, e.dir, d / 2, depth + lift))
@@ -356,6 +498,7 @@ export function makeFasteners(k: Kernel, f: F<'fasteners'>, warnings: string[]):
     counts.set(part.designation, r)
   }
   const lengths = new Set<number>()
+  const noWasher = new Set<number>()
   for (const h of heads) {
     const u = h.dir
     // The stack on this axis: the first hole and every member axis on the same line.
@@ -368,7 +511,10 @@ export function makeFasteners(k: Kernel, f: F<'fasteners'>, warnings: string[]):
     const where = `axis ${h.index}`
     if (parts.length === 1) warnings.push(`${where}: no hole continues it (only ${first.name}), so the screw holds nothing; add a hole with from: "${first.name}" on the part it fastens`)
     // Under the head: from the seat (counterbore floor, face, or the countersink top) less a washer.
-    const headAt = csk && kind === 'screw' ? 0 : h.seat - washerH
+    // A washer under the head only where it fits: not in a countersink, not in a counterbore narrower than the washer.
+    const headWasher = f.washer && !(csk && kind === 'screw') && !(h.kind === 'counterbore' && m.washer.d2 > (SCREWS[size]?.head_d ?? 0) + 0.4)
+    if (f.washer && h.kind === 'counterbore' && !headWasher) noWasher.add(h.index)
+    const headAt = csk && kind === 'screw' ? 0 : h.seat - (headWasher ? washerH : 0)
     let L: number
     let nutAt: number | undefined
     if (fixedLen !== undefined) L = fixedLen
@@ -412,7 +558,7 @@ export function makeFasteners(k: Kernel, f: F<'fasteners'>, warnings: string[]):
       shapes.push(poseShape(stdShape(spec, 0), at(headAt)))
       count({ kind, size, designation: spec.designation })
     }
-    if (f.washer && !(csk && kind === 'screw')) {
+    if (headWasher) {
       const w = stdSpec('washer', size)
       // Washers stand on z = 0..h: under the head they reach from headAt to the seat.
       shapes.push(poseShape(stdShape(w, 0), at(h.seat)))
@@ -431,6 +577,7 @@ export function makeFasteners(k: Kernel, f: F<'fasteners'>, warnings: string[]):
     }
   }
   if (!shapes.length) throw new Error(`"${first.name}" has no hole axes`)
+  if (noWasher.size) warnings.push(`no washer under the heads in the counterbore of ${first.name} (a ${size} washer is wider than the bore); the washer goes under the nut only`)
   if (lengths.size > 1) warnings.push(`the axes need different lengths (${[...lengths].sort((a, b) => a - b).join(', ')} mm); get_bom lists each`)
   fRecs(k).set(f.name, [...counts.values()])
   return (shapes.length === 1 ? shapes[0] : R.makeCompound(shapes)) as Shape3D

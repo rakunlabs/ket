@@ -29,6 +29,7 @@ export const selector = z
     type: z.string().optional().describe('Faces: plane, cylinder, cone, sphere, torus. Edges: line, circle, ellipse, bspline.'),
     inBox: z.tuple([vec3, vec3]).optional().describe('Only elements whose center is in the box [[x0,y0,z0],[x1,y1,z1]]'),
     near: vec3.optional().describe('Only elements touching this point'),
+    local: z.boolean().optional().describe('hole face only: near, inBox and the axis words (>Z, -X) are in the part\'s own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose'),
   })
   .describe('Picks faces or edges by meaning; check the result with list_faces / list_edges')
 

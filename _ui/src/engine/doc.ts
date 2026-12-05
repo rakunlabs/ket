@@ -30,6 +30,8 @@ export interface Selector {
   type?: string
   /** Only faces/edges that touch this point (within 0.01mm). */
   near?: Vec3E
+  /** hole faces: near, inBox and the axis words are in the part's own coordinates (as modelled, before mates / instances / transforms moved it). */
+  local?: boolean
 }
 
 export interface Transform {

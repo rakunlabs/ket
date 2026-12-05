@@ -212,3 +212,103 @@ describe('standoffs', () => {
     expect(found.parts.map((p: { size: string }) => p.size)).toEqual(['M3', 'M3-MF'])
   })
 })
+
+describe('holes on moved copies', () => {
+  it('at follows the part, so the same at lands on the same spot of every turned copy', () => {
+    let doc = run(emptyDoc(), 'box', { name: 'plate', size: [40, 20, 4], hidden: true })
+    doc = run(doc, 'transform', { name: 'a', target: 'plate', rotate: [0, 0, 0] })
+    doc = run(doc, 'instance', { name: 'b', of: 'a', rotate: [0, 0, 90], translate: [100, 0, 0] })
+    doc = run(doc, 'hole', { name: 'ha', target: 'a', face: { where: '>Z' }, at: [[15, 0]], size: 'M3' })
+    doc = run(doc, 'hole', { name: 'hb', target: 'b', face: { where: '>Z' }, at: [[15, 0]], size: 'M3' })
+    const k = new Kernel()
+    k.build(doc)
+    const [pa] = k.holeAxes('ha')
+    const [pb] = k.holeAxes('hb')
+    // The plate is 40 long along its own X: on the turned copy that is world Y.
+    expect(pa.origin[0]).toBeCloseTo(15, 4)
+    expect(pb.origin[0]).toBeCloseTo(100, 4)
+    expect(pb.origin[1]).toBeCloseTo(15, 4)
+  })
+})
+
+describe('holes through a flange', () => {
+  it('a face hole goes through the wall under it, not the whole body behind', () => {
+    // An L: a 4 mm flange sticking out over empty space next to a tall block.
+    let doc = run(emptyDoc(), 'box', { name: 'web', size: [10, 20, 40] })
+    doc = run(doc, 'box', { name: 'flange', size: [20, 20, 4], translate: [15, 0, 30] })
+    doc = run(doc, 'boolean', { name: 'part', op: 'union', target: 'web', tools: ['flange'] })
+    doc = run(doc, 'box', { name: 'base', size: [60, 40, 10], translate: [0, 0, -10] })
+    doc = run(doc, 'hole', { name: 'h', target: 'part', face: { type: 'plane', inBox: [[11, -11, 33.9], [26, 11, 34.1]] }, at: [[3, 0]], size: 'M3' })
+    const k = new Kernel()
+    const b = k.build(doc)
+    expect(b.features.find((f) => f.name === 'h')?.error).toBeUndefined()
+    const [a] = k.holeAxes('h')
+    expect(a.depth).toBeCloseTo(4, 3)
+  })
+})
+
+describe('counterbore in a thin wall', () => {
+  it('warns when the head would sink into the next part', () => {
+    let doc = run(emptyDoc(), 'box', { name: 'plate', size: [30, 30, 3] })
+    doc = run(doc, 'hole', { name: 'h', target: 'plate', face: { where: '>Z' }, at: [[0, 0]], kind: 'counterbore', size: 'M3' })
+    const k = new Kernel()
+    const b = k.build(doc)
+    expect(b.features.find((f) => f.name === 'h')!.warnings?.join(' ')).toMatch(/head would sink/)
+  })
+})
+
+describe('holes on turned std parts', () => {
+  it('at on a turned servo follows the servo, not the world', () => {
+    let doc = run(emptyDoc(), 'std_part', { name: 'a', kind: 'servo', size: 'MG996R' })
+    doc = run(doc, 'std_part', { name: 'b', kind: 'servo', size: 'MG996R', rotate: [0, 0, 60], translate: [100, 0, 0] })
+    const k0 = new Kernel()
+    k0.build(doc)
+    const fa = k0.faces('a', { type: 'plane', where: '+Z' }).filter((f) => Math.abs(f.area - 101.932) < 1)
+    const fb = k0.faces('b', { type: 'plane', where: '+Z' }).filter((f) => Math.abs(f.area - 101.932) < 1)
+    const box = (c: number[]) => [c.map((v) => v - 0.5), c.map((v) => v + 0.5)]
+    doc = run(doc, 'hole', { name: 'ha', target: 'a', face: { type: 'plane', inBox: box(fa[0].center) }, at: [[0, 5]], size: 'M3' })
+    doc = run(doc, 'hole', { name: 'hb', target: 'b', face: { type: 'plane', inBox: box(fb.find((f) => Math.sign(f.center[0] - 100) === Math.sign(fa[0].center[0]))!.center) }, at: [[0, 5]], size: 'M3' })
+    const k = new Kernel()
+    k.build(doc)
+    const [pa] = k.holeAxes('ha')
+    const [pb] = k.holeAxes('hb')
+    // Same spot of the servo: b's hole is a's turned by 60° about Z and moved.
+    const a = (60 * Math.PI) / 180
+    expect(pb.origin[0]).toBeCloseTo(100 + pa.origin[0] * Math.cos(a) - pa.origin[1] * Math.sin(a), 3)
+    expect(pb.origin[1]).toBeCloseTo(pa.origin[0] * Math.sin(a) + pa.origin[1] * Math.cos(a), 3)
+  })
+})
+
+describe('stacks into parts with a bore already', () => {
+  it('a plate screwed into a standoff: hole from on the standoff finds its walls', () => {
+    let doc = run(emptyDoc(), 'box', { name: 'plate', size: [40, 40, 3] })
+    doc = run(doc, 'std_part', { name: 'so', kind: 'standoff', size: 'M3', length: 10, translate: [10, 10, 3] })
+    doc = run(doc, 'hole', { name: 'h', target: 'plate', face: { where: '<Z' }, at: [[10, -10]], size: 'M3' })
+    doc = run(doc, 'hole', { name: 't', target: 'so', from: 'h', kind: 'tapped', depth: 6 })
+    doc = run(doc, 'fasteners', { name: 'f', holes: 'h' })
+    const k = new Kernel()
+    const b = k.build(doc)
+    const st = (n: string) => b.features.find((f) => f.name === n)!
+    expect(st('t').error).toBeUndefined()
+    expect(st('f').error).toBeUndefined()
+    expect(st('f').warnings ?? []).toEqual([])
+  })
+})
+
+describe('local face selectors', () => {
+  it('pick the same face of a moved copy, in its own coordinates', () => {
+    let doc = run(emptyDoc(), 'box', { name: 'blk', size: [30, 20, 10], hidden: true })
+    doc = run(doc, 'instance', { name: 'a', of: 'blk', rotate: [90, 0, 30], translate: [50, 20, 5] })
+    doc = run(doc, 'hole', { name: 'h', target: 'a', face: { where: '>Z', local: true }, at: [[8, 0]], size: 'M3', depth: 5 })
+    const k = new Kernel()
+    const b = k.build(doc)
+    expect(b.features.find((f) => f.name === 'h')?.error).toBeUndefined()
+    const [ax] = k.holeAxes('h')
+    // The part's +Z went to world -Y after rotate X 90°, then turned 30° about Z: the hole goes in along the part's -Z.
+    // Part +Z: Rx 90° takes it to -Y, Rz 30° to (sin 30°, -cos 30°, 0); the hole goes in against it.
+    const r = (30 * Math.PI) / 180
+    expect(ax.dir[0]).toBeCloseTo(-Math.sin(r), 4)
+    expect(ax.dir[1]).toBeCloseTo(Math.cos(r), 4)
+    expect(ax.dir[2]).toBeCloseTo(0, 4)
+  })
+})

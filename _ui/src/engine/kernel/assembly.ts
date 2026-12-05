@@ -300,7 +300,15 @@ function connector(k: Kernel, body: Body, c: MateConnector, std: { pose: Pose; s
     if (len3(z) < 1e-9) throw new Error(`${what}: axis must not be [0, 0, 0]`)
     fr = { type: 'point', origin: vec(c.point, p, `${what}.point`), z: norm3(z) }
     // On a mated body: from its own coordinates to where it is built.
-    const mp = c.local ? links(k).poses.get(feature) : undefined
+    // A body changed in place after its mate (holes, fillets, a union onto it) has the pose of what it changed.
+    let src = feature
+    for (let g = 0; g < 200 && c.local && !links(k).poses.has(src); g++) {
+      const f = k.doc?.features.find((x) => x.name === src)
+      const next = f && f.type !== 'transform' && f.type !== 'instance' ? (f.type === 'boolean' ? f.target : 'target' in f && typeof f.target === 'string' ? f.target : undefined) : undefined
+      if (!next) break
+      src = next
+    }
+    const mp = c.local ? links(k).poses.get(src) : undefined
     if (mp) fr = { ...fr, origin: applyPose(mp, fr.origin), z: norm3(rotate(mp.r, fr.z)) }
   }
   if (fr.type === 'cylinder' && c.at && c.at !== 'middle') fr = { ...fr, origin: c.at === 'start' ? fr.start! : fr.end! }

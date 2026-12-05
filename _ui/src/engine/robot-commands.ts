@@ -88,14 +88,29 @@ async function mateRows(ctx: Ctx): Promise<MateRow[]> {
   return plan.mates ?? []
 }
 
-/** What a body is mated / transformed from (one step toward the base). */
+/** What a body is mated / transformed from, or changed in place from (one step toward the base). */
 function parentOf(doc: Doc, name: string): string | undefined {
   const f = doc.features.find((x) => x.name === name)
   if (!f) return undefined
   if ('mate' in f && f.mate) return f.mate.to
   if (f.type === 'transform') return f.target
   if (f.type === 'boolean') return f.target
+  if (f.type === 'instance') return f.of
+  if (f.type === 'fasteners') return f.holes
+  // Holes, fillets, chamfers, shaft features: the same part, changed in place.
+  if ('target' in f && typeof f.target === 'string') return f.target
   return undefined
+}
+
+/** A joint's body and every body that is the same part changed in place later (holes drilled into a bracket). */
+function sameParts(doc: Doc, name: string): Set<string> {
+  const out = new Set([name])
+  for (const f of doc.features) {
+    if (f.type === 'transform' || f.type === 'instance' || ('mate' in f && f.mate)) continue
+    const input = f.type === 'boolean' ? f.target : 'target' in f && typeof f.target === 'string' ? f.target : undefined
+    if (input && out.has(input)) out.add(f.name)
+  }
+  return out
 }
 
 function chainOf(doc: Doc, rows: MateRow[], joints: string[], what: string): ChainJoint[] {
@@ -116,9 +131,10 @@ function chainOf(doc: Doc, rows: MateRow[], joints: string[], what: string): Cha
   for (let i = 1; i < joints.length; i++) {
     let p: string | undefined = joints[i]
     let ok = false
+    const prev = sameParts(doc, joints[i - 1])
     for (let k = 0; k < 200 && p; k++) {
       p = parentOf(doc, p)
-      if (p === joints[i - 1]) {
+      if (p !== undefined && prev.has(p)) {
         ok = true
         break
       }
@@ -131,10 +147,11 @@ function chainOf(doc: Doc, rows: MateRow[], joints: string[], what: string): Cha
 async function footPoint(ctx: Ctx, foot: FootArg, last: string, what: string): Promise<V3> {
   if (Array.isArray(foot)) return foot.map(Number) as V3
   let p: string | undefined = foot.body
-  let rides = p === last
+  const lastParts = sameParts(ctx.doc, last)
+  let rides = lastParts.has(p)
   for (let k = 0; k < 200 && p && !rides; k++) {
     p = parentOf(ctx.doc, p)
-    if (p === last) rides = true
+    if (p !== undefined && lastParts.has(p)) rides = true
   }
   if (!rides) throw new Error(`${what}: foot body "${foot.body}" does not ride on the last joint "${last}"; mate (fasten) the foot to it, or give the foot as a point`)
   if (foot.point) {

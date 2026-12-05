@@ -531,7 +531,7 @@ featureCommand(
   {
     target: featureRef,
     face: faceSel.optional().describe('One flat face of target the holes start from, e.g. { where: ">Z" }; they go in along its normal. Not with from'),
-    at: z.array(vec2).min(1).max(200).optional().describe('Hole centers [u, v] on the face (from its center, as for a sketch on a face). Not with from'),
+    at: z.array(vec2).min(1).max(200).optional().describe('Hole centers [u, v] on the face from its center: u along the part\'s own X (world X for an unmoved part; on a mated/instanced/turned part its X turned with it, so the same at fits every copy), v = normal × u. Not with from'),
     from: featureRef.optional().describe('A hole feature on the part this one is fastened to: use its axes (where that part is now) instead of face/at; the size defaults to its size'),
     kind: z.enum(['plain', 'counterbore', 'countersink', 'tapped', 'insert']).optional().describe('Default plain'),
     size: metric.optional(),

@@ -3120,6 +3120,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -3297,6 +3301,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -3474,6 +3482,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -3645,11 +3657,15 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             }
           },
           "at": {
-            "description": "Hole centers [u, v] on the face (from its center, as for a sketch on a face). Not with from",
+            "description": "Hole centers [u, v] on the face from its center: u along the part's own X (world X for an unmoved part; on a mated/instanced/turned part its X turned with it, so the same at fits every copy), v = normal × u. Not with from",
             "minItems": 1,
             "maxItems": 200,
             "type": "array",
@@ -4028,6 +4044,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "One flat face of target the holes start from, e.g. { where: \">Z\" } for the top; they go in along its normal. Positions at are (u, v) on that face from its center, as for a sketch on a face"
@@ -4454,6 +4474,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -4915,6 +4939,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -5119,6 +5147,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -5418,6 +5450,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -5622,6 +5658,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -6011,6 +6051,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -6215,6 +6259,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -6514,6 +6562,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -6718,6 +6770,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -8153,6 +8209,10 @@
                           "items": false,
                           "minItems": 3,
                           "maxItems": 3
+                        },
+                        "local": {
+                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                          "type": "boolean"
                         }
                       },
                       "description": "Picks the bore's cylindrical face (type: \"cylinder\" with near)"
@@ -8270,6 +8330,10 @@
                           "items": false,
                           "minItems": 3,
                           "maxItems": 3
+                        },
+                        "local": {
+                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                          "type": "boolean"
                         }
                       },
                       "description": "Picks the shaft's cylindrical face"
@@ -8810,6 +8874,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         },
                         "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -8937,6 +9005,10 @@
                                     "items": false,
                                     "minItems": 3,
                                     "maxItems": 3
+                                  },
+                                  "local": {
+                                    "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                    "type": "boolean"
                                   }
                                 },
                                 "description": "Face(s) the force is spread over, by area"
@@ -9094,6 +9166,10 @@
                                     "items": false,
                                     "minItems": 3,
                                     "maxItems": 3
+                                  },
+                                  "local": {
+                                    "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                    "type": "boolean"
                                   }
                                 },
                                 "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -9279,6 +9355,10 @@
                                           "items": false,
                                           "minItems": 3,
                                           "maxItems": 3
+                                        },
+                                        "local": {
+                                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                          "type": "boolean"
                                         }
                                       },
                                       "description": "Face(s) the force is spread over, by area"
@@ -9436,6 +9516,10 @@
                                           "items": false,
                                           "minItems": 3,
                                           "maxItems": 3
+                                        },
+                                        "local": {
+                                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                          "type": "boolean"
                                         }
                                       },
                                       "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -9601,6 +9685,10 @@
                                   "items": false,
                                   "minItems": 3,
                                   "maxItems": 3
+                                },
+                                "local": {
+                                  "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                  "type": "boolean"
                                 }
                               },
                               "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -10149,6 +10237,10 @@
                     "items": false,
                     "minItems": 3,
                     "maxItems": 3
+                  },
+                  "local": {
+                    "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                    "type": "boolean"
                   }
                 },
                 "description": "Picks one flat face, e.g. { where: \">Z\" }"
@@ -13580,6 +13672,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -13784,6 +13880,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     }
                   },
@@ -14083,6 +14183,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -14287,6 +14391,10 @@
                             "items": false,
                             "minItems": 3,
                             "maxItems": 3
+                          },
+                          "local": {
+                            "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                            "type": "boolean"
                           }
                         }
                       },
@@ -14640,6 +14748,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -15956,6 +16068,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks one cylindrical face of target: the outside of a shaft or the inside of a bore, e.g. { type: \"cylinder\", near: [0, 0, 30] }; list_faces shows them"
@@ -17275,6 +17391,10 @@
                   "items": false,
                   "minItems": 3,
                   "maxItems": 3
+                },
+                "local": {
+                  "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                  "type": "boolean"
                 }
               },
               "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -17402,6 +17522,10 @@
                           "items": false,
                           "minItems": 3,
                           "maxItems": 3
+                        },
+                        "local": {
+                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                          "type": "boolean"
                         }
                       },
                       "description": "Face(s) the force is spread over, by area"
@@ -17559,6 +17683,10 @@
                           "items": false,
                           "minItems": 3,
                           "maxItems": 3
+                        },
+                        "local": {
+                          "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                          "type": "boolean"
                         }
                       },
                       "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -17744,6 +17872,10 @@
                                 "items": false,
                                 "minItems": 3,
                                 "maxItems": 3
+                              },
+                              "local": {
+                                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                "type": "boolean"
                               }
                             },
                             "description": "Face(s) the force is spread over, by area"
@@ -17901,6 +18033,10 @@
                                 "items": false,
                                 "minItems": 3,
                                 "maxItems": 3
+                              },
+                              "local": {
+                                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                                "type": "boolean"
                               }
                             },
                             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -18066,6 +18202,10 @@
                         "items": false,
                         "minItems": 3,
                         "maxItems": 3
+                      },
+                      "local": {
+                        "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                        "type": "boolean"
                       }
                     },
                     "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -21719,6 +21859,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -21855,6 +21999,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             },
             "description": "Picks faces or edges by meaning; check the result with list_faces / list_edges"
@@ -22498,6 +22646,10 @@
                 "items": false,
                 "minItems": 3,
                 "maxItems": 3
+              },
+              "local": {
+                "description": "hole face only: near, inBox and the axis words (>Z, -X) are in the part's own coordinates, as it was modelled before mates, instances and transforms moved it; the selector then picks the same face on every copy and in every pose",
+                "type": "boolean"
               }
             }
           },

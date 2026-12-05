@@ -246,10 +246,27 @@ export function assemblyCheck(k: Kernel, doc: Doc, opts: AssemblyOptions = {}): 
     if (f.type === 'brick' && f.attach) joins.push([f.name, f.attach.to])
   }
   for (const n of names) if (n.startsWith(PART_PREFIX)) joins.push([n, BOARD])
+  // A mate names the body it was made against; later changes in place (a hole, a fillet, a union onto it)
+  // carry that body on under a new name: follow them to the visible body.
+  const consumer = new Map<string, string>()
+  for (const f of doc.features) {
+    const into = f.type === 'boolean' ? [f.target] : f.type === 'transform' || f.type === 'instance' ? [] : 'target' in f && typeof f.target === 'string' ? [f.target] : []
+    for (const i of into) if (!consumer.has(i)) consumer.set(i, f.name)
+  }
+  const shown = new Set(names)
+  const bodyOf = (n: string) => {
+    let cur = n
+    for (let g = 0; g < 500 && !shown.has(cur) && consumer.has(cur); g++) cur = consumer.get(cur)!
+    return cur
+  }
   const mated = new Set<string>()
   for (const f of doc.features) {
     const mate = 'mate' in f ? f.mate : undefined
-    if (mate) mated.add([f.name, mate.to].sort().join('|'))
+    if (mate) mated.add([bodyOf(f.name), bodyOf(mate.to)].sort().join('|'))
+  }
+  for (const j of joins) {
+    j[0] = bodyOf(j[0])
+    j[1] = bodyOf(j[1])
   }
 
   // ── Contacts ────────────────────────────────────────────────────────

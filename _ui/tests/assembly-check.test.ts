@@ -130,3 +130,14 @@ describe('check_assembly', () => {
     expect(problems.problems.some((p) => p.rule === 'assembly_floating')).toBe(true)
   })
 })
+
+describe('mates through later changes', () => {
+  it('a part mated to a body that later got holes still counts as fastened', async () => {
+    let doc = run(emptyDoc(), 'box', { name: 'base', size: [60, 60, 10] })
+    doc = run(doc, 'box', { name: 'block_src', size: [20, 20, 10], hidden: true })
+    doc = run(doc, 'transform', { name: 'block', target: 'block_src', mate: { to: 'base', to_connector: { face: { where: '>Z' } }, connector: { face: { where: '<Z' } }, kind: 'fastened' } })
+    doc = run(doc, 'hole', { name: 'block_holed', target: 'block', face: { where: '>Z' }, at: [[0, 0]], d: 3, depth: 4 })
+    const r = await check(doc)
+    expect(r.problems.filter((p: { rule: string }) => p.rule === 'unfastened_contact')).toEqual([])
+  })
+})
