@@ -700,7 +700,7 @@ export class Kernel {
       })
     // Blocking copper is named by its number in the document, not in the filtered copy.
     const numbers = { tracks: new Map(doc.pcb.tracks.map((t, i) => [t, i + 1])), vias: new Map(doc.pcb.vias.map((v, i) => [v, i + 1])) }
-    return autorouteBoard(pcb, board, { skip: new Set(opts.skip ?? []), only, timeout: opts.timeout, check, pours, numbers })
+    return autorouteBoard(pcb, board, { skip: new Set(opts.skip ?? []), only, timeout: opts.timeout, optimize: opts.optimize, check, pours, numbers })
   }
 
   motion(doc: Doc): MotionPlan {

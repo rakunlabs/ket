@@ -13,6 +13,7 @@ import { type StdSpec, EXTRUSIONS, LINEAR_BEARINGS, stdSpec } from '../stdparts'
 import { type V3, dot3, len3, mul3, norm3, sub3 } from '../vec3'
 import { type LinkModel, type LinkRec, round as lround, solveLoops, unknownsOf } from '../linkage'
 import { cylinderOf } from './cylinders'
+import { batteryShape } from './battery'
 import { robotShape } from './robot'
 import { vec } from './placement'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './selectors'
@@ -332,6 +333,9 @@ export function stdShape(spec: StdSpec, chamfer: number): Shape3D {
     case 'servo_horn':
     case 'servo_bracket':
       return robotShape(spec)
+    case 'battery':
+    case 'battery_holder':
+      return batteryShape(spec)
     case 'bearing': {
       // Inner and outer ring with the shield between them recessed on both sides.
       const t = (d.D - d.d) / 2

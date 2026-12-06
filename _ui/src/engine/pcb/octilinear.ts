@@ -5,10 +5,16 @@
 // chamfer the right angles that are left with the largest 45° cut that fits.
 // Corner costs follow KiCad: straight 0, 135° 10, 90° 30, sharper ∞, plus a
 // little per mm of length. Track ends (pads, vias) never move.
+//
+// After freeRouting's optimizer, a pull-slack pass then moves each inner
+// segment sideways (its neighbours keep their directions) toward the
+// shorter side, as far as clearance allows (bisection): bumps flatten and
+// a jog whose leg shrinks to nothing collapses into one elbow.
 
 type XY = [number, number]
 
-const ANGLE_COST = [0, 10, 30, Infinity, Infinity]
+// Sharper than 90°: not infinite, so removing one of two acute corners still counts as better.
+const ANGLE_COST = [0, 10, 30, 400, 400]
 
 /** Clearance test for a straight piece of this track: true when it may go there. */
 export type Clear = (a: XY, b: XY) => boolean
@@ -77,6 +83,77 @@ function mergeCollinear(p: XY[], keep: (q: XY) => boolean = () => false): XY[] {
 
 const pathClear = (p: XY[], clear: Clear) => p.every((q, i) => i === 0 || clear(p[i - 1], q))
 
+const plen = (p: XY[]) => p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0)
+
+/**
+ * Pull slack: shift inner segments sideways (their neighbours keep their
+ * directions) toward the side that shortens the path, as far as clearance
+ * allows. A neighbour that shrinks to nothing disappears with its corner.
+ */
+function pullSlack(path: XY[], clear: Clear, fixed: (q: XY, i: number, arr: XY[]) => boolean, keep: (q: XY) => boolean): XY[] {
+  let p = path
+  for (let round = 0; round < 6; round++) {
+    let changed = false
+    for (let i = 1; i + 2 < p.length; i++) {
+      if (fixed(p[i], i, p) || fixed(p[i + 1], i + 1, p)) continue
+      const a = p[i - 1]
+      const b = p[i]
+      const c = p[i + 1]
+      const d = p[i + 2]
+      const ls = Math.hypot(c[0] - b[0], c[1] - b[1])
+      const lp = Math.hypot(b[0] - a[0], b[1] - a[1])
+      const ln = Math.hypot(d[0] - c[0], d[1] - c[1])
+      if (ls < 1e-6 || lp < 1e-6 || ln < 1e-6) continue
+      const nrm: XY = [-(c[1] - b[1]) / ls, (c[0] - b[0]) / ls]
+      const up: XY = [(b[0] - a[0]) / lp, (b[1] - a[1]) / lp]
+      const un: XY = [(d[0] - c[0]) / ln, (d[1] - c[1]) / ln]
+      const kp = up[0] * nrm[0] + up[1] * nrm[1]
+      const kn = un[0] * nrm[0] + un[1] * nrm[1]
+      if (Math.abs(kp) < 0.3 || Math.abs(kn) < 0.3) continue
+      // Shift by t along the normal: b moves along the previous leg, c along the next one.
+      const at = (s: number): XY[] => {
+        const nb: XY = [b[0] + (up[0] * s) / kp, b[1] + (up[1] * s) / kp]
+        const nc: XY = [c[0] + (un[0] * s) / kn, c[1] + (un[1] * s) / kn]
+        return [a, nb, nc, d]
+      }
+      // Legs shrink to zero at t = -lp·kp (previous) and t = ln·kn (next); in each direction shift at
+      // most until the first leg is gone.
+      for (const sign of [1, -1]) {
+        const bounds = [-lp * kp, ln * kn].filter((x) => sign * x > 1e-9).map(Math.abs)
+        if (!bounds.length) continue
+        const lim = sign * Math.min(...bounds)
+        const gain = plen([a, b, c, d]) - plen(at(lim))
+        if (gain < 1e-3) continue
+        const ok = (t: number) => {
+          const q = at(t)
+          return pathClear(q, clear)
+        }
+        let best = 0
+        if (ok(lim)) best = lim
+        else {
+          let lo = 0
+          let hi = lim
+          for (let it = 0; it < 12; it++) {
+            const m = (lo + hi) / 2
+            if (ok(m)) lo = m
+            else hi = m
+          }
+          best = lo
+        }
+        if (Math.abs(best) < 0.02) continue
+        const q = at(best)
+        const next = mergeCollinear([...p.slice(0, i - 1), ...q, ...p.slice(i + 3)], keep)
+        if (cornerCost(next) > cornerCost(p) + 1e-6) continue
+        p = next
+        changed = true
+        break
+      }
+    }
+    if (!changed) break
+  }
+  return p
+}
+
 /**
  * Cleans a path. The first and last points stay; so do points in keep
  * (where other copper of the net joins). Pieces at the very ends may be
@@ -107,6 +184,7 @@ export function octilinear(path: XY[], clear: Clear, keep: (p: XY) => boolean = 
     }
     if (!changed) break
   }
+  p = pullSlack(p, clear, fixed, keep)
   // Chamfer the remaining right angles: the biggest 45° cut that fits.
   for (let i = 1; i + 1 < p.length; i++) {
     if (fixed(p[i], i, p)) continue

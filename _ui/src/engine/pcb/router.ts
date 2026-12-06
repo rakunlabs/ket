@@ -39,6 +39,12 @@ export interface RouterOptions {
    * to the fill (usually a short stub and a via) instead of a track to the other pins.
    */
   pours?: { net: string; layer: string; regions: { x: number; y: number }[][][] }[]
+  /**
+   * Global routing by rooms first (freeRouting's room/door graph): a direct line or one bend when free, else the
+   * grid search inside the corridor of rooms; the full search when that fails. Default: on for grids of
+   * ROOMS_CELLS and more (large boards), off below.
+   */
+  rooms?: boolean
   /** The numbers tracks and vias have in the document (get_copper), when pcb holds only some of them. */
   numbers?: { tracks: Map<Track, number>; vias: Map<Via, number> }
 }
@@ -57,7 +63,7 @@ export interface RouterResult {
 export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {}): RouterResult {
   const grid = buildGrid(pcb, b, opts)
   const { started, budget, nets } = grid
-  const { usage, owner, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked } = makeSearch(pcb, b, grid)
+  const { usage, zones, overused, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked } = makeSearch(pcb, b, grid)
 
   // Order: nets on fine-pitch pads first (their escapes are the tightest),
   // then widest, then by bounding-box half perimeter (short first).
@@ -76,10 +82,21 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   let failed = new Set<string>()
   let bestBad = Infinity
   let stale = 0
+  let lastFailedOnly = false
   for (; iter < maxIter; iter++) {
+    const prevFailed = failed
     failed = new Set()
     const reroute = iter === 0 ? order : order.filter((n) => conflicts(n))
+    if ((globalThis as { RDBG?: boolean }).RDBG) console.log('round', iter, 'reroute', reroute.length, reroute.map((n) => n.net).join(','), 'ms', Date.now() - started)
     if (iter > 0 && !reroute.length) break
+    // Rooms: only nets that found no route at all last round are left, and nothing else moved; another round
+    // routes them the same way (their failure does not depend on congestion costs). Rip-up is next.
+    const onlyFailed = iter > 0 && reroute.every((n) => prevFailed.has(n.net))
+    if (grid.rooms && onlyFailed && lastFailedOnly) {
+      failed = prevFailed
+      break
+    }
+    lastFailedOnly = onlyFailed
     // No progress for a while: the rest is for rip-up.
     if (reroute.length < bestBad) {
       bestBad = reroute.length
@@ -89,7 +106,12 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       const old = routes.get(n.net)
       if (old) occupy(n, old, -1)
       const r = routeNet(n, pres)
-      if (r) {
+      // Rooms: a net with a pad proven out of reach cannot be completed in this run. Its partial copper would push
+      // complete nets around for many rounds, so it waits for the last pass, routed around the finished copper.
+      if (r && grid.rooms && r.missed.length) {
+        routes.delete(n.net)
+        failed.add(n.net)
+      } else if (r) {
         routes.set(n.net, r)
         occupy(n, r, 1)
       } else {
@@ -99,7 +121,7 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       if (Date.now() - started > budget) break
     }
     // History: every overused cell gets more expensive for the next round.
-    for (let k = 0; k < usage.length; k++) if (path[k] && (usage[k] > 1 || owner[k] !== path[k])) hist[k] += 1
+    for (let k = 0; k < usage.length; k++) if (path[k] && overused(k, path[k])) hist[k] += 1
     pres *= 1.6
     if (Date.now() - started > budget) break
   }
@@ -117,11 +139,13 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
   for (let pass = 0; pass < 3 && failed.size && Date.now() - started < budget; pass++) {
     const before = new Set(routes.keys())
     const saved = new Map(routes)
-    const snapshot = { usage: usage.slice(), owner: owner.slice(), path: path.slice(), near: near.slice(), hv: new Map([...hv].map(([u, z]) => [u, z.slice()])) }
+    const snapshot = { zones: zones.map((z) => ({ usage: z.usage.slice(), owner: z.owner.slice() })), path: path.slice(), near: near.slice(), hv: new Map([...hv].map(([u, z]) => [u, z.slice()])) }
     const restore = () => {
       for (const [k, r] of saved) routes.set(k, r)
-      usage.set(snapshot.usage)
-      owner.set(snapshot.owner)
+      zones.forEach((z, i) => {
+        z.usage.set(snapshot.zones[i].usage)
+        z.owner.set(snapshot.zones[i].owner)
+      })
       path.set(snapshot.path)
       near.set(snapshot.near)
       for (const [u, z] of snapshot.hv) hv.get(u)!.set(z)
@@ -132,7 +156,9 @@ export function routeBoard(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions = {})
       for (const [k, r] of routes) occupy(nets.find((x) => x.net === k)!, r, -1)
       routes.clear()
       const first = routeNet(n, 0)
-      if (!first) {
+      // Rooms: still short of a pad on a board without other nets' copper: that pad is walled in by fixed copper,
+      // and rerouting everything else round this net cannot complete it.
+      if (!first || (grid.rooms && first.missed.length)) {
         restore()
         continue
       }

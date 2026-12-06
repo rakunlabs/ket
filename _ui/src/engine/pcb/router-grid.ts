@@ -25,6 +25,8 @@ export const HOLE_TO_HOLE = 0.5 + 0.02
 /** Copper to an unplated hole, mm (as pours and DRC keep it). */
 export const HOLE_TO_COPPER = 0.25 + 0.01
 export const NO_DIR = 8
+/** Grid size (cells × layers) from which the router uses rooms by default: about a 70 × 70 mm two-layer board at 0.1 mm. */
+export const ROOMS_CELLS = 1_000_000
 
 export interface Conn {
   net: string
@@ -173,16 +175,54 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
     obstacles.push({ layers: v.span ? new Set(viaLayers(v, b.layers).map(li)) : all, net: netId.get(v.net) ?? 0, dist: (x, y) => Math.max(0, Math.hypot(x - v.at[0], y - v.at[1]) - v.diameter / 2), box: [v.at[0] - v.diameter / 2, v.at[1] - v.diameter / 2, v.at[0] + v.diameter / 2, v.at[1] + v.diameter / 2], clr: clrOf(v.net), id: `via ${opts.numbers?.vias.get(v) ?? vi + 1} (${v.net})`, volt: voltOf(v.net) })
   }
   const edgeGap = Math.max(0.3, def.clearance)
+  // Cells off the board (even-odd scanline per row, the same test as insideXY) or within reach of an edge
+  // (each edge marks only the cells of its own band): the same cells as testing every cell against every edge.
+  const offBoard = new Uint8Array(N)
+  for (let j = 0; j < H; j++) {
+    const y = y0 + j * pitch
+    for (const [pi, poly] of [b.outline, ...b.cutouts].entries()) {
+      const xs: number[] = []
+      for (let a = 0, c = poly.length - 1; a < poly.length; c = a++) {
+        const p = poly[a]
+        const q = poly[c]
+        if (p.y > y !== q.y > y) xs.push(((q.x - p.x) * (y - p.y)) / (q.y - p.y) + p.x)
+      }
+      xs.sort((u, v) => u - v)
+      for (let i = 0; i < W; i++) {
+        const x = x0 + i * pitch
+        let n = 0
+        for (const xi of xs) if (x < xi) n++
+        const inside = (n & 1) === 1
+        // Off the outline, or inside a cutout.
+        if (pi === 0 ? !inside : inside) offBoard[j * W + i] = 1
+      }
+    }
+  }
+  const edgeMasks = new Map<number, Uint8Array>()
+  const edgeMask = (half: number) => {
+    let m = edgeMasks.get(half)
+    if (m) return m
+    m = offBoard.slice()
+    const reach = half + edgeGap
+    for (const [ax, ay, bx, by] of edges) {
+      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - x0) / pitch) - 1)
+      const i1 = Math.min(W - 1, Math.ceil((Math.max(ax, bx) + reach - x0) / pitch) + 1)
+      const j0 = Math.max(0, Math.floor((Math.min(ay, by) - reach - y0) / pitch) - 1)
+      const j1 = Math.min(H - 1, Math.ceil((Math.max(ay, by) + reach - y0) / pitch) + 1)
+      for (let j = j0; j <= j1; j++)
+        for (let i = i0; i <= i1; i++) {
+          const cell = j * W + i
+          if (!m[cell] && distPointSegXY(cx(cell), cy(cell), ax, ay, bx, by) < reach) m[cell] = 1
+        }
+    }
+    edgeMasks.set(half, m)
+    return m
+  }
   for (const c of classes) {
     const g = new Uint16Array(N * L)
     const half = c.track / 2
-    for (let i = 0; i < N; i++) {
-      const x = cx(i)
-      const y = cy(i)
-      let bad = !onBoard(x, y)
-      if (!bad) for (const [ax, ay, bx, by] of edges) if (distPointSegXY(x, y, ax, ay, bx, by) < half + edgeGap) { bad = true; break }
-      if (bad) for (let l = 0; l < L; l++) g[l * N + i] = EDGE
-    }
+    const em = edgeMask(half)
+    for (let i = 0; i < N; i++) if (em[i]) for (let l = 0; l < L; l++) g[l * N + i] = EDGE
     for (const o of obstacles) {
       const base = half + Math.max(c.clearance, o.clr ?? 0)
       // Per layer when voltages differ (the spacing column depends on the layer); else one reach for all.
@@ -249,7 +289,7 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
         if (cell < 0 || cell >= N) break
         // Checked at the exact pad axis (the track will be snapped onto it),
         // with a little tolerance for the grid offset.
-        const ok = obstacles.every((o) => o.net === id || o.dist(x, y) >= w / 2 + Math.max(cls.clearance, ...p.layers.map((l) => (li(l) >= 0 ? hvGap(cls, o.volt, li(l)) : 0)))) && onBoard(x, y) && edges.every(([ax, ay, bx, by]) => distPointSegXY(x, y, ax, ay, bx, by) >= w / 2 + edgeGap)
+        const ok = obstacles.every((o) => o.net === id || o.dist(x, y) >= w / 2 + Math.max(cls.clearance, o.clr ?? 0, ...p.layers.map((l) => (li(l) >= 0 ? hvGap(cls, o.volt, li(l)) : 0)))) && onBoard(x, y) && edges.every(([ax, ay, bx, by]) => distPointSegXY(x, y, ax, ay, bx, by) >= w / 2 + edgeGap)
         if (!ok) break
         let opened = false
         for (const g2 of blocked.values())
@@ -298,7 +338,10 @@ export function buildGrid(pcb: Pcb, b: ResolvedBoard, opts: RouterOptions) {
     if (cells.length) pourCells.set(n.net, cells)
   }
 
-  return { hvGap, voltOf, anyVolt, routeCls, started, VIA_TO_VIA, budget, expired, pitch, layerNames, L, def, x0, y0, W, H, N, cx, cy, cellOf, nets, classes, netId, EDGE, blocked, edges, onBoard, obstacles, li, clrOf, all, holeExtra, viaKeepouts, routedNets, edgeGap, pourCells }
+  // Rooms (global routing first) by default on large grids, where the full grid search takes minutes; small boards
+  // keep the plain search, which finds slightly shorter routes there and is fast enough.
+  const rooms = opts.rooms ?? N * L >= ROOMS_CELLS
+  return { rooms, hvGap, voltOf, anyVolt, routeCls, started, VIA_TO_VIA, budget, expired, pitch, layerNames, L, def, x0, y0, W, H, N, cx, cy, cellOf, nets, classes, netId, EDGE, blocked, edges, onBoard, obstacles, li, clrOf, all, holeExtra, viaKeepouts, routedNets, edgeGap, pourCells }
 }
 
 export type Grid = ReturnType<typeof buildGrid>

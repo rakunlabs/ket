@@ -279,6 +279,8 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       const own = b.pads.filter((pad) => pad.net === t.net && pad.layers.includes(t.layer))
       return own.some((pa) => inside(a, pa.outline)) && own.some((pc) => inside(c, pc.outline))
     })
+  const NECK_MAX = 2
+  const trackLength = (t: Pcb['tracks'][number]) => t.points.slice(1).reduce((a, p, i) => a + Math.hypot(p[0] - t.points[i][0], p[1] - t.points[i][1]), 0)
   type Cu = { kind: 'pad' | 'track' | 'via'; id: string; net?: string; layers: string[]; poly?: Poly; seg?: [{ x: number; y: number }, { x: number; y: number }]; w?: number; c?: { x: number; y: number }; r?: number }
   const cu: Cu[] = []
   for (const p of b.pads) cu.push({ kind: 'pad', id: `${p.ref}.${p.pin}`, net: p.net, layers: p.layers, poly: p.outline })
@@ -297,7 +299,11 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
   // Current capacity: the narrowest track of each net and layer against the IPC-2221 minimum.
   const narrowest = new Map<string, { ti: number; t: Pcb['tracks'][number] }>()
   pcb.tracks.forEach((t, ti) => {
-    if (!b.netClass.get(t.net)?.current) return
+    const cls = b.netClass.get(t.net)
+    if (!cls?.current) return
+    // A short neck where the class width does not fit beside a fine-pitch pad carries the current over
+    // a millimetre or two; IPC-2221 widths are for runs. Longer thin runs are still measured.
+    if (t.width < cls.track - 1e-9 && trackLength(t) <= NECK_MAX && neck(t, cls)) return
     const key = `${t.net}|${t.layer}`
     const old = narrowest.get(key)
     if (!old || t.width < old.t.width) narrowest.set(key, { ti, t })

@@ -6,6 +6,7 @@ import { type CopperLayer, type Pcb, type Track, type Via, COPPER_LAYERS, copper
 import { define } from '../registry'
 import { expr, ident, vec2 } from '../schema'
 import { tidyTracks } from './autoroute'
+import type { RouteQuality } from './route-metrics'
 import { DEFAULT_CLASS } from './board'
 import { fillZones, stitchPoints } from './zones'
 import { blockerAt, routeLeg } from './leg'
@@ -471,6 +472,10 @@ define({
     nets: z.array(z.string()).optional().describe('Reroute only these nets'),
     region: region.optional(),
     timeout: z.number().int().min(10).max(600).optional().describe('Seconds, default 180'),
+    optimize: z
+      .union([z.boolean(), z.number().int().min(0).max(300)])
+      .optional()
+      .describe('Optimizer pass after routing: each net with vias or a long detour is ripped up and routed again alone, kept only with fewer vias (else ≥3% shorter) and no new DRC problem. true = 30 s, a number = seconds, false = off; default a short 5 s pass'),
     result: z.record(z.string(), z.unknown()).optional().describe('(filled in automatically)'),
   }),
   internal: ['result'],
@@ -503,14 +508,15 @@ define({
       nets = open.filter((n) => !poured.has(n))
       if (!nets.length) throw new Error(`every net without a pour is routed${leftToPour.length ? `; ${leftToPour.join(', ')} still miss connections to their pour: use fanout (or autoroute with nets to redo one)` : ''}`)
     }
-    const r = await ctx.kernel.autoroute({ timeout: a.timeout, skip: [...pourOnlyNets(pcb)], nets })
+    const optimize = a.optimize === undefined ? undefined : a.optimize === true ? 30 : a.optimize === false ? 0 : a.optimize
+    const r = await ctx.kernel.autoroute({ timeout: a.timeout, skip: [...pourOnlyNets(pcb)], nets, optimize })
     return { ...a, nets, result: { ...(r as unknown as Record<string, unknown>), replaced: nets ?? null, ...(leftToPour.length ? { left_to_pour: leftToPour } : {}) } }
   },
   apply(doc, a) {
     if (!a.result) throw notPrepared('autoroute')
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const r = a.result as unknown as { tracks: Track[]; vias: Via[]; seconds?: number; unrouted?: string[]; partial?: Record<string, string[]>; blocked?: Record<string, string[]>; violations?: string[]; replaced?: string[] | null; left_to_pour?: string[] }
+    const r = a.result as unknown as { tracks: Track[]; vias: Via[]; seconds?: number; unrouted?: string[]; partial?: Record<string, string[]>; blocked?: Record<string, string[]>; violations?: string[]; replaced?: string[] | null; left_to_pour?: string[]; quality?: RouteQuality; cleaned?: { vias: number; stubs: number; optimized: string[] } }
     if (r.replaced?.length) {
       const drop = new Set(r.replaced)
       pcb.tracks = pcb.tracks.filter((t) => !drop.has(t.net))
@@ -526,7 +532,10 @@ define({
     const walls = why.length ? `; blocked: ${why.slice(0, 6).map(([n, notes]) => `${n}: ${notes.join('; ')}`).join(' | ')} (move that copper or part, or use edit_copper)` : ''
     const bad = r.violations?.length ? `; ${r.violations.length} DRC problem(s) left in the new copper (run_drc; fix by hand or move parts and route again): ${r.violations.slice(0, 3).join('; ')}` : ''
     const pour = r.left_to_pour?.length ? `; left to their pours: ${r.left_to_pour.join(', ')} (fanout joins those pins)` : ''
-    return { doc: next, summary: `autorouted${which}: ${r.tracks.length} tracks, ${r.vias.length} vias${r.seconds !== undefined ? ` in ${r.seconds} s` : ''}${miss}${some}${walls}${bad}${pour}` }
+    const q = r.quality
+    const opt = r.cleaned?.optimized.length ? `, optimizer rerouted ${r.cleaned.optimized.join(', ')}` : ''
+    const quality = q ? `; quality: ${q.length} mm, ${q.corners} corners (${q.right} at 90°, ${q.acute} acute), ${q.stubs} stubs, worst detour ×${q.detour_max}${q.detour_net ? ` (${q.detour_net})` : ''}${opt}` : ''
+    return { doc: next, summary: `autorouted${which}: ${r.tracks.length} tracks, ${r.vias.length} vias${r.seconds !== undefined ? ` in ${r.seconds} s` : ''}${quality}${miss}${some}${walls}${bad}${pour}` }
   },
 })
 
@@ -559,17 +568,23 @@ define({
     // Start each at the narrowest it may be, so widening decides the width.
     const start = mine.map((t) => ({ ...t, width: Math.min(t.width, (board.netClass.get(t.net) ?? DEFAULT_CLASS).track, DEFAULT_CLASS.track) }))
     const tidy = tidyTracks(start, rest, pcb.vias, pcb, board)
-    return { ...a, nets, result: { tracks: tidy, nets: nets ?? null } }
+    const changed = tidy.stats.vias + tidy.stats.hops > 0
+    return { ...a, nets, result: { tracks: tidy.tracks, nets: nets ?? null, ...(changed ? { vias: tidy.vias } : {}), cleaned: tidy.stats } }
   },
   apply(doc, a) {
     if (!a.result) throw notPrepared('tidy_tracks')
     const next = clone(doc)
     const pcb = pcbOf(next)
-    const r = a.result as unknown as { tracks: Track[]; nets: string[] | null }
+    const r = a.result as unknown as { tracks: Track[]; nets: string[] | null; vias?: Via[]; cleaned?: { vias: number; stubs: number; hops: number; joined: number } }
     const pick = (t: Track) => !r.nets || r.nets.includes(t.net)
     const before = pcb.tracks.filter(pick)
     const corners = (ts: Track[]) => ts.reduce((s, t) => s + Math.max(0, t.points.length - 2), 0)
     pcb.tracks = [...pcb.tracks.filter((t) => !pick(t)), ...r.tracks]
+    // Redundant vias of these nets went (stitching vias stay).
+    if (r.vias) {
+      const tidied = new Set(before.map((t) => t.net))
+      pcb.vias = [...pcb.vias.filter((v) => v.stitch || !tidied.has(v.net)), ...r.vias]
+    }
     // A new width becomes the nets' class: one class per width, so DRC and later routes keep it.
     let cls = ''
     if (a.width) {
@@ -579,9 +594,11 @@ define({
       for (const n of pcb.nets) if (pick({ net: n.name } as Track)) n.class = cls
     }
     const thin = r.tracks.filter((t) => a.width && t.width < a.width - 1e-9).length
+    const c = r.cleaned
+    const cleaned = c && c.vias + c.stubs ? `; removed ${c.vias ? `${c.vias} redundant via(s)` : ''}${c.vias && c.stubs ? ', ' : ''}${c.stubs ? `${c.stubs} dangling stub segment(s)` : ''}` : ''
     return {
       doc: next,
-      summary: `tidied ${r.nets ? r.nets.join(', ') : 'all tracks'}: ${corners(before)} → ${corners(r.tracks)} corners, ${before.length} → ${r.tracks.length} tracks${cls ? `; nets now in class ${cls} (${a.width} mm)${thin ? `, ${thin} piece(s) narrower where ${a.width} mm does not fit` : ''}` : ''}`,
+      summary: `tidied ${r.nets ? r.nets.join(', ') : 'all tracks'}: ${corners(before)} → ${corners(r.tracks)} corners, ${before.length} → ${r.tracks.length} tracks${cleaned}${cls ? `; nets now in class ${cls} (${a.width} mm)${thin ? `, ${thin} piece(s) narrower where ${a.width} mm does not fit` : ''}` : ''}`,
     }
   },
 })

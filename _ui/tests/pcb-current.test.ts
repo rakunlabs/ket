@@ -79,6 +79,25 @@ describe('DRC for current and voltage', () => {
     expect(drc.violations).toEqual([])
   })
 
+  it('accepts a short neck beside another net pad, still flags a long thin run', async () => {
+    const k = new Kernel()
+    let doc = await board(k)
+    doc = await run(doc, k, 'set_net_class', { name: 'power', track: 0.8, current: 2 })
+    doc = await run(doc, k, 'connect', { nets: [{ name: 'VIN', pins: ['R1.2'], class: 'power' }] })
+    // Beside R2.1 (net N): a 0.8 mm track 0.4 mm from its edge would break clearance, so it necks to 0.25.
+    k.build(doc)
+    const pad = k.boardState(doc)!.board.pads.find((p) => p.ref === 'R2' && p.pin === '1')!
+    const x = Math.max(...pad.outline.map((q) => q.x)) + 0.4
+    doc = await run(doc, k, 'add_track', { net: 'VIN', layer: 'F.Cu', width: 0.25, points: [[x, -9.5], [x, -8]] })
+    k.build(doc)
+    let drc = await query(doc, k, 'run_drc', { rules: ['current_capacity'] })
+    expect(drc.violations).toEqual([])
+    doc = await run(doc, k, 'add_track', { net: 'VIN', layer: 'F.Cu', width: 0.25, points: [[x, -8], [x, 6]] })
+    k.build(doc)
+    drc = await query(doc, k, 'run_drc', { rules: ['current_capacity'] })
+    expect(drc.violations).toHaveLength(1)
+  })
+
   it('stackup copper and inner layers change the requirement', async () => {
     const k = new Kernel()
     let doc = await run(emptyDoc(), k, 'set_board', { outline: { rect: { w: 30, h: 20 } }, layers: 4 })

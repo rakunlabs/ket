@@ -235,6 +235,13 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   wave, trot, crawl) drives the joint mates with `table()` curves so Play
   walks, with support polygon and stability margin, and `joint_torques` sizes
   the servos (gait, stand-up from a crouch, utilisation of stall).
+- **Batteries**: cells (18650/21700 Li-ion from Samsung, Molicel, LG, Murata,
+  Panasonic; LiFePO4 26650; AA/AAA alkaline and NiMH; CR2032; 9 V), LiPo
+  pouch cells and 2S-4S RC packs and holders as standard parts with real
+  size, catalogue mass (`mass_properties` counts it) and electrical data;
+  `battery_plan` ranks S×P options for a list of devices (runtime, peak
+  margin, sag, regulators, charger, BMS, connector, wire), and the handbook
+  book `batteries` covers chemistries, sizing, safety, charging and mounting.
 - **Drawings**: hidden-line views with dimensions as SVG, PDF or DXF.
 - **Electrical rules**: pin intent from datasheets (`set_pin_rules`) and
   `run_erc` for driver conflicts, no-connects and required pins.

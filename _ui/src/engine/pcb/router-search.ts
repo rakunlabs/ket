@@ -9,6 +9,7 @@ import type { ResolvedBoard } from './board'
 import type { WorldPad } from './geometry'
 import { type XY, distPointSegXY, distPolyXY } from './geom2d'
 import { type Conn, type Grid, type NetRoute, DX, DY, HOLE_TO_HOLE, NO_DIR, STEP, TURN, VIA, padDirs } from './router-grid'
+import { type RoomGraph, buildRooms, corridor, roomPath } from './router-rooms'
 
 /** Binary min-heap of state ids keyed by f. */
 class Heap {
@@ -68,6 +69,27 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   // cell inside another net's zone is a conflict.
   const usage = new Uint8Array(N * L)
   const owner = new Uint16Array(N * L)
+  const useRooms = !!grid.rooms
+  // With rooms, occupancy is kept per class that reads it: a zone is the occupier's half width + the larger
+  // clearance + the reader's half width, so thin tracks next to thin tracks are not spaced for the widest class
+  // (which walls in fine-pitch fan-outs as soon as a power net is routed). Without, one map for all, as before.
+  const zoneOf = new Map<NetClass, { usage: Uint8Array; owner: Uint16Array }>()
+  for (const [i, c] of classes.entries()) zoneOf.set(c, useRooms && i > 0 ? { usage: new Uint8Array(N * L), owner: new Uint16Array(N * L) } : { usage, owner })
+  const zones = [...new Set(zoneOf.values())]
+  const classOfId = new Map<number, NetClass>()
+  for (const n of grid.nets) classOfId.set(netId.get(n.net)!, n.cls)
+  /** A path cell of net id is shared: another net's zone (as id's class reads it) covers it. */
+  const nameOfId = new Map([...netId].map(([k, v]) => [v, k]))
+  const overused = (k: number, id: number) => {
+    const z = zoneOf.get(classOfId.get(id)!)!
+    if (!(z.usage[k] > 1 || z.owner[k] !== id)) return false
+    return !ownPad(nameOfId.get(id)!, k)
+  }
+  /**
+   * Rooms mode: cell k (layer * N + cell) lies in the net's own pad copper. The track starts in the pad, which is
+   * where it is whatever the grid says: on fine-pitch pins the cells round two pad centres closer than they are.
+   */
+  const ownPad = (netName: string, k: number) => useRooms && padCells(netName)[k % N] === 1
   // Path cells only (the track centre line), per layer: the net id, 0 free.
   const path = new Uint16Array(N * L)
   const hist = new Float32Array(N * L)
@@ -80,6 +102,10 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   const g = new Float32Array(S)
   const parent = new Int32Array(S)
   const stamp = new Uint32Array(S)
+  // States expanded in this search and their cost then: a heap entry popped again with no better cost
+  // (a stale duplicate) would only push what the first expansion pushed, so it is skipped.
+  const closed = new Uint32Array(S)
+  const closedG = new Float32Array(S)
   let epoch = 0
 
   /** Cells (per layer) a track of class c centred on path cells covers: its own width plus clearance. */
@@ -91,6 +117,20 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     return offs
   }
   const fp = new Map(classes.map((c) => [c, footprint(c)]))
+  const pairOffs = (c: NetClass, reader: NetClass, extra: number) => {
+    const r = extra + Math.max(c.clearance, reader.clearance) + reader.track / 2
+    const k = Math.ceil(r / pitch)
+    const offs: number[] = []
+    for (let dj = -k; dj <= k; dj++) for (let di = -k; di <= k; di++) if (Math.hypot(di, dj) * pitch < r) offs.push(dj * W + di)
+    return offs
+  }
+  const pairFp = new Map<string, number[]>()
+  const pairOf = (c: NetClass, reader: NetClass, extra: number) => {
+    const key = `${classes.indexOf(c)}|${classes.indexOf(reader)}|${extra}`
+    let o = pairFp.get(key)
+    if (!o) pairFp.set(key, (o = pairOffs(c, reader, extra)))
+    return o
+  }
 
   // Voltage spacing between routed nets (IPC-2221, only when a class gives a voltage): per voltage u of a routed
   // class, hv.get(u) counts the routed nets of another voltage whose spacing zone covers a cell. A net of voltage u
@@ -139,6 +179,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   const hvHit = (net: Conn, k: number) => anyVolt && hv.get(net.cls.voltage ?? 0)![k] > 0
 
   const occupy = (net: Conn, r: NetRoute, sign: 1 | -1) => {
+    if (useRooms) return occupyPairs(net, r, sign)
     if (anyVolt) hvMark(net, r, sign)
     const id = netId.get(net.net)!
     const offs = fp.get(net.cls)!
@@ -186,14 +227,72 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     }
   }
 
+  // occupy with a zone per reading class (rooms mode): the track's half width (or the via's radius) + the
+  // larger clearance + the reader's half width.
+  const occupyPairs = (net: Conn, r: NetRoute, sign: 1 | -1) => {
+    if (anyVolt) hvMark(net, r, sign)
+    const id = netId.get(net.net)!
+    for (const reader of classes) {
+      const z = zoneOf.get(reader)!
+      const seen = new Set<number>()
+      const mark = (k: number) => {
+        if (seen.has(k)) return
+        seen.add(k)
+        z.usage[k] = Math.max(0, z.usage[k] + sign)
+        if (sign > 0) z.owner[k] = id
+      }
+      const vOffs = pairOf(net.cls, reader, net.cls.via_diameter / 2)
+      for (const [vx, vy] of r.vias) {
+        const c = cellOf(vx, vy)
+        for (const o of vOffs) {
+          const n2 = c + o
+          if (n2 < 0 || n2 >= N) continue
+          for (let l = 0; l < L; l++) mark(l * N + n2)
+        }
+      }
+      const tOffs = pairOf(net.cls, reader, net.cls.track / 2)
+      for (const [layer, cells] of r.cells)
+        for (const c of cells) {
+          for (const o of tOffs) {
+            const n2 = c + o
+            if (n2 < 0 || n2 >= N) continue
+            mark(layer * N + n2)
+          }
+        }
+    }
+    for (const [layer, cells] of r.cells)
+      for (const c of cells) {
+        const pk = layer * N + c
+        if (sign > 0) path[pk] = id
+        else if (path[pk] === id) path[pk] = 0
+        for (let dj = -4; dj <= 4; dj++)
+          for (let di = -4; di <= 4; di++) {
+            const n2 = c + dj * W + di
+            if (n2 < 0 || n2 >= N) continue
+            const k = layer * N + n2
+            near[k] = Math.max(0, near[k] + sign)
+          }
+      }
+  }
+
   /**
    * A* from the net's existing copper (sources) to one pad (target cells).
    * pres: present-congestion factor. Returns the path as states, or undefined.
    */
-  const search = (net: Conn, sources: { cell: number; layer: number; dir: number }[], target: WorldPad, pres: number, box: [number, number, number, number]): number[] | undefined => {
+  const search = (net: Conn, sources: { cell: number; layer: number; dir: number }[], target: WorldPad, pres: number, box: [number, number, number, number], mask?: Uint8Array): number[] | undefined => {
+    // RDBG (route-bench.ts): one line per search.
+    const dbg = (globalThis as { RDBG?: boolean }).RDBG
+    const t0 = dbg ? Date.now() : 0
+    let popsOut = 0
+    const res = search0(net, sources, target, pres, box, mask, (p) => (popsOut = p))
+    if (dbg) console.log('search', net.net, `${target.ref}.${target.pin}`, 'src', sources.length, 'box', (box[2] - box[0]) * (box[3] - box[1]), mask ? 'mask' : '', 'pops', popsOut, 'ms', Date.now() - t0, res ? 'ok' : 'FAIL')
+    return res
+  }
+  const search0 = (net: Conn, sources: { cell: number; layer: number; dir: number }[], target: WorldPad, pres: number, box: [number, number, number, number], mask: Uint8Array | undefined, rep: (p: number) => void): number[] | undefined => {
     epoch++
     const id = netId.get(net.net)!
     const blk = blocked.get(net.cls)!
+    const { usage, owner } = zoneOf.get(net.cls)!
     const tCells = new Set<number>()
     const tLayers = target.layers.map(li).filter((x) => x >= 0)
     const tc = cellOf(target.center.x, target.center.y)
@@ -218,8 +317,12 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     let pops = 0
     while (heap.size) {
       const st = heap.pop()
-      if (++pops > 4_000_000) return undefined
-      if ((pops & 1023) === 0 && expired()) return undefined
+      // Stale duplicates still count towards the budget, so the search stops where it always did.
+      if (++pops > 4_000_000) return rep(pops), undefined
+      if ((pops & 1023) === 0 && expired()) return rep(pops), undefined
+      if (useRooms && closed[st] === epoch && g[st] >= closedG[st]) continue
+      closed[st] = epoch
+      closedG[st] = g[st]
       const dir = st % 9
       const lc = (st - dir) / 9
       const layer = Math.floor(lc / N)
@@ -229,6 +332,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         // Arriving into a pad off its long axis costs: re-check on the way in.
         const path: number[] = []
         for (let s = st; s !== -1; s = parent[s]) path.push(s)
+        rep(pops)
         return path.reverse()
       }
       const i = cell % W
@@ -245,6 +349,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         if (ni < bx0 || ni > bx1 || nj < by0 || nj > by1) continue
         const nc = nj * W + ni
         const k = layer * N + nc
+        if (mask && !mask[k]) continue
         const bv = blk[k]
         if (bv !== 0 && bv !== id) continue
         // Diagonal moves must not cut a blocked corner.
@@ -277,6 +382,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         for (let nl = 0; nl < L; nl++) {
           if (nl === layer) continue
           const k = nl * N + cell
+          if (mask && !mask[k]) continue
           const bv = blk[k]
           if (bv !== 0 && bv !== id) continue
           if (!viaFits(net, cell, id)) continue
@@ -291,6 +397,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         }
       }
     }
+    rep(pops)
     return undefined
   }
 
@@ -307,7 +414,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
   /** Bounding box [x0, y0, x1, y1] in cells of the path the last successful flood found. */
   let floodBox: [number, number, number, number] | undefined
   let seenEpoch = 0
-  const reachable = (net: Conn, sources: { cell: number; layer: number }[], target: WorldPad): boolean | undefined => {
+  const reachable = (net: Conn, sources: { cell: number; layer: number }[], target: WorldPad, hard = false): boolean | undefined => {
     const id = netId.get(net.net)!
     const blk = blocked.get(net.cls)!
     const tc = cellOf(target.center.x, target.center.y)
@@ -323,7 +430,10 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
       floodParent[k] = -1
       queue[tail++] = k
     }
-    const free = (k: number) => blk[k] === 0 || blk[k] === id
+    // In the last pass (around finished copper), rooms mode floods round other nets' routed zones too: the full
+    // search there has no congestion to pay through, so what this flood cannot reach, it cannot either.
+    const zone = useRooms && hard ? zoneOf.get(net.cls)!.usage : undefined
+    const free = zone ? (k: number) => (blk[k] === 0 || blk[k] === id) && zone[k] === 0 && !hvHit(net, k) : (k: number) => blk[k] === 0 || blk[k] === id
     while (head < tail) {
       if ((head & 1023) === 0 && expired()) return undefined
       const k = queue[head++]
@@ -362,6 +472,59 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
           if (!fits) break
           seen[nk] = seenEpoch
           floodParent[nk] = k
+          queue[tail++] = nk
+        }
+      }
+    }
+    return false
+  }
+
+  /**
+   * The same flood from the target side, stopped after cap cells: false when the target's free area is smaller
+   * than that and holds none of the sources (the pad is walled in: proven at once, where the flood from the tree
+   * would cover the whole board first), else undefined (no answer). Moves are symmetric, so this is exact.
+   */
+  const enclosed = (net: Conn, sources: { cell: number; layer: number }[], target: WorldPad, cap: number): false | undefined => {
+    const id = netId.get(net.net)!
+    const blk = blocked.get(net.cls)!
+    const free = (k: number) => blk[k] === 0 || blk[k] === id
+    seenEpoch++
+    const src = new Set(sources.map((s) => s.layer * N + s.cell))
+    let head = 0
+    let tail = 0
+    const tc = cellOf(target.center.x, target.center.y)
+    for (const l of target.layers.map(li).filter((x) => x >= 0)) {
+      const k = l * N + tc
+      if (seen[k] === seenEpoch) continue
+      seen[k] = seenEpoch
+      queue[tail++] = k
+    }
+    while (head < tail) {
+      if (tail > cap) return undefined
+      const k = queue[head++]
+      if (src.has(k)) return undefined
+      const layer = Math.floor(k / N)
+      const cell = k - layer * N
+      const i = cell % W
+      const j = (cell - i) / W
+      for (let d = 0; d < 8; d++) {
+        const ni = i + DX[d]
+        const nj = j + DY[d]
+        if (ni < 0 || ni >= W || nj < 0 || nj >= H) continue
+        const nk = layer * N + nj * W + ni
+        if (seen[nk] === seenEpoch || !free(nk)) continue
+        if (d & 1 && (!free(layer * N + j * W + ni) || !free(layer * N + nj * W + i))) continue
+        seen[nk] = seenEpoch
+        queue[tail++] = nk
+      }
+      if (L > 1) {
+        let fits: boolean | undefined
+        for (let nl = 0; nl < L; nl++) {
+          const nk = nl * N + cell
+          if (nl === layer || seen[nk] === seenEpoch || !free(nk)) continue
+          fits ??= viaFits(net, cell, id)
+          if (!fits) break
+          seen[nk] = seenEpoch
           queue[tail++] = nk
         }
       }
@@ -550,7 +713,7 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
         const v = blk[l * N + c]
         if (v !== 0 && v !== id) return false
         // Not in another net's routed keep-out zone.
-        if (usage[l * N + c] > 0 || hvHit(net, l * N + c)) return false
+        if (zoneOf.get(net.cls)!.usage[l * N + c] > 0 || hvHit(net, l * N + c)) return false
         // Not on a pad of its own net (via in pad).
         if (v === id && padCells(net.net)[c]) return false
       }
@@ -562,6 +725,100 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
    * no path reaches is skipped (listed in missed) so the rest of the net is
    * still routed; partial says whether that is acceptable.
    */
+  // Room graphs per net (fixed obstacles only, so built once per net for the run).
+  const roomCache = new Map<string, RoomGraph>()
+  const roomsOf = (net: Conn): RoomGraph => {
+    let g = roomCache.get(net.net)
+    if (!g) {
+      const id = netId.get(net.net)!
+      g = buildRooms(grid, blocked.get(net.cls)!, id, (cell) => viaFits(net, cell, id))
+      roomCache.set(net.net, g)
+    }
+    return g
+  }
+
+  /**
+   * freeRouting's first try for a connection: a straight octilinear line, or two legs with one 45° or 90° bend,
+   * from one of the tree cells nearest the target, on one layer. Taken when every cell is free for the net,
+   * outside other nets' routed zones and history, and it leaves and enters pads along their long axis.
+   * Returns the path as search states (like search), or undefined to search.
+   */
+  const direct = (net: Conn, tree: { cell: number; layer: number; dir: number }[], target: WorldPad): number[] | undefined => {
+    const id = netId.get(net.net)!
+    const blk = blocked.get(net.cls)!
+    const tLayers = target.layers.map(li).filter((x) => x >= 0)
+    const tc = cellOf(target.center.x, target.center.y)
+    const ti = tc % W
+    const tj = (tc - ti) / W
+    const exits = padDirs(target)
+    const { usage } = zoneOf.get(net.cls)!
+    const ok = (k: number) => (blk[k] === 0 || blk[k] === id) && usage[k] === 0 && hist[k] === 0 && !hvHit(net, k)
+    // The few nearest distinct source cells on the target's layers.
+    const cand: { cell: number; layer: number; d: number }[] = []
+    const seenC = new Set<number>()
+    for (const t of tree) {
+      if (!tLayers.includes(t.layer) || seenC.has(t.layer * N + t.cell)) continue
+      seenC.add(t.layer * N + t.cell)
+      const i = t.cell % W
+      const j = (t.cell - i) / W
+      cand.push({ cell: t.cell, layer: t.layer, d: Math.max(Math.abs(i - ti), Math.abs(j - tj)) })
+    }
+    cand.sort((a, c) => a.d - c.d)
+    const dirOf = (dx: number, dy: number) => DX.findIndex((x, d) => x === Math.sign(dx) && DY[d] === Math.sign(dy))
+    const walk = (s: { cell: number; layer: number }, legs: [number, number][]): number[] | undefined => {
+      const base = s.layer * N
+      let i = s.cell % W
+      let j = (s.cell - i) / W
+      const out = [state(s.cell, s.layer, NO_DIR)]
+      let prev = NO_DIR
+      for (const [d, n] of legs) {
+        if (n <= 0) continue
+        if (prev === NO_DIR) {
+          if (!sourceDirs(s.cell, s.layer).includes(d)) return undefined
+        } else if (TURN[Math.min((d - prev + 8) % 8, (prev - d + 8) % 8)] === Infinity) return undefined
+        for (let m = 0; m < n; m++) {
+          const ni = i + DX[d]
+          const nj = j + DY[d]
+          if (ni < 0 || nj < 0 || ni >= W || nj >= H) return undefined
+          if (!ok(base + nj * W + ni)) return undefined
+          if (d & 1 && (!ok(base + j * W + ni) || !ok(base + nj * W + i))) return undefined
+          i = ni
+          j = nj
+          out.push(state(nj * W + ni, s.layer, d))
+        }
+        prev = d
+      }
+      if (prev === NO_DIR || !exits.includes((prev + 4) % 8)) return undefined
+      return out
+    }
+    for (const s of cand.slice(0, 6)) {
+      const si = s.cell % W
+      const sj = (s.cell - si) / W
+      const dx = ti - si
+      const dy = tj - sj
+      if (!dx && !dy) continue
+      const ax = Math.abs(dx)
+      const ay = Math.abs(dy)
+      const diag = dirOf(dx, dy)
+      const hx = dirOf(dx, 0)
+      const vy = dirOf(0, dy)
+      const shapes: [number, number][][] = []
+      if (!dx || !dy || ax === ay) shapes.push([[diag, Math.max(ax, ay)]])
+      else {
+        const m = Math.min(ax, ay)
+        const st = ax > ay ? hx : vy
+        // 45° bends first (shorter, as the clean-up would make them), then the two L shapes.
+        shapes.push([[st, Math.max(ax, ay) - m], [diag, m]], [[diag, m], [st, Math.max(ax, ay) - m]], [[hx, ax], [vy, ay]], [[vy, ay], [hx, ax]])
+      }
+      for (const legs of shapes) {
+        const p = walk(s, legs)
+        if (p) return p
+      }
+    }
+    return undefined
+  }
+
+  const fullFailed = new Set<string>()
   const routeNet = (net: Conn, pres: number, partial = false): NetRoute | undefined => {
     const r: NetRoute = { cells: new Map(), paths: [], vias: [], missed: [] }
     growing = r.vias
@@ -583,25 +840,91 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     }
     if (pour) for (const c of pour) tree.push({ cell: c.cell, layer: c.layer, dir: NO_DIR })
     else seed(first)
+    const nearest = left.map(() => Infinity)
+    let scanned = 0
     while (left.length) {
-      // Nearest remaining pad to the tree.
-      let bi = 0
-      let bd = Infinity
-      left.forEach((p, i) => {
-        for (const t of tree) {
-          const d = Math.hypot(cx(t.cell) - p.center.x, cy(t.cell) - p.center.y)
-          if (d < bd) {
-            bd = d
-            bi = i
-          }
+      // Nearest remaining pad to the tree. Each pad keeps its distance to the tree so far; only the tree cells
+      // added since the last pick are measured (the tree of a net with a pour starts with every pour cell).
+      for (let ti = scanned; ti < tree.length; ti++) {
+        const t = tree[ti]
+        const x = cx(t.cell)
+        const y = cy(t.cell)
+        for (let i = 0; i < left.length; i++) {
+          const d = Math.hypot(x - left[i].center.x, y - left[i].center.y)
+          if (d < nearest[i]) nearest[i] = d
         }
-      })
+      }
+      scanned = tree.length
+      let bi = 0
+      for (let i = 1; i < left.length; i++) if (nearest[i] < nearest[bi]) bi = i
+      nearest.splice(bi, 1)
       const target = left.splice(bi, 1)[0]
       // Search box: the pads and the tree, plus a margin; widened on failure.
-      let path: number[] | undefined
-      const can = expired() ? undefined : reachable(net, tree, target)
-      if (can) {
-        for (const margin of [3, 8, 1e9]) {
+      let path: number[] | undefined = useRooms && !expired() ? direct(net, tree, target) : undefined
+      // With rooms the room graph shows reachability in a few ms: the flood fill runs only when no corridor is found.
+      let rp0: number[] | undefined
+      if (!path && useRooms && !expired()) rp0 = roomPath(grid, roomsOf(net), tree, cellOf(target.center.x, target.center.y), target.layers.map(li).filter((x) => x >= 0))
+      const can = path ? true : expired() ? undefined : rp0 ? true : useRooms && enclosed(net, tree, target, 20_000) === false ? false : reachable(net, tree, target)
+      // Rooms first (global route): the grid search inside the corridor of rooms the room graph finds.
+      if (can && useRooms) {
+        const g = roomsOf(net)
+        const tc = cellOf(target.center.x, target.center.y)
+        const rp = rp0
+        void tc
+        if (rp) {
+          const { mask, box } = corridor(grid, g, rp, Math.max(2, Math.round(0.6 / pitch)))
+          // The net's own copper and the target pad are in it whatever the rooms say.
+          for (const t of tree) {
+            mask[t.layer * N + t.cell] = 1
+            const ti = t.cell % W
+            const tj = (t.cell - ti) / W
+            box[0] = Math.min(box[0], ti)
+            box[1] = Math.min(box[1], tj)
+            box[2] = Math.max(box[2], ti)
+            box[3] = Math.max(box[3], tj)
+          }
+          path = search(net, tree, target, pres, box, mask)
+          // A corridor path through another net's routed zone: the corridor knew only fixed obstacles.
+          // Search again in the corridor's box without the room mask (still far smaller than the board),
+          // where the congestion costs can push the track round.
+          const { usage } = zoneOf.get(net.cls)!
+          if (path && path.some((st) => usage[(st - (st % 9)) / 9] > 0 || hvHit(net, (st - (st % 9)) / 9))) {
+            const m = Math.round(4 / pitch)
+            const wide: [number, number, number, number] = [Math.max(0, box[0] - m), Math.max(0, box[1] - m), Math.min(W - 1, box[2] + m), Math.min(H - 1, box[3] + m)]
+            // Rooms of the board as it is now (other nets' routed zones are walls), in that box: a corridor round
+            // the routed tracks when there is one, which costs a few ms instead of a search of the whole box.
+            const id = netId.get(net.net)!
+            const live = buildRooms(grid, blocked.get(net.cls)!, id, (cell) => viaFits(net, cell, id), (k) => usage[k] > 0 || hvHit(net, k), wide)
+            const rp2 = live && roomPath(grid, live, tree, cellOf(target.center.x, target.center.y), target.layers.map(li).filter((x) => x >= 0))
+            let p2: number[] | undefined
+            if (rp2) {
+              const c2 = corridor(grid, live, rp2, Math.max(2, Math.round(0.6 / pitch)))
+              for (const t of tree) c2.mask[t.layer * N + t.cell] = 1
+              p2 = search(net, tree, target, pres, wide, c2.mask)
+            }
+            // No corridor round the routed tracks: the room graph proves there is no way in that box that keeps
+            // clear of them, so a full search there would only find the same conflict, slowly. Keep the corridor's
+            // path and let negotiation (present and history costs, rerouting the other net) settle the crossing.
+            if (p2) path = p2
+            else if (rp2) path = search(net, tree, target, pres, wide) ?? path
+          }
+        }
+      }
+      // The room graph knows fixed obstacles only: when its corridor fails, the flood (which sees this run's vias
+      // where a via no longer fits) tells whether a full search can find anything before it spends its budget.
+      let can2: boolean | undefined = can
+      if (can && !path && useRooms && (rp0 || pres >= 1e6) && !expired()) can2 = reachable(net, tree, target, pres >= 1e6)
+      // Rooms mode: a full search that failed for this pad is not run again in this run (seconds each on a large
+      // board; the congestion costs that change between rounds do not open a way that was not there, and later passes
+      // only add copper): the net fails as it did then, or in the last pass (partial) leaves that pad out.
+      const failKey = `${net.net}\u0000${target.ref}.${target.pin}`
+      if (useRooms && can2 && !path && fullFailed.has(failKey)) {
+        if (!partial) return undefined
+        r.missed.push(`${target.ref}.${target.pin}`)
+        continue
+      }
+      if (can2 && !path) {
+        for (const margin of useRooms ? [3, 1e9] : [3, 8, 1e9]) {
           let ax = target.center.x
           let ay = target.center.y
           let bx = ax
@@ -623,13 +946,14 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
           path = search(net, tree, target, pres, box)
           if (path || expired()) break
         }
+        if (useRooms && !path && !expired()) fullFailed.add(failKey)
       }
       if (!path) {
         // Connectivity depends on the current tree and other routes' vias;
         // never cache a failure across reroutes. A timeout is not proof of
         // unreachability either. Keep completed branches, but report the pin.
-        if (!partial && can === true && !expired()) return undefined
-        if (can === false) explain(net, target, first)
+        if (!partial && can2 === true && !expired()) return undefined
+        if (can2 === false) explain(net, target, first)
         r.missed.push(`${target.ref}.${target.pin}`)
         continue
       }
@@ -666,13 +990,14 @@ export function makeSearch(pcb: Pcb, b: ResolvedBoard, grid: Grid) {
     const r = routes.get(n.net)
     if (!r) return true
     const id = netId.get(n.net)!
+    const { usage, owner } = zoneOf.get(n.cls)!
     for (const [layer, cells] of r.cells)
       for (const c of cells) {
         const k = layer * N + c
-        if (usage[k] > 1 || (usage[k] === 1 && owner[k] !== id) || hvHit(n, k)) return true
+        if ((usage[k] > 1 || (usage[k] === 1 && owner[k] !== id) || hvHit(n, k)) && !ownPad(n.net, k)) return true
       }
     return false
   }
 
-  return { usage, owner, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked }
+  return { usage, owner, zones, overused, path, hist, near, hv, routes, occupy, routeNet, conflicts, whyBlocked }
 }

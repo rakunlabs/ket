@@ -12,6 +12,7 @@ import type { View } from './drawing'
 import type { BuildResult, CheckResult, EdgeInfo, FaceInfo, Kernel, MeshData, SketchFrame } from './kernel'
 import type { MotionPlan } from './motion'
 import type { BoardState } from './pcb/state'
+import type { RouteQuality } from './pcb/route-metrics'
 import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
@@ -98,6 +99,8 @@ export interface AutorouteOptions {
   skip?: string[]
   /** Only these nets (their old copper is replaced; the rest stays as obstacles). */
   nets?: string[]
+  /** Seconds for the optimizer pass (rip up and reroute nets with vias or long detours); 0 = off, default 5. */
+  optimize?: number
 }
 
 export interface AutorouteResult {
@@ -114,6 +117,10 @@ export interface AutorouteResult {
   rounds: number
   /** DRC problems the new copper still has. */
   violations: string[]
+  /** Length, vias, corners (90°, acute), stubs and worst detour of the new copper. */
+  quality?: RouteQuality
+  /** What the clean-up removed and the nets the optimizer rerouted. */
+  cleaned?: { vias: number; stubs: number; hops: number; joined: number; optimized: string[] }
 }
 
 export interface SweepOptions {

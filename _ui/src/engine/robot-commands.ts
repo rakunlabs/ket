@@ -11,6 +11,7 @@ import { type Doc, type Feature, bodies, cloneDoc, inputsOf } from './doc'
 import { namesIn } from './expr'
 import type { MateRow } from './motion'
 import { type Ctx, define } from './registry'
+import { catalogueMass } from './std-mass'
 import {
   type ChainJoint,
   type GaitLegInput,
@@ -237,12 +238,14 @@ async function robotMass(ctx: Ctx, a: { mass?: number; density?: number; com?: (
       } catch {
         // Unknown size: keep the solid's mass.
       }
+    } else {
+      w = catalogueMass(ctx.doc, x.name)?.mass ?? w
     }
     m += w
     for (let i = 0; i < 3; i++) c[i] += w * x.center_of_mass[i]
   }
   const com: V3 = a.com ? (a.com.map(Number) as V3) : m > 0 ? (c.map((v) => v / m) as V3) : [0, 0, 0]
-  return { mass: a.mass ?? m, com, from: a.mass ? 'argument' : `${list.length} bodies (density ${a.density ?? 1.24} g/cm³ where no material; servos at datasheet mass)`, servos_g: round(servos, 1) }
+  return { mass: a.mass ?? m, com, from: a.mass ? 'argument' : `${list.length} bodies (density ${a.density ?? 1.24} g/cm³ where no material; servos, batteries and holders at catalogue mass)`, servos_g: round(servos, 1) }
 }
 
 // ── solve_ik ─────────────────────────────────────────────────────────

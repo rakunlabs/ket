@@ -6,12 +6,14 @@
 import { type LayerCount, type Pcb, type Track, type Via, viaLayers } from '../doc'
 import type { ResolvedBoard } from './board'
 import { DEFAULT_CLASS } from './board'
-import type { Violation } from './drc'
+import { JLCPCB, type Violation } from './drc'
 import { octilinear } from './octilinear'
 import { type RouterOptions, routeBoard } from './router'
 import { routePair } from './pairroute'
 import { type XY, distPS, distSS, distSegEdges, insidePoly } from './geom2d'
 import { routingClass, voltageGap } from './current'
+import { type CleanStats, cleanCopper, netIslands } from './route-clean'
+import { type RouteQuality, routeQuality } from './route-metrics'
 
 /** Whether a via has copper on a layer: blind and buried ones only on their span. */
 const onVia = (v: Via, layer: string, layers: LayerCount) => !v.span || viaLayers(v, layers).includes(layer as never)
@@ -49,10 +51,10 @@ export function widenTracks(tracks: Track[], b: ResolvedBoard, existing: Track[]
     const fitsAt = (s: Seg, w: number): boolean => {
       for (const pad of b.pads) {
         if (pad.net === t.net || !pad.layers.includes(t.layer)) continue
-        if (padDist(s, pad) < w / 2 + gap(pad.net) - 1e-6) return false
+        if (padDist(s, pad) < w / 2 + gap(pad.net, true) - 1e-6) return false
       }
-      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + gap(v.net) - 1e-6) return false
-      for (const h of b.holes) if (distPS([h.at.x, h.at.y], s.a, s.b) < w / 2 + h.d / 2 + cls.clearance) return false
+      for (const v of vias) if (v.net !== t.net && onVia(v, t.layer, b.layers) && distPS(v.at, s.a, s.b) < w / 2 + v.diameter / 2 + gap(v.net, true) - 1e-6) return false
+      for (const h of b.holes) if (distPS([h.at.x, h.at.y], s.a, s.b) < w / 2 + h.d / 2 + Math.max(cls.clearance, JLCPCB.holeToCopper) - 1e-6) return false
       for (const [e0, e1] of edges) if (distSS(s.a, s.b, e0, e1) < w / 2 + edgeGap - 1e-6) return false
       for (const k of b.keepouts ?? []) {
         if (!k.forbid.has('tracks') || !k.layers.includes(t.layer)) continue
@@ -105,12 +107,12 @@ function dedupeVias(vias: Via[], kept: Via[]): Via[] {
   return out
 }
 
-/** Routes the board (only: just these nets; skip: nets left to pours). */
+/** Routes the board (only: just these nets; skip: nets left to pours; optimize: seconds for the optimizer pass, 0 = off). */
 export async function autorouteBoard(
   pcb: Pcb,
   b: ResolvedBoard,
-  opts: { skip?: Set<string>; only?: Set<string>; timeout?: number; check?: (r: { tracks: Track[]; vias: Via[] }) => Violation[]; pours?: RouterOptions['pours']; numbers?: RouterOptions['numbers'] } = {},
-): Promise<{ tracks: Track[]; vias: Via[]; nets: number; seconds: number; unrouted: string[]; partial: Record<string, string[]>; blocked: Record<string, string[]>; rounds: number; violations: string[] }> {
+  opts: { skip?: Set<string>; only?: Set<string>; timeout?: number; optimize?: number; check?: (r: { tracks: Track[]; vias: Via[] }) => Violation[]; pours?: RouterOptions['pours']; numbers?: RouterOptions['numbers'] } = {},
+): Promise<{ tracks: Track[]; vias: Via[]; nets: number; seconds: number; unrouted: string[]; partial: Record<string, string[]>; blocked: Record<string, string[]>; rounds: number; violations: string[]; quality: RouteQuality; cleaned: CleanStats & { optimized: string[] } }> {
   const started = Date.now()
   const nets = pcb.nets.filter((n) => n.pins.length >= 2 && !opts.skip?.has(n.name) && (!opts.only || opts.only.has(n.name))).length
   if (!nets) throw new Error(opts.only ? `nothing to route among ${[...opts.only].join(', ')}: they need 2+ pins and must not be left to a pour` : 'nothing to route: every net with 2+ pins is routed or left to a pour')
@@ -130,19 +132,98 @@ export async function autorouteBoard(
   const rest = pcb.nets.some((n) => n.pins.length >= 2 && !paired.has(n.name) && !opts.skip?.has(n.name) && (!opts.only || opts.only.has(n.name)))
   const base = { ...pcb, tracks: [...pcb.tracks, ...pairTracks], vias: [...pcb.vias, ...pairVias] }
   const r = rest ? routeBoard(base, b, { only: opts.only, skip: new Set([...(opts.skip ?? []), ...paired]), budget, pours: opts.pours, numbers: opts.numbers }) : { tracks: [], vias: [], unrouted: [], partial: new Map<string, string[]>(), blocked: new Map<string, string[]>(), iterations: 0 }
-  // Pair tracks keep their exact geometry (the clean-up would move them apart); the rest is tidied around them.
-  const tracks = [...pairTracks, ...widenTracks(tidyRouted(r.tracks, r.vias, base, b), b, base.tracks, [...base.vias, ...r.vias])]
-  const out = { tracks, vias: dedupeVias([...pairVias, ...r.vias], pcb.vias) }
+  // Nets that end in a pour keep their stubs and vias into it.
+  const poured = new Set([...(opts.pours ?? []).map((p) => p.net), ...(pcb.zones ?? []).map((z) => z.net)])
+  // Pair tracks keep their exact geometry (the clean-up would move them apart); the rest is cleaned and tidied around them.
+  let routed = finish(r.tracks, dedupeVias(r.vias, base.vias), base, b, poured)
+  const stats = { ...routed.stats, optimized: [] as string[] }
+  const optimize = (opts.optimize ?? 5) * 1000
+  if (optimize > 0 && r.tracks.length) {
+    const until = Math.min(started + budget, Date.now() + optimize)
+    const better = optimizeNets(routed, base, b, poured, until, r.unrouted, opts.check ? (c) => opts.check!({ tracks: [...pairTracks, ...c.tracks], vias: [...pairVias, ...c.vias] }).length : undefined)
+    routed = { ...better, stats: routed.stats }
+    stats.optimized = better.optimized
+  }
+  const out = { tracks: [...pairTracks, ...routed.tracks], vias: [...pairVias, ...routed.vias] }
   const violations = opts.check ? opts.check(out) : []
   const unrouted = [...r.unrouted, ...pairs.flatMap((d) => [d.p, d.n]).filter((n) => !pairTracks.some((t) => t.net === n))]
   const partial = Object.fromEntries(r.partial)
-  return { ...out, nets, unrouted, partial, blocked: Object.fromEntries(r.blocked), seconds: Math.round((Date.now() - started) / 100) / 10, rounds: r.iterations, violations: [...notes, ...violations.map((v) => v.message)].slice(0, 10) }
+  const quality = routeQuality(out.tracks, out.vias, b.pads, b.layers, { zoneNets: poured })
+  return { ...out, nets, unrouted, partial, blocked: Object.fromEntries(r.blocked), seconds: Math.round((Date.now() - started) / 100) / 10, rounds: r.iterations, violations: [...notes, ...violations.map((v) => v.message)].slice(0, 10), quality, cleaned: stats }
 }
 
-/** Cleans existing tracks: octilinear and as wide as fits, against all other copper. */
-export function tidyTracks(tracks: Track[], others: Track[], vias: Via[], pcb: Pcb, b: ResolvedBoard): Track[] {
-  const tidy = tidyRouted(tracks, [], { ...pcb, tracks: others, vias }, b)
-  return widenTracks(tidy, b, others, vias)
+/** Clean-up, octilinear tidy and widening of freshly routed copper against the fixed copper in base. */
+function finish(tracks: Track[], vias: Via[], base: Pcb, b: ResolvedBoard, poured: Set<string>): { tracks: Track[]; vias: Via[]; stats: CleanStats } {
+  const c = cleanCopper(tracks, vias, { tracks: base.tracks, vias: base.vias }, b.pads, b.layers, (o, v) => clearance(b, o, v), poured)
+  const tidy = tidyRouted(c.tracks, c.vias, base, b)
+  return { tracks: widenTracks(tidy, b, base.tracks, [...base.vias, ...c.vias]), vias: c.vias, stats: c.stats }
+}
+
+/**
+ * freeRouting's optimizer pass: each net with vias or a long detour is ripped
+ * up and routed again alone against everything else. The new route is kept
+ * when it has fewer vias, or as many and is at least 3% shorter, and brings
+ * no new DRC problem. Stops at until (ms).
+ */
+export function optimizeNets(
+  cur: { tracks: Track[]; vias: Via[] },
+  base: Pcb,
+  b: ResolvedBoard,
+  poured: Set<string>,
+  until: number,
+  unrouted: string[],
+  violations?: (c: { tracks: Track[]; vias: Via[] }) => number,
+): { tracks: Track[]; vias: Via[]; optimized: string[] } {
+  let { tracks, vias } = cur
+  const optimized: string[] = []
+  const q = (net: string, ts: Track[], vs: Via[]) => routeQuality(ts, vs, b.pads, b.layers, { nets: new Set([net]) })
+  // Worst first: most vias, then the longest detour.
+  const nets = [...new Set(tracks.map((t) => t.net))]
+    .filter((n) => !poured.has(n) && !unrouted.includes(n))
+    .map((n) => ({ n, m: q(n, tracks, vias) }))
+    .filter(({ m }) => m.vias > 0 || m.detour_max > 1.3)
+    .sort((x, y) => y.m.vias - x.m.vias || y.m.detour_max - x.m.detour_max)
+  let bad = violations?.({ tracks, vias }) ?? 0
+  for (const { n, m } of nets) {
+    if (Date.now() >= until) break
+    const others = { ...base, tracks: [...base.tracks, ...tracks.filter((t) => t.net !== n)], vias: [...base.vias, ...vias.filter((v) => v.net !== n)] }
+    let r: ReturnType<typeof routeBoard>
+    try {
+      r = routeBoard(others, b, { only: new Set([n]), budget: Math.max(1, until - Date.now()), iterations: 1 })
+    } catch {
+      continue
+    }
+    if (r.unrouted.length || !r.tracks.length) continue
+    const f = finish(r.tracks, dedupeVias(r.vias, others.vias), others, b, poured)
+    const nm = q(n, f.tracks, f.vias)
+    if (!(nm.vias < m.vias || (nm.vias === m.vias && nm.length < m.length * 0.97))) continue
+    const next = { tracks: [...tracks.filter((t) => t.net !== n), ...f.tracks], vias: [...vias.filter((v) => v.net !== n), ...f.vias] }
+    // The kept route must not add DRC problems (nor leave the net open).
+    if (netIslands(n, [...base.tracks, ...next.tracks], [...base.vias, ...next.vias], b.pads, b.layers) > 1) continue
+    const nb = violations?.(next) ?? 0
+    if (nb > bad) continue
+    bad = nb
+    tracks = next.tracks
+    vias = next.vias
+    optimized.push(n)
+  }
+  return { tracks, vias, optimized }
+}
+
+/**
+ * Cleans existing tracks: redundant vias and dangling ends of the nets go
+ * (only of nets whose pads are all joined, and none of nets with a pour),
+ * then octilinear and as wide as fits, against all other copper.
+ */
+export function tidyTracks(tracks: Track[], others: Track[], vias: Via[], pcb: Pcb, b: ResolvedBoard): { tracks: Track[]; vias: Via[]; stats: CleanStats } {
+  const nets = new Set(tracks.map((t) => t.net))
+  const mine = vias.filter((v) => nets.has(v.net) && !v.stitch)
+  const fixed = vias.filter((v) => !mine.includes(v))
+  const poured = new Set((pcb.zones ?? []).map((z) => z.net))
+  const c = cleanCopper(tracks, mine, { tracks: others, vias: fixed }, b.pads, b.layers, (o, v) => clearance(b, o, v), poured)
+  const all = [...fixed, ...c.vias]
+  const tidy = tidyRouted(c.tracks, [], { ...pcb, tracks: others, vias: all }, b)
+  return { tracks: widenTracks(tidy, b, others, all), vias: c.vias, stats: c.stats }
 }
 
 /**
@@ -159,17 +240,19 @@ export function clearance(b: ResolvedBoard, others: Track[], vias: Via[]) {
   return (net: string, layer: string, width: number, a: XY, c: XY, skipTrack?: Track): boolean => {
     const cls = b.netClass.get(net) ?? def
     const half = width / 2
+    // Spacing to copper of another net: the larger of both classes' clearances (as DRC measures it).
+    const gapTo = (other: string | undefined) => (hv ? pairGap(b, net, other, layer, true) : Math.max(cls.clearance, other ? (b.netClass.get(other) ?? def).clearance : 0))
     if (!onBoard(a) || !onBoard(c)) return false
     for (const [e0, e1] of edges) if (distSS(a, c, e0, e1) < half + edgeGap - 1e-6) return false
     for (const p of b.pads) {
       if (p.net === net || !p.layers.includes(layer)) continue
       const o = p.outline
       if (insidePoly(a, o) || insidePoly(c, o)) return false
-      if (distSegEdges(a, c, o) < half + (hv ? pairGap(b, net, p.net, layer) : cls.clearance) - 1e-6) return false
+      if (distSegEdges(a, c, o) < half + gapTo(p.net) - 1e-6) return false
     }
     for (const p of b.pads) if (p.drill && p.net !== net && distPS([p.center.x, p.center.y], a, c) < half + p.drill / 2 + cls.clearance) return false
-    for (const v of vias) if (v.net !== net && onVia(v, layer, b.layers) && distPS(v.at, a, c) < half + v.diameter / 2 + (hv ? pairGap(b, net, v.net, layer) : cls.clearance) - 1e-6) return false
-    for (const h of b.holes) if (distPS([h.at.x, h.at.y], a, c) < half + h.d / 2 + cls.clearance) return false
+    for (const v of vias) if (v.net !== net && onVia(v, layer, b.layers) && distPS(v.at, a, c) < half + v.diameter / 2 + gapTo(v.net) - 1e-6) return false
+    for (const h of b.holes) if (distPS([h.at.x, h.at.y], a, c) < half + h.d / 2 + Math.max(cls.clearance, JLCPCB.holeToCopper) - 1e-6) return false
     // Keep-outs that forbid tracks on this layer: the segment must stay clear of them.
     for (const k of b.keepouts ?? []) {
       if (!k.forbid.has('tracks') || !k.layers.includes(layer)) continue

@@ -9,6 +9,7 @@ import { KEYS } from './kernel/shaft'
 import { define } from './registry'
 import { featureCommand } from './commands'
 import { expr, featureRef, selector } from './schema'
+import { catalogueMass } from './std-mass'
 
 const cylFace = selector.describe('Picks one cylindrical face of target: the outside of a shaft or the inside of a bore, e.g. { type: "cylinder", near: [0, 0, 30] }; list_faces shows them')
 
@@ -62,7 +63,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Volume, mass, center of mass and moments of inertia (kg·mm² about axes through the center of mass, parallel to X, Y, Z) of bodies, and the total mass with its center. Density per body comes from density here, else from the body\'s material (set_material density, assign_material). Use it for weight budgets, balance (where the center of mass sits over the feet or the pivot) and motor sizing (torque = inertia × angular acceleration). Mesh bodies give mass and center but no inertia.',
+    'Volume, mass, center of mass and moments of inertia (kg·mm² about axes through the center of mass, parallel to X, Y, Z) of bodies, and the total mass with its center. Density per body comes from the body\'s material (set_material density, assign_material), else the catalogue mass of bought std_parts (battery, battery_holder, servo), else density here. Use it for weight budgets, balance (where the center of mass sits over the feet or the pivot) and motor sizing (torque = inertia × angular acceleration). Mesh bodies give mass and center but no inertia.',
   args: z.object({
     names: z.array(featureRef).min(1).optional().describe('Bodies (default: every visible body except board parts)'),
     density: z.number().positive().max(25).optional().describe('g/cm³ for bodies without a material density (PLA 1.24, aluminium 2.70, steel 7.85)'),
@@ -75,10 +76,21 @@ define({
       const f = ctx.doc.features.find((x) => x.name === name)
       const mat = f?.material ? ctx.doc.materials?.find((m) => m.name === f.material) : undefined
       if (mat?.density !== undefined) return { name, density: mat.density, from: `material ${mat.name}` }
+      // Bought parts (batteries, holders, servos): the catalogue mass, spread over the solid (density 1 here, scaled below).
+      if (catalogueMass(ctx.doc, name)) return { name, density: 1, from: 'catalogue' }
       if (a.density !== undefined) return { name, density: a.density, from: 'argument' }
       return { name }
     })
-    const list = (await ctx.kernel.massProps(items)) as { name: string; mass?: number; center_of_mass?: number[] }[]
+    const list = (await ctx.kernel.massProps(items)) as { name: string; mass?: number; center_of_mass?: number[]; inertia?: number[]; density?: number; density_from?: string }[]
+    for (const x of list) {
+      const cm = x.density_from === 'catalogue' ? catalogueMass(ctx.doc, x.name) : undefined
+      if (!cm || !x.mass) continue
+      const k = cm.mass / x.mass
+      x.mass = cm.mass
+      x.density = Math.round(x.density! * k * 1000) / 1000
+      x.density_from = cm.what
+      if (x.inertia) x.inertia = x.inertia.map((v) => Math.round(v * k * 10000) / 10000)
+    }
     const weighed = list.filter((x) => x.mass !== undefined && x.center_of_mass)
     const total = weighed.reduce((s, x) => s + x.mass!, 0)
     const com = total > 0 ? [0, 1, 2].map((i) => Math.round((weighed.reduce((s, x) => s + x.mass! * x.center_of_mass![i], 0) / total) * 1000) / 1000) : undefined

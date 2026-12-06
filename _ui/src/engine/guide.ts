@@ -187,6 +187,9 @@ it changes, so every dimension can be an expression over parameters.
    part of the board ("this area again, straighter/wider"), autoroute with
    region (or nets): only those nets are replaced. tidy_tracks straightens
    and widens existing tracks without rerouting (width for "thicker").
+   The autoroute summary reports quality (length, corners at 90°/acute,
+   stubs, worst detour): optimize: true spends 30 s rerouting nets with
+   vias or long detours; tidy_tracks also drops redundant vias and stubs.
 6. render_board to look at it; export_fab writes the JLCPCB package
    (panel: { nx, ny, method } for a V-score or mouse-bite panel with
    rails, tooling holes and fiducials when assembly needs one). Big
@@ -202,6 +205,10 @@ it changes, so every dimension can be an expression over parameters.
    sockets) and import loose ones (switches, keycaps, dev boards); measure
    them before placing. Footprint holes (switch pins, pegs) are drilled.
     GND usually goes in pours on both layers plus stitch_vias.
+    A high-current rail whose pins sit between others (the + pin of servo
+    or battery headers) cannot leave them at its class width: give it a
+    pour shape (add_zone polygon, priority above GND) along those pins
+    instead of tracks; short necks beside other pads are accepted.
 9. Board artwork: set_board_style chooses mask (green, black, white, blue,
    red, purple, yellow) and white/black silkscreen ink. add_board_artwork
    prints text or a monochrome bitmap (# ink, . empty) on top/bottom;
@@ -470,6 +477,18 @@ it changes, so every dimension can be an expression over parameters.
   next (insert or tapped where the screw ends), then fasteners on the stack.
 - Boards sit on standoffs or bosses under their mounting holes, screwed.
 - A plate that clamps a servo has the servo's tab holes; nothing floats.
+
+## Batteries (handbook book "batteries" has the details)
+- battery_plan with every device (volts_min/max, avg_a, peak_a) ranks cells
+  and packs (S×P, runtime, peak margin, sag, mass) and says how each device
+  is fed (direct, LDO, buck/UBEC, boost) and what charges and protects it.
+- Check every device's max against the FULL charge (4.2 V/cell Li-ion/LiPo:
+  2S = 8.4 V): 6 V servos and 5 V logic need a regulator.
+- Place it as std_part battery (real size and catalogue mass) in a
+  battery_holder, a tray with a strap, or a pocket; it must be held
+  (check_assembly) and removable or chargeable from outside.
+- Lithium: 1S needs a PCM, 2S+ a BMS or balance lead and charger; fuse,
+  reverse-polarity protection and a switch rated for the peak on the PCB.
 
 ## Robot design (expert rules; handbook robotics has the details)
 - Read handbook topic rules, assembly and workflows for the robot type

@@ -10,6 +10,7 @@
 // the shank going down to z = -length.
 
 import type { StdPartKind } from './doc'
+import { BATTERY_SIZES, HOLDER_SIZES, batterySpec, holderSpec } from './batteries'
 import { HORNS, SERVOS, bracketSpec, hornSpec, servoSpec } from './servos'
 
 export interface BearingSize {
@@ -96,7 +97,7 @@ export const METRIC: Record<string, MetricSize> = {
   M12: { d: 12, pitch: 1.75, nut: { s: 18, m: 10.8 }, washer: { d1: 13, d2: 24, h: 2.5 }, shcs: { dk: 18, k: 12, s: 10, t: 6 }, hex: { s: 18, k: 7.5 } },
 }
 
-export const STD_KINDS: StdPartKind[] = ['bearing', 'linear_bearing', 'extrusion', 'rod', 'nut', 'washer', 'screw', 'bolt', 'standoff', 'servo', 'servo_horn', 'servo_bracket']
+export const STD_KINDS: StdPartKind[] = ['bearing', 'linear_bearing', 'extrusion', 'rod', 'nut', 'washer', 'screw', 'bolt', 'standoff', 'servo', 'servo_horn', 'servo_bracket', 'battery', 'battery_holder']
 
 /** Hex standoffs (brass/aluminium spacers for boards and plates): thread, across flats s, male stud length. */
 export const STANDOFFS: Record<string, { d: number; s: number; stud: number }> = {
@@ -129,6 +130,10 @@ export interface StdSpec {
   fit?: { housing: string; shaft: string; note: string }
   /** Servos: datasheet specs (servos.ts). */
   servo?: Record<string, unknown>
+  /** Batteries and holders: electrical data (batteries.ts). */
+  battery?: Record<string, unknown>
+  /** Catalogue mass, g: mass_properties and robot mass use it instead of the solid × density. */
+  mass_g?: number
 }
 
 const UP: [number, number, number] = [0, 0, 1]
@@ -160,6 +165,10 @@ export function stdSpec(kind: StdPartKind, size: string, length?: number): StdSp
       return hornSpec(size)
     case 'servo_bracket':
       return bracketSpec(size, length)
+    case 'battery':
+      return batterySpec(size)
+    case 'battery_holder':
+      return holderSpec(size)
     case 'bearing': {
       const b = BEARINGS[size.toUpperCase()] ?? BEARINGS[size]
       if (!b) throw new Error(`unknown bearing "${size}"; sizes: ${sizeList(BEARINGS)} (find_std_parts kind "bearing" with shaft: <d> lists them by bore)`)
@@ -271,7 +280,7 @@ export function stdCatalog(kind?: StdPartKind, length = 20): StdSpec[] {
   const kinds = kind ? [kind] : STD_KINDS
   const out: StdSpec[] = []
   for (const k of kinds) {
-    const sizes = k === 'servo' || k === 'servo_bracket' ? Object.keys(SERVOS) : k === 'servo_horn' ? Object.keys(HORNS) : k === 'bearing' ? Object.keys(BEARINGS) : k === 'linear_bearing' ? Object.keys(LINEAR_BEARINGS) : k === 'extrusion' ? Object.keys(EXTRUSIONS) : k === 'standoff' ? STANDOFF_SIZES : k === 'rod' ? ['3', '4', '5', '6', '8', '10', '12', '15', '16', '20'] : Object.keys(METRIC)
+    const sizes = k === 'servo' || k === 'servo_bracket' ? Object.keys(SERVOS) : k === 'servo_horn' ? Object.keys(HORNS) : k === 'battery' ? BATTERY_SIZES : k === 'battery_holder' ? HOLDER_SIZES : k === 'bearing' ? Object.keys(BEARINGS) : k === 'linear_bearing' ? Object.keys(LINEAR_BEARINGS) : k === 'extrusion' ? Object.keys(EXTRUSIONS) : k === 'standoff' ? STANDOFF_SIZES : k === 'rod' ? ['3', '4', '5', '6', '8', '10', '12', '15', '16', '20'] : Object.keys(METRIC)
     for (const s of sizes) out.push(stdSpec(k, s, k === 'servo_bracket' ? undefined : length))
   }
   return out

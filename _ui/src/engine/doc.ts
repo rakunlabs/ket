@@ -503,7 +503,7 @@ export interface BrickAttach {
   flip?: boolean
 }
 
-export type StdPartKind = 'bearing' | 'linear_bearing' | 'extrusion' | 'rod' | 'nut' | 'washer' | 'screw' | 'bolt' | 'standoff' | 'servo' | 'servo_horn' | 'servo_bracket'
+export type StdPartKind = 'bearing' | 'linear_bearing' | 'extrusion' | 'rod' | 'nut' | 'washer' | 'screw' | 'bolt' | 'standoff' | 'servo' | 'servo_horn' | 'servo_bracket' | 'battery' | 'battery_holder'
 
 /** plain: clearance; tapped: tap drill; insert: heat-set insert hole. */
 export type HoleKind = 'plain' | 'counterbore' | 'countersink' | 'tapped' | 'insert'
