@@ -141,6 +141,12 @@ describe('counterbalance_plan', () => {
     expect(stdSpec('gas_spring', g.size).dims.F1).toBe(g.F1_N)
   })
 
+  it('keeps a given anchor and searches only the attach point', () => {
+    const r = counterbalancePlan({ kind: 'gas_spring', torque_nm: 19.5, range: [-10, 115], share: 0.6, anchor: [0, -60], max_radius: 220 }) as any
+    expect(r.gas_spring.anchor).toEqual([0, -60])
+    expect(r.gas_spring.installed_mm[0]).toBeGreaterThanOrEqual(r.gas_spring.compressed_mm)
+  })
+
   it('reports a mount no gas spring can take', () => {
     const r = counterbalancePlan({ kind: 'gas_spring', torque_nm: 5, anchor: [0, 10], attach_mm: 200, range: [-90, 90] }) as any
     expect(r.gas_spring).toBeUndefined()

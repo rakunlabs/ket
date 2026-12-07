@@ -207,7 +207,9 @@ export function counterbalancePlan(a: CounterbalanceInput): Record<string, unkno
         for (let ri = 1; ri <= 8; ri++) {
           for (let ai = 0; ai < 24; ai++) {
             const ra = (maxR * ri) / 8
-            const A: [number, number] = [r(ra * Math.cos(rad(ai * 15)), 1), r(ra * Math.sin(rad(ai * 15)), 1)]
+            // A given anchor stays where it is: only the attach point is searched.
+            if (a.anchor && (ri > 1 || ai > 0)) continue
+            const A: [number, number] = a.anchor ?? [r(ra * Math.cos(rad(ai * 15)), 1), r(ra * Math.sin(rad(ai * 15)), 1)]
             const f = fitGas(A, b, phi, angles, target, a.springs)
             if (!f) continue
             // Fewest springs, then balance, with 100 mm more spring worth 2 % of the torque.
@@ -218,6 +220,14 @@ export function counterbalancePlan(a: CounterbalanceInput): Record<string, unkno
         }
         if (a.attach_mm) break
       }
+      // With a fixed anchor, try attach points finer than the sixths of max_radius.
+      if (a.anchor && !a.attach_mm)
+        for (let b = 20; b <= maxR; b += 5) {
+          const f = fitGas(a.anchor, b, phi, angles, target, a.springs)
+          if (!f) continue
+          const cost = (x: GasFit) => x.n * 1e6 + x.maxResidual / M + 2e-4 * x.ext
+          if (!fit || cost(f) < cost(fit)) fit = { ...f, A: a.anchor, b }
+        }
       if (!fit) warnings.push(`no stock gas spring mount found within ${maxR} mm of the pivot: raise max_radius, narrow the range, or use zero_length`)
     }
     if (fit) {
