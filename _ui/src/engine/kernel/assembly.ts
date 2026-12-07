@@ -13,7 +13,9 @@ import { type StdSpec, EXTRUSIONS, LINEAR_BEARINGS, stdSpec } from '../stdparts'
 import { type V3, dot3, len3, mul3, norm3, sub3 } from '../vec3'
 import { type LinkModel, type LinkRec, round as lround, solveLoops, unknownsOf } from '../linkage'
 import { cylinderOf } from './cylinders'
+import { actuatorShape } from './actuator'
 import { batteryShape } from './battery'
+import { moduleShape } from './modules'
 import { robotShape } from './robot'
 import { vec } from './placement'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './selectors'
@@ -270,7 +272,7 @@ export function stdPoseOf(k: Kernel, name: string, depth = 0): { pose: Pose; spe
   return { pose: compose(move, inner.pose), spec: inner.spec, mated: inner.mated }
 }
 
-const ROBOT_KINDS = ['servo', 'servo_horn', 'servo_bracket']
+const ROBOT_KINDS = ['servo', 'servo_horn', 'servo_bracket', 'actuator']
 
 function namedConnectors(spec: StdSpec, pose: Pose, carryX = false): (ConnectorFrame & { name: string; note: string })[] {
   // carryX: the x reference turns with the part, so a part mated onto a turned (mated) part keeps the turn.
@@ -336,6 +338,12 @@ export function stdShape(spec: StdSpec, chamfer: number): Shape3D {
     case 'battery':
     case 'battery_holder':
       return batteryShape(spec)
+    case 'actuator':
+      return actuatorShape(spec)
+    case 'sbc':
+    case 'camera_module':
+    case 'imu':
+      return moduleShape(spec)
     case 'bearing': {
       // Inner and outer ring with the shield between them recessed on both sides.
       const t = (d.D - d.d) / 2

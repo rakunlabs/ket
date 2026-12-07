@@ -26,6 +26,8 @@
 // [ADA] Adafruit LiPo 1570 (100 mAh), 1578 (500 mAh), 258 (1200 mAh), 2011 (2000 mAh): sizes and masses on the product pages
 // [HK] HobbyKing Turnigy 1300 2S 20C, 2200 2S/3S 25C, 5000 3S 25C product pages
 // [CNHL] CNHL Black Series 1500 mAh 4S 100C: 73.5 × 35 × 34 mm, 183 g
+// [CNHL6] chinahobbyline.com/products/cnhl-gplus-series-2200mah-22-2v-6s-70c-lipo-battery-with-xt60-plug (109 × 35 × 51, 349 g)
+// [HK6] hobbyking.com/turnigy-graphene-panther-5000mah-6s-80c-battery-pack.html (146 × 46 × 52, 712 g); internal resistances ≈
 // [AMASS] AMASS connector catalogue: XT30U 20 A rated (16 AWG, ΔT < 85 °C)
 // [LCSC] LCSC numbers checked with find_parts: TP4056-42-ESOP8 C16581, MCP73831T-2ACI/OT C424093,
 //   BQ24072RGTR C140288, BQ25887RGER C2761614, DW01A-G C61503, FS8205A C16052,
@@ -252,6 +254,8 @@ export const PACKS: Record<string, PackData> = {
   'LiPo-3S-2200': { kind: 'rc', chem: 'lipo', s: 3, capacity: 2200, c_cont: 25, c_burst: 35, mass: 188, size: [105, 33, 24], leads: 'XT60', balance: 'JST-XH 4-pin', protection: false, ir_mohm: 9, source: '[HK] Turnigy 2200 3S 25C (178-188 g)' },
   'LiPo-3S-5000': { kind: 'rc', chem: 'lipo', s: 3, capacity: 5000, c_cont: 25, c_burst: 30, mass: 412, size: [146, 50, 25], leads: 'XT90', balance: 'JST-XH 4-pin', protection: false, ir_mohm: 5, source: '[HK] Turnigy 5000 3S 25C' },
   'LiPo-4S-1500': { kind: 'rc', chem: 'lipo', s: 4, capacity: 1500, c_cont: 100, mass: 183, size: [73.5, 35, 34], leads: 'XT60', balance: 'JST-XH 5-pin', protection: false, ir_mohm: 6, source: '[CNHL] Black 100C (label; drone pack)' },
+  'LiPo-6S-2200': { kind: 'rc', chem: 'lipo', s: 6, capacity: 2200, c_cont: 70, c_burst: 140, mass: 349, size: [109, 51, 35], leads: 'XT60', balance: 'JST-XH 7-pin', protection: false, ir_mohm: 5, source: '[CNHL6] G+Plus 2200 6S 70C (349 g bare; 396 g with leads by some sellers)' },
+  'LiPo-6S-5000': { kind: 'rc', chem: 'lipo', s: 6, capacity: 5000, c_cont: 100, c_burst: 200, mass: 712, size: [146, 52, 46], leads: 'XT90', balance: 'JST-XH 7-pin', protection: false, ir_mohm: 3, source: '[HK6] Turnigy Graphene 5000 6S 100C (712 g; CNHL G+Plus 5000 6S 100C: 146 × 53 × 48, 815 g)' },
 }
 
 /** Hobby C labels are optimistic: plan peaks at this share of label × capacity (≈). */

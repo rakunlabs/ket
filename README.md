@@ -235,6 +235,10 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   wave, trot, crawl) drives the joint mates with `table()` curves so Play
   walks, with support polygon and stability margin, and `joint_torques` sizes
   the servos (gait, stand-up from a crouch, utilisation of stall).
+- **Robots in simulators**: `robot_tree` and `export_robot` turn the mates
+  into URDF (ROS 2, Gazebo, Isaac Lab) and MJCF (MuJoCo) with link meshes,
+  inertias, joint limits and servo/actuator efforts, a tool0 frame, IMU and
+  foot sensors, and a joint map back to the Ket parameters.
 - **Batteries**: cells (18650/21700 Li-ion from Samsung, Molicel, LG, Murata,
   Panasonic; LiFePO4 26650; AA/AAA alkaline and NiMH; CR2032; 9 V), LiPo
   pouch cells and 2S-4S RC packs and holders as standard parts with real

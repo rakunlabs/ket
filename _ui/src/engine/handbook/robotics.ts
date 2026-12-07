@@ -732,6 +732,95 @@ Common architecture: Pi/Jetson (planning, vision, ROS) ↔ USB/UART ↔ MCU
 - Thermal: regulators and FETs on copper with vias; servo connectors at the
   board edge grouped per leg.`,
   },
+  sensing: {
+    title: 'Sensing for arms: cameras, calibration, force, IMU, compute',
+    text: `## Sensing for arms (learning setups such as LeRobot)
+
+Parts: std_part kinds camera_module (PiCam3, PiCam3Wide, PiGlobalShutter,
+Arducam-IMX708-UVC, OAK-D-Lite, D405, D435), sbc (RPi5, RPi5+ActiveCooler,
+RPi4B, RPiZero2W, JetsonOrinNanoDevKit, ESP32-S3-DevKitC-1) and imu
+(Adafruit-BNO085, Adafruit-ICM-20948, Adafruit-ISM330DHCX, GY-521) with
+holes, ports as connectors and catalogue mass.
+
+**Cameras: wrist + scene.** The standard imitation-learning setup (LeRobot
+SO-100/SO-101, Koch, ALOHA) records a *wrist camera* on the gripper and one
+or two *fixed scene cameras* (front / top) [LeRobot docs:
+https://huggingface.co/docs/lerobot ; ALOHA: https://tonyzhaozh.github.io/aloha].
+- Wrist camera: sees the fingers and the object at 5-30 cm. Mount it on
+  the gripper's fixed jaw / palm, behind and above the fingertips, tilted
+  so both fingertips are in the lower part of the image and the grasp
+  point is near the centre. Wide FOV (≥ 90°) or short range depth (D405,
+  7-50 cm). Mass matters: every gram at the wrist costs torque at the
+  shoulder (D405 60 g; a bare USB or Pi camera board 4-12 g).
+- Scene camera: rigid, never moves relative to the arm base (bolt it to
+  the same plate or a stiff arm/pole, not a clamp on a wobbly table). It
+  should see the whole workspace and the gripper at every pose; depth
+  (D435, OAK-D Lite) helps 3D policies, plain RGB is enough for ACT /
+  diffusion policies.
+- Keep the cameras where they were during data collection: a policy
+  trained with one camera pose degrades when the camera moves a few cm or
+  degrees. Make the mounts positive (pins, keyed brackets), not friction.
+- Interfaces: USB UVC cameras are the simplest with LeRobot (opencv);
+  RealSense via pyrealsense2. MIPI CSI ribbons (Pi cameras) are fragile in
+  a moving wrist: route the FFC along the link with a strain relief and a
+  gentle service loop at each joint, or use a USB camera. CSI never goes
+  through a slip ring. USB 3 cables are stiff: a right-angle plug and a
+  loop at the wrist joint; USB 2 is enough for 640×480 at 30 fps.
+- Use the same frame rate on all cameras (30 fps typical) and hardware or
+  host timestamps; dataset sync errors show up as bad policies.
+- Lighting: fixed, diffuse; avoid windows. Global-shutter cameras
+  (PiGlobalShutter) avoid rolling-shutter skew on fast wrist motion.
+
+**Hand-eye calibration.** For anything beyond end-to-end policies (grasp
+from depth, visual servoing) you need the camera pose: eye-in-hand (wrist
+camera → flange, AX = XB) or eye-to-hand (scene camera → base). Move the
+arm to 15-30 poses with a ChArUco / AprilTag board in view, then solve
+(OpenCV calibrateHandEye, Tsai or Park method; easy_handeye / MoveIt
+calibration). Calibrate intrinsics first. Design for it: a repeatable
+mount, a known tag mounting point on the base plate, joints with absolute
+encoders (no homing drift). Re-calibrate after any knock.
+[https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html]
+
+**Force and contact sensing.** A fixed arm rarely needs a force/torque
+sensor to start:
+- Bus servos and QDD BLDC actuators report current; joint torque ≈
+  Kt × gear ratio × current (Dynamixel XM430: ≈ 1.78 N·m/A at the output;
+  STS3215 reports load as % only, coarse). Subtract the gravity torque of
+  the pose (joint_torques) and friction to estimate external force; good
+  enough for contact detection and gentle grasps, not for precise force
+  control. Low-ratio QDD actuators (≤ 10:1) are backdrivable and give
+  much cleaner force estimates than 300:1 servos.
+- Gripper: current limit on the gripper motor = grip force limit (set the
+  servo's current/torque limit, e.g. Dynamixel Goal Current).
+- For measured force: a 6-axis F/T sensor at the wrist (expensive), load
+  cells in the fingers, or FSR / tactile pads (cheap, qualitative).
+
+**IMU.** A fixed-base arm does not need one: joint encoders give the pose.
+Use an IMU on a mobile base or a hand-held teleop device, to check the base
+is level, or to detect bumps. Mount it rigid (no foam unless vibration
+isolation is the goal), axes aligned with the base frame, near the frame
+origin; I2C for ≤ 400 Hz (BNO085 fuses on-chip), SPI for ≥ 1 kHz
+(ICM-42688-P, BMI088 on a custom PCB). Never on a flexing plate.
+
+**Compute and power.**
+- Raspberry Pi 5: runs teleop, recording and small policies (ACT on CPU is
+  slow; ≈ 1-5 Hz); 5 V 5 A for full USB current with cameras; it throttles
+  at 85 °C, so the Active Cooler is needed. Jetson Orin Nano: on-board
+  inference of ACT / diffusion policies at control rate; 7-25 W from 9-19 V.
+  Training happens on a desktop GPU.
+- Separate supplies: servos / actuators from their own PSU (12 V for
+  XM430 / STS3215-12V, 5-7.4 V for STS3215), compute from a clean 5 V; common
+  ground at one point. A stalled arm can pull several A per joint: fuse it.
+- Keep the SBC off the moving links (base or a separate box); only
+  cameras and the gripper motor ride on the arm.
+
+**In Ket.** Place the camera with mate (its bottom / mount_1 fastened on a
+bracket face), the SBC on standoffs (hole_1.. concentric on standoff top),
+then: render from the camera (lens connector) to check the view,
+no_overlap and sweep_motion so the wrist camera and cable never hit the
+links, mass_properties with catalogue masses, joint_torques with the
+camera on the wrist.`,
+  },
   arms: {
     title: 'Arms and grippers',
     text: `## 7. Arms and grippers
@@ -784,7 +873,78 @@ Common architecture: Pi/Jetson (planning, vision, ROS) ↔ USB/UART ↔ MCU
   bellows cup; flat smooth objects; F ≈ ΔP × A (−50 kPa × Ø20 mm ≈ 15 N).
 - Servo for grippers: stall-holding a grip burns hobby servos; command a
   position slightly past contact, or use a bus servo with torque limit /
-  current-based grip (XL330 current mode).`,
+  current-based grip (XL330 current mode).
+
+### 7.3 QDD BLDC arms (torque-controlled, backdrivable)
+- Size first with arm_plan (reach or links, payload, TCP speed/accel, bus
+  volts): it picks actuators from the wrist to the base, because every
+  distal actuator is load for the joints nearer the base. Then model the
+  arm with actuator std_parts and revolute mates and check arm_torques.
+- Layouts: 6 DOF = base yaw, shoulder pitch, elbow pitch, wrist roll,
+  wrist pitch, wrist roll (spherical wrist → closed-form IK); 7 DOF adds
+  an upper-arm roll (redundant, avoids obstacles and singularities); 5 DOF
+  drops one wrist roll (cheaper, cannot reach every orientation).
+- Link ratio: upper arm ≈ forearm (1:1 to 1.2:1); tool 60–120 mm. Reach
+  0.5–0.7 m with 0.5–1.5 kg payload is the DIY QDD sweet spot.
+- Torque budget (stretched horizontal): τ_shoulder = g·(m_payload+gripper)·L
+  + g·Σ m_i·x_i over links and outboard actuators. Wrist actuators of
+  0.4 kg at 0.6 m cost ≈ 2.4 N·m at the shoulder each.
+- Put mass near the base: elbow actuator coaxial at the shoulder driving the
+  elbow by a timing belt (HTD 5M/GT3 9–15 mm, 1–2:1 extra ratio) or a
+  parallel link; wrist motors on the forearm root with belts or cables;
+  carbon/aluminium tubes (Ø25–40 × 1.5–2) clamped into printed or machined
+  joints instead of solid printed links.
+- Ratios: single-stage 6–10:1 QDD for wrist and elbow (backdrivable,
+  current ≈ torque, collision detection by current); the shoulder often
+  needs 20–40:1 (RMD-X8-P20, AK80-64, a cycloidal or belt stage after a
+  QDD) or a counterbalance — higher ratios hold better but hide collisions
+  and are not hand-guidable.
+- Counterbalance: a gas spring or extension spring (with a cam / zero-length
+  linkage) on the shoulder taking 50–70 % of the gravity torque lets a
+  smaller actuator do and saves holding current; recheck the arm folded.
+- Brakes: a BLDC arm falls when power drops or a driver faults. Use a
+  spring-applied (power-to-release) brake on the shoulder and elbow
+  (Steadywin / MyActuator offer brake options), or at least a counterbalance
+  and a parking routine before power-off.
+- Bearings: crossed-roller or a thin-section pair on the base yaw (tipping
+  moment = arm weight × its COM radius); never hang the arm on the actuator
+  output bearing alone beyond its rated moment (check the datasheet axial /
+  radial loads, e.g. GIM8108-8: 225 N axial, 900 N radial).
+- Cables: route CAN + power through hollow shafts or along the links with
+  service loops at each joint (≥ 1.5 × the joint travel); a slip ring for
+  unlimited base yaw; XT30 daisy-chain and twisted CAN pairs.
+- Control: MIT mode (p, v, kp, kd, τ_ff) at 500 Hz–1 kHz per joint;
+  gravity compensation in τ_ff so kp stays low (compliant, safe);
+  impedance control for contact; joint torque from current (Kt) ±10–20 %
+  (friction of the gearbox).
+- CAN layout: 1 Mbps classic CAN fits ≈ 4–6 actuators per bus at 1 kHz
+  (one request + one reply ≈ 0.25 ms each); two buses for 6–7 joints
+  (base+shoulder+elbow / wrist) or CAN-FD 5 Mbps (moteus); terminate both
+  ends with 120 Ω; USB-CAN (candleLight, CANable) or a Raspberry Pi CAN HAT.
+- Power: 24 V (6S LiPo or a 24 V supply ≥ the peak) or 48 V for faster
+  joints; precharge / antispark on connect; regen when the arm drops fast
+  can push the bus over voltage on a supply (a battery absorbs it; a supply
+  needs a brake resistor or a TVS clamp); fuse near the source.
+- Safety for working near people (collaborative): current / torque limits
+  per joint, velocity limits, collision detection from current residuals,
+  a hardware e-stop that cuts motor power (and lets brakes fall in), soft
+  start, joint limits in software and hard stops in metal.
+- Drivers if the actuator has none: moteus r4.11 (10–44 V, 100 A peak,
+  CAN-FD 5 Mbps, 14 g), moteus n1 (10–54 V, 2 kW), ODrive S1 (12–48 V,
+  40 A continuous with heat spreader, CAN, brake-resistor output).
+- Open designs to learn from: Dummy robot (peng-zhihui, 6 DOF, steppers +
+  harmonic, CAN), OpenArm (7 DOF, QDD Damiao actuators, CAN-FD), Berkeley
+  Blue (low-cost QDD 7 DOF, belts to move mass to the shoulder), BCN3D
+  Moveo / AR4 / Thor (stepper arms, §7.1), SO-100/101 and Koch (bus-servo
+  arms for LeRobot imitation learning).
+
+References (arms): Dummy — github.com/peng-zhihui/Dummy-Robot ; OpenArm —
+github.com/enactic/openarm ; Berkeley Blue — D. Gealy et al., "Quasi-Direct
+Drive for Low-Cost Compliant Robotic Manipulation", ICRA 2019,
+arxiv.org/abs/1904.03815 ; SO-100 — github.com/TheRobotStudio/SO-ARM100 ;
+Koch — github.com/AlexanderKoch-Koch/low_cost_robot ; moteus —
+github.com/mjbots/moteus ; ODrive S1 — docs.odriverobotics.com ; actuator
+datasheets: see actuators.ts sources (find_std_parts kind "actuator").`,
   },
   failures: {
     title: 'Failure modes and the checks that catch them',

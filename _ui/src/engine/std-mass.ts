@@ -17,7 +17,7 @@ function stdFeature(doc: Doc, name: string, depth = 0): Extract<Feature, { type:
 /** The catalogue mass (g) of a body that is a battery, holder or servo std_part (through transforms and instances). */
 export function catalogueMass(doc: Doc, name: string): { mass: number; what: string } | undefined {
   const f = stdFeature(doc, name)
-  if (!f || !['battery', 'battery_holder', 'servo'].includes(f.kind)) return undefined
+  if (!f || !['battery', 'battery_holder', 'servo', 'sbc', 'camera_module', 'imu', 'actuator'].includes(f.kind)) return undefined
   try {
     const s = stdSpec(f.kind, f.size)
     const m = s.mass_g ?? (f.kind === 'servo' ? s.dims.mass : undefined)

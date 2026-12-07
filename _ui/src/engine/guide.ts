@@ -490,6 +490,18 @@ it changes, so every dimension can be an expression over parameters.
 - Lithium: 1S needs a PCM, 2S+ a BMS or balance lead and charger; fuse,
   reverse-polarity protection and a switch rated for the peak on the PCB.
 
+## Electronics modules and sensing (handbook robotics topic sensing)
+- Computers, cameras and IMUs are std_parts: sbc (RPi5, RPi5+ActiveCooler,
+  RPi4B, RPiZero2W, JetsonOrinNanoDevKit, ESP32-S3-DevKitC-1),
+  camera_module (PiCam3, PiCam3Wide, PiGlobalShutter, Arducam-IMX708-UVC,
+  OAK-D-Lite, D405, D435) and imu (Adafruit-BNO085, ICM-20948, ISM330DHCX,
+  GY-521): real envelope, hole_1.. on standoffs, threaded mount_1.. of
+  cased cameras, ports (usb3, usb_c_power, ffc, lens) as connectors for
+  case openings, catalogue mass; find_std_parts shows power and interfaces.
+- Learning arms: a wrist camera on the gripper (D405 or a USB board, fingers
+  in view) plus a rigid scene camera; keyed mounts so the view never moves;
+  CSI ribbons do not survive moving joints or slip rings (use USB).
+
 ## Robot design (expert rules; handbook robotics has the details)
 - Read handbook topic rules, assembly and workflows for the robot type
   (hexapod, quadruped, arm, linkage walker); handbook find "<words>" for one
@@ -548,6 +560,31 @@ it changes, so every dimension can be an expression over parameters.
   mass_properties for the budget, fea on the most loaded bracket, and a
   board with a PCA9685 (PWM) or a bus-servo driver and the battery (handbook
   for power and wiring).
+
+## Robot arms with BLDC actuators
+- arm_plan first (reach or links, payload_kg, tcp_speed, tcp_accel, volts):
+  it picks QDD actuators from the wrist to the base (distal ones load the
+  proximal ones), with rated/peak torque at speed, mass, ≈ cost and bus
+  current. Act on its warnings: counterbalance or a higher-ratio shoulder,
+  lighter wrist, elbow_drive "at_shoulder".
+- Model with std_part kind "actuator" (find_std_parts kind "actuator",
+  min_torque = peak N·m, min_rated, volts): fasten its "mount" on the link
+  before, mate the next link revolute on its "output". Then arm_torques
+  (joints from the base outward, payload_kg) for the worst gravity torque
+  over the joint limits; handbook topic arms (§7.3) for brakes, CAN, power.
+- Hobby servos cannot run torque control or absorb impacts: use actuators
+  for anything dynamic (throwing, jumping, contact).
+
+## Simulators (MuJoCo, ROS 2, Isaac Lab)
+- Set the joint parameters to the home pose (it becomes q = 0), then
+  robot_tree: links (one per joint mate plus base_link), joints with axis,
+  limits, effort/velocity from the servo or actuator, masses, tool0, warnings.
+  Give made parts a material density; fix every warning that matters.
+- export_robot downloads a ZIP: robot.urdf, robot.xml (MJCF), meshes,
+  ket_joint_map.json (joint → Ket parameter and offset, to drive the model
+  or the real servos from a policy). Arms: fixed base and tool0 (a body
+  named tcp / tool / flange, or tool); legged robots float. Slider mates
+  (gripper fingers) become prismatic joints; closed loops only in MJCF.
 
 ## Rules of thumb
 - Save editable source with export_project (.ket); open it in another empty
