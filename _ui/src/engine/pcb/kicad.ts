@@ -187,16 +187,14 @@ export function writeKicadPcb(doc: Doc, b: ResolvedBoard, fills: ZoneFill[] = []
     )
   }
 
-  // Silkscreen artwork as filled polygons.
+  // Silkscreen artwork as filled polygons. KiCad's gr_poly has no holes, so a letter's counter (the hole of an
+  // O, A, 8) is joined to its outline by a zero-width cut (keyhole): one ring that draws the letter open.
   let artPolys = 0
   for (const art of b.artwork ?? []) {
     const layer = art.side === 'top' ? 'F.SilkS' : 'B.SilkS'
     art.regions.forEach((reg, ri) => {
-      if (reg.length > 1) notes.push(`artwork ${art.name}: ${reg.length - 1} hole(s) in a shape are drawn as separate outlines`)
-      reg.forEach((ring, k) => {
-        out.push(poly(ring, layer, 0, `art ${art.name} ${ri} ${k}`, k === 0))
-        artPolys++
-      })
+      out.push(poly(withHoles(reg), layer, 0, `art ${art.name} ${ri}`, true))
+      artPolys++
     })
   }
 

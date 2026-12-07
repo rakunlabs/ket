@@ -36,14 +36,17 @@ class Gerber {
     this.body.push(dark ? '%LPD*%' : '%LPC*%')
   }
 
-  region(poly: Poly, holes: Poly[] = []) {
+  /**
+   * One filled contour. A Gerber region with several contours draws every
+   * one of them dark (D02 starts a new contour, not a hole), so holes are
+   * made with clear polarity: polarity(false), region(hole), polarity(true).
+   */
+  region(poly: Poly) {
     if (poly.length < 3) return
     this.body.push('G36*')
-    for (const ring of [poly, ...holes]) {
-      this.body.push(`X${fmt(ring[0].x)}Y${fmt(ring[0].y)}D02*`)
-      for (const p of ring.slice(1)) this.body.push(`X${fmt(p.x)}Y${fmt(p.y)}D01*`)
-      this.body.push(`X${fmt(ring[0].x)}Y${fmt(ring[0].y)}D01*`)
-    }
+    this.body.push(`X${fmt(poly[0].x)}Y${fmt(poly[0].y)}D02*`)
+    for (const p of poly.slice(1)) this.body.push(`X${fmt(p.x)}Y${fmt(p.y)}D01*`)
+    this.body.push(`X${fmt(poly[0].x)}Y${fmt(poly[0].y)}D01*`)
     this.body.push('G37*')
   }
 
@@ -192,6 +195,21 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
     ['bottom', 'board-B_Silkscreen.gbo', 'Legend,Bot'],
   ] as const) {
     const g = new Gerber(func)
+    // Artwork first: a letter's counter (the hole of an O, A, 8) is cleared with clear polarity, the way the
+    // pours do it. Several contours inside one G36 region are drawn filled by many viewers and fabs. Footprint
+    // silk is drawn afterwards so a counter never clears it.
+    for (const art of b.artwork ?? []) {
+      if (art.side !== side) continue
+      for (const region of art.regions) {
+        g.polarity(true)
+        g.region(region[0])
+        if (region.length > 1) {
+          g.polarity(false)
+          for (const h of region.slice(1)) g.region(h)
+        }
+      }
+    }
+    g.polarity(true)
     for (const c of b.components) {
       if (c.side !== side) continue
       for (const [x1, y1, x2, y2, w] of c.footprint.silk) {
@@ -201,10 +219,6 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
         }
         g.line([m(x1, y1), m(x2, y2)], Math.max(w, 0.12))
       }
-    }
-    for (const art of b.artwork ?? []) {
-      if (art.side !== side) continue
-      for (const region of art.regions) g.region(region[0], region.slice(1))
     }
     files[file] = g.toString()
   }
