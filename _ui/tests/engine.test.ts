@@ -202,3 +202,25 @@ describe('enclosure', () => {
     expect(v2).toBeCloseTo(v1 * 2, 3)
   }, 60_000)
 })
+
+describe('move_feature', () => {
+  it('puts a cutting tool before the boolean that uses it, and refuses orders that break a dependency', () => {
+    let doc = emptyDoc()
+    doc = run(doc, 'box', { name: 'plate', size: [40, 40, 4] })
+    doc = run(doc, 'transform', { name: 'plate_up', target: 'plate', translate: [0, 0, 10] })
+    doc = run(doc, 'cylinder', { name: 'hole_tool', r: 5, h: 30, translate: [0, 0, -5] })
+    // The tool must be cut before the transform: move it, then the cut goes in front of the transform too.
+    doc = run(doc, 'move_feature', { names: ['hole_tool'], before: 'plate_up' })
+    expect(doc.features.map((f) => f.name)).toEqual(['plate', 'hole_tool', 'plate_up'])
+    expect(() => run(doc, 'move_feature', { names: ['plate'], after: 'plate_up' })).toThrow(/plate_up uses plate/)
+    expect(() => run(doc, 'move_feature', { names: ['hole_tool'], before: 'plate', after: 'plate_up' })).toThrow(/exactly one/)
+    doc = run(doc, 'boolean', { name: 'plate_cut', op: 'cut', target: 'plate', tools: ['hole_tool'] })
+    doc = run(doc, 'update_feature', { name: 'plate_up', set: { target: 'plate_cut' } })
+    expect(() => run(doc, 'move_feature', { names: ['plate_cut'], before: 'plate_up' })).not.toThrow()
+    const moved = run(doc, 'move_feature', { names: ['plate_cut'], before: 'plate_up' })
+    const k = new Kernel()
+    const b = k.build(moved)
+    expect(b.features.every((f) => f.ok)).toBe(true)
+    expect(b.bodies).toEqual(['plate_up'])
+  })
+})

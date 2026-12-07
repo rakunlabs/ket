@@ -600,6 +600,9 @@ it changes, so every dimension can be an expression over parameters.
 - A feature's inputs are consumed: after a cut only the result is a body.
 - To change a feature, use update_feature (a few fields) or the feature
   command with replace: true; everything downstream rebuilds.
+- A step that belongs earlier (a cut before a body is mated or unioned):
+  add it, then move_feature it before that step and update_feature the
+  boolean's tools; it refuses an order that breaks a dependency.
 - Selectors pick faces/edges by meaning (">Z" top, "|Z" vertical edges).
   Check them with list_faces / list_edges when unsure.
 - Make cutting tools overlap the material they cut by at least 0.5 mm on

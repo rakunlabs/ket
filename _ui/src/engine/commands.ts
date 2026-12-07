@@ -910,6 +910,46 @@ define({
 })
 
 define({
+  name: 'move_feature',
+  group: 'cad',
+  kind: 'mutate',
+  description:
+    'Move features to another place in the history (before or after a feature), e.g. a cutting tool added last that must be cut before a body is mated or unioned: add the tool, move it before the boolean that should use it, then update that boolean\'s tools. Features keep their order among themselves. Fails when a moved feature would come before something it uses, or after something that uses it: say which.',
+  args: z.object({
+    names: z.array(featureRef).min(1).describe('Features to move, kept in their current order'),
+    before: featureRef.optional().describe('Put them right before this feature'),
+    after: featureRef.optional().describe('Put them right after this feature'),
+  }),
+  examples: [{ names: ['lightening_slot'], before: 'arm_body' }],
+  apply(doc, a) {
+    if (!a.before === !a.after) throw new Error('give exactly one of before or after')
+    const next = cloneDoc(doc)
+    const moving = new Set(a.names)
+    for (const n of a.names) if (!findFeature(next, n)) throw new Error(`no feature "${n}"`)
+    const anchor = (a.before ?? a.after)!
+    if (moving.has(anchor)) throw new Error(`"${anchor}" is one of the features to move; pick a feature outside the list`)
+    if (!findFeature(next, anchor)) throw new Error(`no feature "${anchor}"`)
+    const moved = next.features.filter((f) => moving.has(f.name))
+    const rest = next.features.filter((f) => !moving.has(f.name))
+    const at = rest.findIndex((f) => f.name === anchor) + (a.after ? 1 : 0)
+    const order = [...rest.slice(0, at), ...moved, ...rest.slice(at)]
+    // Every feature must come after what it uses.
+    const pos = new Map(order.map((f, i) => [f.name, i]))
+    for (const f of order) {
+      for (const d of dependsOn(f, { ...next, features: order })) {
+        const pd = pos.get(d)
+        if (pd !== undefined && pd > pos.get(f.name)!) {
+          const who = moving.has(f.name) ? `${f.name} uses ${d}` : `${f.name} uses ${d}, which would come after it`
+          throw new Error(`cannot move there: ${who}; move ${moving.has(f.name) ? 'it later or move ' + d + ' too' : 'it to before ' + f.name}`)
+        }
+      }
+    }
+    next.features = order
+    return { doc: next, summary: `moved ${a.names.join(', ')} ${a.before ? 'before' : 'after'} ${anchor}` }
+  },
+})
+
+define({
   name: 'delete_features',
   group: 'cad',
   kind: 'mutate',
