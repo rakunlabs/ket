@@ -32,6 +32,8 @@ export const BEAM_MATERIALS: Record<string, BeamMaterial> = {
   aluminium_6061: { E: 69, yield: 276, density: 2.7, nu: 0.33, note: '6061-T6' },
   steel_s235: { E: 210, yield: 235, density: 7.85, nu: 0.3 },
   stainless_304: { E: 193, yield: 215, density: 8.0, nu: 0.29 },
+  // Roll-wrapped carbon tube (0/90 + UD plies): E along the tube ≈ 60-100 GPa, flexural strength ≈ 400-600 MPa; brittle, no yield.
+  carbon_tube: { E: 70, yield: 400, density: 1.55, nu: 0.3, note: 'roll-wrapped CF tube, ≈; brittle: use min_safety ≥ 3' },
   pine: { E: 10, yield: 40, density: 0.5, nu: 0.35, note: 'along the grain, clear wood; knots and moisture lower it' },
 }
 

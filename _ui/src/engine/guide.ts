@@ -574,6 +574,11 @@ it changes, so every dimension can be an expression over parameters.
   over the joint limits; handbook topic arms (§7.3) for brakes, CAN, power.
 - Hobby servos cannot run torque control or absorb impacts: use actuators
   for anything dynamic (throwing, jumping, contact).
+- Shoulder too weak or too hot holding: counterbalance_plan (link mass +
+  CoM or torque_nm, range) sizes a gas_spring std_part and its mount, or a
+  zero-length spring (k·a·b = m·g·r). Links: std_part tube (AL-30x2,
+  CF-25x23: catalogue mass, beam section for beam_check); joints on crossed
+  roller bearings (CRBH5013..) or thin 68xx pairs.
 
 ## Simulators (MuJoCo, ROS 2, Isaac Lab)
 - Set the joint parameters to the home pose (it becomes q = 0), then

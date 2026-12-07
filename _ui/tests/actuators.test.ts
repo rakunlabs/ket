@@ -146,5 +146,21 @@ describe('arm_torques', () => {
     expect(j.worst_nm).toBeLessThan(3.4)
     expect(Math.abs(j.as_built_nm)).toBeLessThanOrEqual(j.worst_nm + 1e-9)
     expect(j.ok).toBe(true)
+    // Driven by belt from another actuator (a GIM8108-8 at 2:1): its torque × 2 × 0.9.
+    doc = run(doc, 'std_part', { name: 'far', kind: 'actuator', size: 'GIM8108-8', translate: [0, 200, 0] })
+    k.build(doc)
+    const r2 = await query(doc, 'arm_torques', { joints: ['upper_j'], payload_kg: 1, steps: 5, drives: { upper_j: { actuator: 'far', reduction: 2 } } }, k)
+    expect(r2.joints[0].actuator).toBe('GIM8108-8')
+    expect(r2.joints[0].reduction).toBe(2)
+    expect(r2.joints[0].rated_nm).toBeCloseTo(7.5 * 2 * 0.9, 6)
+    // A catalogue size works as well; unknown names say what to give.
+    const r3 = await query(doc, 'arm_torques', { joints: ['upper_j'], payload_kg: 1, steps: 5, drives: { upper_j: { actuator: 'AK80-9', reduction: 1 } } }, k)
+    expect(r3.joints[0].actuator).toBe('AK80-9')
+    await expect(query(doc, 'arm_torques', { joints: ['upper_j'], steps: 5, drives: { upper_j: { actuator: 'nope' } } }, k)).rejects.toThrow(/neither an actuator std_part/)
+    // A spring carrying 60 % leaves 40 % for the actuator.
+    const r4 = await query(doc, 'arm_torques', { joints: ['upper_j'], payload_kg: 1, steps: 5, counterbalance: { upper_j: 0.6 } }, k)
+    expect(r4.joints[0].unbalanced_worst_nm).toBeCloseTo(j.worst_nm, 2)
+    expect(r4.joints[0].worst_nm).toBeCloseTo(j.worst_nm * 0.4, 2)
+    await expect(query(doc, 'arm_torques', { joints: ['upper_j'], steps: 5, counterbalance: { elbow: 0.5 } }, k)).rejects.toThrow(/not one of the joints/)
   }, 60000)
 })

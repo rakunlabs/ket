@@ -49,7 +49,7 @@ export interface ArmPlanInput {
 }
 
 /** An actuator behind an extra stage of ratio k and efficiency eta, as one actuator at the joint. */
-function staged(a: ActuatorData, k: number, eta: number): ActuatorData {
+export function staged(a: ActuatorData, k: number, eta: number): ActuatorData {
   if (k === 1) return a
   return { ...a, ratio: a.ratio * k, rated_nm: a.rated_nm * k * eta, peak_nm: a.peak_nm * k * eta, noload_rpm: a.noload_rpm / k, ...(a.back_drive_nm !== undefined ? { back_drive_nm: a.back_drive_nm * k } : {}) }
 }

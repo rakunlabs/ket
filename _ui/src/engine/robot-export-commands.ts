@@ -33,6 +33,10 @@ const treeArgs = {
   armature: z.number().min(0).optional().describe('Rotor inertia reflected at the joint, kg·m² (default 0.001; actuators with rotor data give their own)'),
   effort: z.number().positive().optional().describe('Effort for joints no servo/actuator drives: N·m (default 2)'),
   force: z.number().positive().optional().describe('Effort for prismatic joints no actuator drives, N (default 20)'),
+  drives: z
+    .record(z.string(), z.object({ actuator: z.string().describe('An actuator std_part feature, or a catalogue size'), reduction: z.number().min(1).max(50).optional().describe('Stage after it (belt 20T→40T = 2)'), efficiency: z.number().min(0.5).max(1).optional().describe('Of that stage (default 0.9)') }))
+    .optional()
+    .describe('Joints driven from elsewhere (an actuator on the turret turning the upper arm by belt): joint body → its actuator and the stage ratio, for effort, velocity and armature (as arm_torques drives)'),
 }
 
 type TreeArgs = { [K in keyof typeof treeArgs]?: z.output<(typeof treeArgs)[K]> }
@@ -89,6 +93,7 @@ async function gather(ctx: Ctx, a: TreeArgs): Promise<{ model: RobotModel; masse
     default_force: a.force ?? 20,
     tool: a.tool,
     legged,
+    ...(a.drives ? { drives: a.drives } : {}),
   }
   const model = robotTree(doc, rows, masses, opts, warnings)
   addSites(ctx, model, masses, rows, opts)

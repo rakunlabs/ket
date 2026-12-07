@@ -354,6 +354,22 @@ export function stdShape(spec: StdSpec, chamfer: number): Shape3D {
       s = s.cut(tube(ro, ri, rec + 1, -1)).cut(tube(ro, ri, rec + 1, d.B - rec))
       return s
     }
+    case 'tube': {
+      if (spec.dims.d === undefined) throw new Error('tube without an inside size')
+      if (spec.beam?.section.shape === 'rect_tube') {
+        const ro = Math.min(1, d.t)
+        const out = R.drawRoundedRectangle(d.D, d.D, ro).cut(R.drawRoundedRectangle(d.d, d.d, Math.max(0.2, ro - d.t / 2)))
+        return (out.sketchOnPlane('XY') as R.Sketch).extrude(d.length) as Shape3D
+      }
+      return tube(d.D / 2, d.d / 2, d.length)
+    }
+    case 'gas_spring': {
+      // Tube (body) from just above the stud, rod out of the top, M-thread studs at both ends.
+      const body = Math.min(d.body, d.length - 2)
+      let s = cyl(d.tube / 2, body, 0).fuse(cyl(d.rod / 2, d.length - body + 0.5, body - 0.5))
+      s = s.fuse(cyl(d.thread / 2, d.stud + 0.5, -d.stud)).fuse(cyl(d.thread / 2, d.stud + 0.5, d.length - 0.5))
+      return s
+    }
     case 'linear_bearing': {
       const lb = LINEAR_BEARINGS[spec.size.toUpperCase()]
       let s = tube(d.D / 2, d.d / 2, d.L)
@@ -421,7 +437,7 @@ export function makeStdPart(k: Kernel, f: F<'std_part'>, warnings: string[]): Sh
   const p = k.parameters
   const length = f.length !== undefined ? num(f.length, p, `${f.name}.length`) : undefined
   const spec = stdSpec(f.kind, f.size, length)
-  if (f.length !== undefined && !['extrusion', 'rod', 'screw', 'bolt', 'standoff', 'servo_bracket'].includes(f.kind)) warnings.push(`length is not used by a ${f.kind} (its size fixes it)`)
+  if (f.length !== undefined && !['extrusion', 'rod', 'tube', 'gas_spring', 'screw', 'bolt', 'standoff', 'servo_bracket'].includes(f.kind)) warnings.push(`length is not used by a ${f.kind} (its size fixes it)`)
   const chamfer = num(f.chamfer, p, `${f.name}.chamfer`, 0)
   if (chamfer && f.kind !== 'rod') warnings.push('chamfer is only used by rods')
   const pre = axisPose(f.axis)
@@ -469,10 +485,11 @@ function mated(k: Kernel, f: Mated, base: Body, std: { pose: Pose; spec: StdSpec
     } finally {
       toBody.delete()
     }
-    // In a design with closed loops, angle 0 turns with the link it is mated to (as the solver and Play see it).
+    // Angle 0 (the frame's x) turns with the link it is mated to: taken in the parent's own coordinates,
+    // not from world X, so a chain of joints keeps its zero when an earlier joint turns (and never flips
+    // where world X runs along the axis).
     const parentPose = ls.poses.get(m.to)
-    const loops = k.doc?.features.some((g) => 'mate' in g && (g.mate?.solve || g.mate?.close))
-    if (loops && parentPose && !fixed.x) {
+    if (parentPose && !fixed.x) {
       const local = rotate(invert(parentPose).r, fixed.z)
       fixed = { ...fixed, x: rotate(parentPose.r, refX(norm3(local))) }
     }

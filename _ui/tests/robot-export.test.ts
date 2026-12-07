@@ -229,3 +229,41 @@ describe('robot export', () => {
     expect(mjcf).not.toMatch(/<position name="coupler_joint"/)
   }, 120_000)
 })
+
+describe('belt-driven joints', () => {
+  it('robot_tree takes effort and speed of a joint driven by belt from drives', async () => {
+    let doc = arm()
+    doc = run(doc, 'std_part', { name: 'far', kind: 'actuator', size: 'GIM8108-8', translate: [0, 300, 0] })
+    const r = await query(doc, 'robot_tree', { drives: { l2: { actuator: 'far', reduction: 2 } } })
+    const j = r.joints.find((x: any) => x.child === 'l2')
+    const a = actuatorData('GIM8108-8')
+    expect(j.effort).toBeCloseTo(a.peak_nm * 2 * 0.9, 6)
+    expect(j.drive).toMatch(/through 2:1/)
+    await expect(query(doc, 'robot_tree', { drives: { l2: { actuator: 'nothing' } } })).rejects.toThrow(/not an actuator/)
+  }, 60000)
+})
+
+describe('joint chains', () => {
+  it('a joint keeps its zero relative to the link it rides on when an earlier joint turns', () => {
+    // Elbow about Y, then a roll joint about the forearm (X): world X runs along the roll axis, so a zero
+    // taken from world X would flip as the elbow turns. The roll body must turn rigidly with the forearm.
+    const pose = (q: number) => {
+      let doc = emptyDoc()
+      doc = run(doc, 'set_parameters', { parameters: [{ name: 'q', expr: q }] })
+      doc = run(doc, 'box', { name: 'base', size: [20, 20, 20] })
+      doc = run(doc, 'box', { name: 'fore_raw', size: [100, 10, 10], translate: [50, 0, 15] })
+      doc = run(doc, 'transform', { name: 'fore', target: 'fore_raw', mate: { to: 'base', to_connector: { point: [0, 0, 20], axis: [0, 1, 0] }, connector: { point: [0, 0, 20], axis: [0, 1, 0] }, kind: 'revolute', angle: 'q' } })
+      doc = run(doc, 'box', { name: 'tip_raw', size: [10, 30, 10], translate: [105, 15, 15] })
+      doc = run(doc, 'transform', { name: 'tip', target: 'tip_raw', mate: { to: 'fore', to_connector: { point: [100, 0, 20], axis: [1, 0, 0], local: true }, connector: { point: [100, 0, 20], axis: [1, 0, 0] }, kind: 'revolute', angle: 0 } })
+      const k = new Kernel()
+      const b = k.build(doc)
+      return b.features.find((f) => f.name === 'tip')!.bbox!
+    }
+    // At q = 0 the tip sticks out along +Y; turned 60° about Y with the forearm it still does (the Y extent stays 30).
+    for (const q of [0, -60, 45]) {
+      const bb = pose(q)
+      expect(bb[1][1] - bb[0][1], `q ${q}`).toBeCloseTo(30, 3)
+      expect(bb[0][1], `q ${q}`).toBeCloseTo(0, 3)
+    }
+  })
+})

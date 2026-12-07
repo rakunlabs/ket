@@ -14,6 +14,7 @@ import { JOINT_DOF, refX } from './mates'
 import type { MateRow } from './motion'
 import type { TriMesh } from './model-files'
 import { actuatorData, actuatorKey, noloadRadS, reflectedInertia } from './actuators'
+import { staged } from './arm'
 import { servoData, servoTorque } from './servos'
 import { type V3, add3, cross3, dot3, mul3, norm3, sub3 } from './vec3'
 
@@ -117,6 +118,8 @@ export interface RobotOptions {
   default_force: number
   tool?: { body: string; z?: V3; point?: V3 } | false
   legged: boolean
+  /** Joints driven from elsewhere (by belt from an actuator on an earlier link): joint body → actuator (feature or catalogue size) and stage ratio. */
+  drives?: Record<string, { actuator: string; reduction?: number; efficiency?: number }>
 }
 
 type F<T extends Feature['type']> = Extract<Feature, { type: T }>
@@ -124,6 +127,7 @@ type F<T extends Feature['type']> = Extract<Feature, { type: T }>
 export const ROOT = 'base_link'
 export const safe = (s: string) => s.replace(/[^A-Za-z0-9_]/g, '_')
 const DEG = Math.PI / 180
+const round2 = (v: number) => Math.round(v * 100) / 100
 
 /** The std_part a body is, through plain transforms and instances. */
 export function stdOf(doc: Doc, name: string, depth = 0): F<'std_part'> | undefined {
@@ -224,7 +228,16 @@ function paramLink(doc: Doc, e: unknown): { param?: string; at?: number; rate?: 
 }
 
 /** Effort and speed of the servo or actuator that drives a joint (the body it is mated on, or itself). */
-function driveOf(doc: Doc, row: MateRow): { effort: number; velocity: number; armature?: number; drive: string } | undefined {
+function driveOf(doc: Doc, row: MateRow, drives?: RobotOptions['drives']): { effort: number; velocity: number; armature?: number; drive: string } | undefined {
+  const dr = drives?.[row.body]
+  if (dr) {
+    const size = stdOf(doc, dr.actuator)?.kind === 'actuator' ? stdOf(doc, dr.actuator)!.size : dr.actuator
+    if (!actuatorKey(size)) throw new Error(`drives.${row.body}: "${dr.actuator}" is not an actuator std_part in the design nor a catalogue actuator (find_std_parts kind "actuator")`)
+    const k = dr.reduction ?? 1
+    const a = staged(actuatorData(size), k, dr.efficiency ?? 0.9)
+    const arm = reflectedInertia(a)
+    return { effort: a.peak_nm, velocity: noloadRadS(a), ...(arm !== undefined ? { armature: arm } : {}), drive: `actuator ${actuatorKey(size)} (${dr.actuator}) through ${k}:1: peak ${round2(a.peak_nm)} N·m (rated ${round2(a.rated_nm)}), ${round2(a.noload_rpm)} rpm no-load at ${a.volts} V` }
+  }
   for (const n of [row.to, row.body]) {
     const sp = stdOf(doc, n)
     if (!sp) continue
@@ -328,7 +341,7 @@ export function robotTree(doc: Doc, rows: MateRow[], masses: BodyMass[], opts: R
     const name = `${safe(r.body)}_joint`
     const continuous = rot && (!lim || opts.continuous.includes(r.body) || opts.continuous.includes(name))
     const pl = paramLink(doc, rot ? m.angle : m.offset)
-    const d = driveOf(doc, r)
+    const d = driveOf(doc, r, opts.drives)
     const notes: string[] = []
     if (!d && !r.solved) notes.push(`no servo or actuator std_part drives it: effort ${rot ? opts.default_effort + ' N·m' : opts.default_force + ' N'} is a default`)
     if (rot && !lim && !opts.continuous.includes(r.body) && !r.solved) notes.push('no mate limits: exported as continuous (give the mate limits for a revolute joint)')

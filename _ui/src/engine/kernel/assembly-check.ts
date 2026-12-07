@@ -206,7 +206,7 @@ type Hit = { body: string; t: number; at: V3; how: 'blocked' | 'open' }
 const FASTENER_KINDS = new Set(['screw', 'bolt'])
 const THREAD_KINDS = new Set(['nut', 'standoff'])
 /** std_part kinds that sit in or on other parts by design (press fits, horns on splines): never "resting with nothing holding". */
-const SEATED_KINDS = new Set(['screw', 'bolt', 'nut', 'washer', 'standoff', 'bearing', 'linear_bearing', 'rod', 'servo_horn'])
+const SEATED_KINDS = new Set(['screw', 'bolt', 'nut', 'washer', 'standoff', 'bearing', 'linear_bearing', 'rod', 'tube', 'servo_horn'])
 
 export function assemblyCheck(k: Kernel, doc: Doc, opts: AssemblyOptions = {}): AssemblyReport {
   const tol = opts.tol ?? 0.05

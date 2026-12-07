@@ -94,7 +94,7 @@ export const beamFields = {
   at: expr.optional().describe('With target: where along axis to cut (default the middle of the body); cut through the weakest place'),
   material: z
     .union([z.string(), z.object({ E: expr.describe('GPa'), yield: expr.describe('MPa'), density: expr.optional().describe('g/cm³') })])
-    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, pine; or { E (GPa), yield (MPa), density }'),
+    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, carbon_tube, pine; or { E (GPa), yield (MPa), density }'),
   layers: z.enum(['along', 'across']).optional().describe('Printed plastics: the bending stress runs along the layers (full strength) or across them (default: half)'),
   min_safety: expr.optional().describe('Required safety factor against yield (default 2; 3-4 for impact or people)'),
   max_deflection: expr.optional().describe('Allowed deflection, mm'),
@@ -112,7 +112,7 @@ export const feaFields = {
   target: featureRef.describe('The B-rep body to analyse (one part; faces are picked on it)'),
   material: z
     .union([z.string(), z.object({ E: expr.describe('GPa'), yield: expr.describe('MPa'), density: expr.optional().describe('g/cm³ (gravity)'), nu: expr.optional().describe('Poisson\'s ratio') })])
-    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, pine; or { E (GPa), yield (MPa), density, nu }'),
+    .describe('pla, petg, abs, nylon_pa12, aluminium_6061, steel_s235, stainless_304, carbon_tube, pine; or { E (GPa), yield (MPa), density, nu }'),
   nu: expr.optional().describe('Poisson\'s ratio override (default from the material, else 0.3)'),
   fixed: z.array(selector).min(1).optional().describe('Faces held still (all three directions): screw bosses, the face against a wall, a clamped end. Each is a selector on the target (where/type/inBox/near). Required unless every case gives its own fixed'),
   loads: z.array(feaLoad).min(1).optional().describe('Loads, all applied together (one load case). For several cases use cases instead'),
