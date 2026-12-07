@@ -192,6 +192,12 @@ export interface Ctx {
   render?(opts: RenderOptions): Promise<{ images: { mime: string; data: string }[]; views: string[] }>
   /** Renders the 2D board; only in the browser. */
   renderBoard?(opts: BoardRenderOptions): Promise<{ images: { mime: string; data: string }[] }>
+  /** Renders tiles (one view each) into one labelled grid image; only in the browser. */
+  renderSheet?(tiles: RenderOptions[], cols: number): Promise<{ mime: string; data: string }>
+  /** The 3D view as data for the offline viewer (meshes, part models); only in the browser. */
+  viewerScene?(): Promise<ViewerScene>
+  /** Records frames drawn by frame(t) for duration s at fps into a video; only in the browser. */
+  recordVideo?(opts: { duration: number; fps: number; width: number; height: number; frame: (t: number) => RenderOptions }): Promise<Blob>
   /** Renders the schematic; only in the browser. */
   renderSchematic?(size: number, sheet?: string): Promise<{ images: { mime: string; data: string }[] }>
   /** Saves a file for the user (export); only in the browser. */
@@ -235,6 +241,13 @@ export interface Offer {
   error?: string
 }
 
+/** The 3D view as data for the offline viewer: what the viewport draws, and the viewer's script. */
+export interface ViewerScene {
+  bodies: { name: string; color: string; opacity: number; metalness: number; roughness: number; vertices: Float32Array; triangles: Uint32Array; explode?: [number, number, number] }[]
+  /** The bundled viewer runtime (three.js included), inlined into the page. */
+  runtime: string
+}
+
 export interface BoardRenderOptions {
   size: number
   side: 'top' | 'bottom'
@@ -255,6 +268,25 @@ export interface RenderOptions {
   labels?: boolean | string[]
   /** Frame the camera on these bodies (the rest stay drawn around them). */
   focus?: string[]
+  /** Draw only these bodies solid; every other body is a faint ghost (board parts are left out). */
+  isolate?: string[]
+  /** Leader labels: the body they point at, an optional anchor (world mm, as built) and the text. */
+  callouts?: { body: string; at?: [number, number, number]; text: string }[]
+  /** Paths of points over the motion (world mm), drawn as lines; a dot marks where the point is in this frame. */
+  traces?: { name: string; color: string; points: [number, number, number][]; at?: [number, number, number] }[]
+  /** Charts (sampled) drawn in the bottom-right corner, with a cursor at chartCursor (the driven parameter's value). */
+  charts?: import('./charts').ChartData[]
+  chartCursor?: number
+  /** Body poses relative to where they were built (motion samples), applied before offsets. */
+  poses?: Record<string, { t: [number, number, number]; q: [number, number, number, number] }>
+  /** Section with the kept side chosen by flip instead of facing the camera. */
+  sectionFlip?: boolean
+  /** Text in the top-left corner instead of the view name. */
+  title?: string
+  /** A caption across the bottom of the image. */
+  caption?: string
+  /** Camera direction (unit vector, Z up) instead of a named view. */
+  direction?: [number, number, number]
   section?: { axis: 'X' | 'Y' | 'Z'; at: number }
   /** normal (CAD), realistic (materials, no edges), wireframe or xray. */
   shading?: 'normal' | 'realistic' | 'wireframe' | 'xray'

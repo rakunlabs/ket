@@ -1,11 +1,21 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, CircuitBoard, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
   import { Player } from '../lib/player.svelte'
+  import { Tour } from '../lib/tour.svelte'
+  // The offline viewer's script, bundled by Vite into one file with three.js (export_viewer inlines it).
+  import viewerRuntimeUrl from '../viewer/runtime.ts?worker&url'
+  import { calloutText } from '../engine/presentation'
+  import { resolveTraces } from '../engine/traces'
+  import { type ChartData, sampleCharts } from '../engine/charts'
+  import { effectiveParameters } from '../engine/doc'
+  import ChartPanel from './ChartPanel.svelte'
+  import type { MotionPlan } from '../engine/motion'
+  import { num } from '../engine/expr'
   import { theme } from '../lib/theme.svelte'
   import { type Pick, type Shading, type SnapKind, Scene3D } from '../lib/scene'
   import type { Session } from '../lib/session.svelte'
@@ -40,7 +50,31 @@
     }
   }
   $effect(() => {
-    scene?.setShading(shading)
+    if (!tour.playing) scene?.setShading(shading)
+  })
+
+  /** Realistic view quality: auto adapts to the GPU; saved per browser. */
+  const QUALITY_KEY = 'ket.quality'
+  type QualityPref = 'auto' | 'high' | 'medium' | 'low'
+  function savedQuality(): QualityPref {
+    try {
+      const v = localStorage.getItem(QUALITY_KEY)
+      if (v === 'auto' || v === 'high' || v === 'medium' || v === 'low') return v
+    } catch {
+      // Storage blocked.
+    }
+    return 'auto'
+  }
+  let quality = $state<QualityPref>(savedQuality())
+  /** The tier auto picked (shown next to "auto"). */
+  let qualityNow = $state<'high' | 'medium' | 'low'>('high')
+  $effect(() => {
+    scene?.setQuality(quality)
+    try {
+      localStorage.setItem(QUALITY_KEY, quality)
+    } catch {
+      // The choice lasts for this page.
+    }
   })
 
   /** PCB-only: hide the enclosure and every other body to look at the board and its parts (display only). */
@@ -155,7 +189,165 @@
     explode = 0
   }
   $effect(() => {
+    if (!tour.playing) scene?.setExplode(explode)
+  })
+
+  /** Section: cut the view at a plane to look inside; the cut faces are filled (display only). */
+  let sectionOn = $state(false)
+  let sectionAxis = $state<'X' | 'Y' | 'Z'>('X')
+  let sectionFlip = $state(false)
+  let sectionT = $state(0.5)
+  const sectionRange = $derived.by(() => {
+    void session.meshes
+    const b = scene?.bounds()
+    const i = { X: 0, Y: 1, Z: 2 }[sectionAxis]
+    return b ? [b.min[i], b.max[i]] : [-50, 50]
+  })
+  const sectionAt = $derived(Math.round((sectionRange[0] + (sectionRange[1] - sectionRange[0]) * sectionT) * 10) / 10)
+  $effect(() => {
+    if (!tour.playing) scene?.setSection(sectionOn ? { axis: sectionAxis, at: sectionAt, flip: sectionFlip } : undefined)
+  })
+
+  /** Isolate: the selected body solid, every other one a ghost (display only). */
+  let isolated = $state<string[]>([])
+  function toggleIsolate() {
+    isolated = isolated.length ? [] : session.selected ? [session.selected] : []
+  }
+  $effect(() => {
+    if (!tour.playing) scene?.setIsolate(isolated)
+  })
+
+  // ── Presentation: callouts with live numbers, and the guided tour ──────
+  let showCallouts = $state(true)
+  const presentation = $derived(session.doc.presentation)
+  const hasCallouts = $derived(!!presentation?.callouts?.length)
+  const hasTour = $derived(!!presentation?.tour?.length)
+  const params = $derived(new Map(Object.entries(session.build?.parameters ?? {})))
+  /** Callouts on screen this frame: position and text (live while playing). */
+  let calloutsNow = $state<{ name: string; x: number; y: number; text: string }[]>([])
+  function updateCallouts() {
+    const list = presentation?.callouts
+    if (!scene || !list?.length || !showCallouts) {
+      if (calloutsNow.length) calloutsNow = []
+      return
+    }
+    const only = tour.playing ? tour.callouts : undefined
+    const live = player.param && (player.playing || player.paused) ? new Map([...params, [player.param, player.value]]) : params
+    const next: typeof calloutsNow = []
+    for (const c of list) {
+      if (only && !only.includes(c.name)) continue
+      let at: [number, number, number] | undefined
+      if (c.at) {
+        try {
+          at = [0, 1, 2].map((i) => num(c.at![i], live, 'at')) as [number, number, number]
+        } catch {
+          at = undefined
+        }
+      }
+      const p = scene.anchorOnScreen(c.body, at)
+      if (p) next.push({ name: c.name, ...p, text: calloutText(c, live) })
+    }
+    calloutsNow = next
+  }
+
+  // Motion traces: sampled from the motion plan after each build; shown while the toggle is on.
+  let showTraces = $state(true)
+  const hasTraces = $derived(!!presentation?.traces?.length)
+
+  // Charts: sampled after each build; the panel shows them with a cursor at the driven value (live in Play).
+  let showCharts = $state(true)
+  const hasCharts = $derived(!!presentation?.charts?.length)
+  let chartData = $state<ChartData[]>([])
+  $effect(() => {
+    const p = presentation
+    void session.meshes
+    if (!p?.charts?.length) return void (chartData = [])
+    let stale = false
+    void session
+      .run('get_motion', {})
+      .then((plan) => {
+        if (stale) return
+        chartData = sampleCharts(p, plan as MotionPlan, params, effectiveParameters(session.doc)).filter((d): d is ChartData => !('error' in d))
+      })
+      .catch(() => (chartData = []))
+    return () => {
+      stale = true
+    }
+  })
+  $effect(() => {
+    const p = presentation
+    void session.meshes
+    const on = showTraces
+    const only = tour.playing ? tour.traces : undefined
+    if (!scene) return
+    if (!p?.traces?.length || !on) return scene.setTraces([])
+    let stale = false
+    void session
+      .run('get_motion', {})
+      .then((plan) => {
+        if (stale) return
+        const paths = resolveTraces(p, plan as MotionPlan, params)
+        scene?.setTraces(
+          paths
+            .filter((t) => !only || only.includes(t.name))
+            .map((t) => {
+              const src = p.traces!.find((x) => x.name === t.name)!
+              return { ...t, at: [0, 1, 2].map((i) => num(src.at[i], params, 'at')) as [number, number, number] }
+            }),
+        )
+      })
+      .catch(() => scene?.setTraces([]))
+    return () => {
+      stale = true
+    }
+  })
+
+  const tour = new Tour(
+    () => scene,
+    () => presentation?.tour ?? [],
+    (s) => num(s.at, params, 'section.at', 0),
+  )
+  const chartsShown = $derived(tour.playing ? chartData.filter((c) => tour.charts?.includes(c.name)) : showCharts ? chartData : [])
+  const chartCursor = $derived(player.param && (player.playing || player.paused) ? player.value : params.get(chartData[0]?.param ?? ''))
+  function startTour() {
+    if (!hasTour) return
+    ruler = false
+    clearRuler()
+    if (inspecting) toggleInspect()
+    tour.start()
+  }
+  /** Any input hands control to the user; the view goes back to what they had. */
+  function stopTour() {
+    if (!tour.playing) return
+    tour.stop()
+    player.reset()
+    scene?.setShading(shading)
+    scene?.setIsolate(isolated)
+    scene?.setSection(sectionOn ? { axis: sectionAxis, at: sectionAt, flip: sectionFlip } : undefined)
     scene?.setExplode(explode)
+  }
+  // The step asks for the motion: run it while the step holds.
+  $effect(() => {
+    if (!tour.playing) return
+    if (tour.wantsPlay && !player.playing) void play()
+    else if (!tour.wantsPlay && (player.playing || player.paused)) player.reset()
+  })
+  // Auto play: after 25 s without input the tour starts by itself.
+  const IDLE_MS = 25_000
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  function poke() {
+    stopTour()
+    clearTimeout(idleTimer)
+    if (presentation?.auto_play && hasTour && active) idleTimer = setTimeout(() => active && session.visible && startTour(), IDLE_MS)
+  }
+  $effect(() => {
+    void presentation?.auto_play
+    // Untracked: poke reads tour.playing and the view state, and must not stop the tour the moment it starts.
+    untrack(poke)
+  })
+  onDestroy(() => {
+    clearTimeout(idleTimer)
+    tour.stop()
   })
 
   function rulerPick(e: PointerEvent): Pick | undefined {
@@ -176,6 +368,12 @@
 
   function onKey(e: KeyboardEvent) {
     if (!active || !session.visible || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return
+    if (tour.playing) {
+      poke()
+      if (e.key === 'Escape' || e.key === 't') return
+    } else poke()
+    if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
+    if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
     if (e.key === 'Escape' && ruler) {
       if (points.length) clearRuler()
       else ruler = false
@@ -183,6 +381,8 @@
     else if (e.key === 'm' && !e.ctrlKey && !e.metaKey) toggleRuler()
     else if (e.key === 'e' && !e.ctrlKey && !e.metaKey) toggleInspect()
     else if (e.key === 'f' && !e.ctrlKey && !e.metaKey) scene?.frame()
+    else if (e.key === 'x' && !e.ctrlKey && !e.metaKey) sectionOn = !sectionOn
+    else if (e.key === 'i' && !e.ctrlKey && !e.metaKey && (isolated.length || session.selected)) toggleIsolate()
     else if (e.key === 'b' && !e.ctrlKey && !e.metaKey && hasBoard) boardOnly = !boardOnly
     else if (e.key === ' ' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
@@ -199,6 +399,8 @@
     scene = new Scene3D(canvas)
     scene.setShading(shading)
     scene.onMoved = () => (movedCount = scene?.movedCount ?? 0)
+    scene.onFrame = updateCallouts
+    scene.onQuality = (t) => (qualityNow = t)
     // In inspect, Ctrl+Z takes back the last drag; with none left it does nothing,
     // so the design is never undone by accident while looking around.
     session.undoView = () => {
@@ -207,6 +409,15 @@
       return true
     }
     session.renderer = (opts) => scene!.renderViews(opts)
+    session.scene3d = {
+      renderSheet: (tiles, cols) => scene!.renderSheet(tiles, cols),
+      recordVideo: (o) => scene!.recordVideo(o),
+      viewerScene: async () => {
+        const res = await fetch(viewerRuntimeUrl)
+        if (!res.ok) throw new Error(`the viewer script did not load (${res.status}); reload the page and try again`)
+        return { bodies: scene!.viewerBodies(), runtime: await res.text() }
+      },
+    }
     ro = new ResizeObserver(() => scene?.resize(host.clientWidth, host.clientHeight))
     ro.observe(host)
     scene.resize(host.clientWidth, host.clientHeight)
@@ -215,6 +426,7 @@
   onDestroy(() => {
     ro?.disconnect()
     session.renderer = undefined
+    session.scene3d = undefined
     session.undoView = undefined
     scene?.dispose()
   })
@@ -271,6 +483,7 @@
   let down: { x: number; y: number } | undefined
 
   function onPointerDown(e: PointerEvent) {
+    poke()
     down = { x: e.clientX, y: e.clientY }
   }
 
@@ -346,6 +559,7 @@
     bind:this={canvas}
     class="block size-full"
     onpointerdown={onPointerDown}
+    onwheel={poke}
     onpointerup={onPointerUp}
     onpointermove={onMove}
     onpointerleave={() => {
@@ -376,7 +590,7 @@
     </div>
   {/if}
 
-  <div class="absolute top-2 left-2 flex gap-1">
+  <div class="absolute top-2 left-2 flex gap-1 [&>*]:shrink-0">
     <div class="flex border border-line-strong bg-surface/90" role="radiogroup" aria-label="Shading">
       {#each SHADINGS as s (s.id)}
         {@const Icon = s.icon}
@@ -394,6 +608,20 @@
     <button class="btn px-2" onclick={() => scene?.frame()} title="Fit the model in view (F)">
       <Focus size={14} />
     </button>
+    {#if shading === 'realistic'}
+      <!-- w-auto: .input is width 100%, which in this toolbar row stretches the select and squeezes every button beside it. -->
+      <select
+        class="input w-auto shrink-0 px-1.5 py-1 text-xs"
+        bind:value={quality}
+        title="Realistic view quality: auto lowers ambient occlusion, antialiasing and shadow detail when the GPU is slow (laptops), and raises them again when it can"
+        aria-label="Quality"
+      >
+        <option value="auto">auto ({qualityNow})</option>
+        <option value="high">high</option>
+        <option value="medium">medium</option>
+        <option value="low">low</option>
+      </select>
+    {/if}
     {#if hasBoard}
       <button class={['btn px-2', boardOnly && 'on']} aria-pressed={boardOnly} onclick={() => (boardOnly = !boardOnly)} title="PCB only: show just the board and its parts, without the enclosure (B)">
         <CircuitBoard size={14} />
@@ -411,6 +639,50 @@
       <Move3d size={14} />
       {#if inspecting}<span class="text-xs">inspect</span>{/if}
     </button>
+    <button class={['btn px-2', sectionOn && 'on']} aria-pressed={sectionOn} onclick={() => (sectionOn = !sectionOn)} title="Section: cut the view with a plane to look inside; cut faces are filled (X)">
+      <Slice size={14} />
+      {#if sectionOn}<span class="text-xs">section</span>{/if}
+    </button>
+    {#if session.selected || isolated.length}
+      <button class={['btn px-2', isolated.length > 0 && 'on']} aria-pressed={isolated.length > 0} onclick={toggleIsolate} title="Isolate: show the selected body solid and the rest as ghosts (I)">
+        <Crosshair size={14} />
+        {#if isolated.length}<span class="max-w-32 truncate text-xs">{isolated.join(', ')}</span>{/if}
+      </button>
+    {/if}
+    {#if hasCallouts}
+      <button class={['btn px-2', showCallouts && 'on']} aria-pressed={showCallouts} onclick={() => (showCallouts = !showCallouts)} title="Callouts: labels with leader lines and live values (C)">
+        <MessageSquareText size={14} />
+      </button>
+    {/if}
+    {#if hasTraces}
+      <button class={['btn px-2', showTraces && 'on']} aria-pressed={showTraces} onclick={() => (showTraces = !showTraces)} title="Traces: the paths moving points follow over the motion">
+        <Spline size={14} />
+      </button>
+    {/if}
+    {#if hasCharts}
+      <button class={['btn px-2', showCharts && 'on']} aria-pressed={showCharts} onclick={() => (showCharts = !showCharts)} title="Charts: quantities over the motion, with a cursor that follows Play">
+        <ChartLine size={14} />
+      </button>
+    {/if}
+    {#if hasTour}
+      <button class={['btn px-2', tour.playing && 'on']} aria-pressed={tour.playing} onclick={() => (tour.playing ? stopTour() : startTour())} title="Tour: play the guided tour; any click or key takes over (T)">
+        <Clapperboard size={14} />
+        {#if tour.playing}<span class="text-xs">tour {tour.step + 1}/{presentation?.tour?.length}</span>{/if}
+      </button>
+    {/if}
+    {#if sectionOn}
+      <div class="flex items-center gap-2 border border-line bg-surface/90 px-2 py-0.5 text-[11px] text-ink-2">
+        <div class="flex border border-line" role="radiogroup" aria-label="Section axis">
+          {#each ['X', 'Y', 'Z'] as const as ax (ax)}
+            <button role="radio" aria-checked={sectionAxis === ax} class={['px-1.5 font-mono', sectionAxis === ax ? 'bg-sel text-sel-ink' : 'hover:bg-hover']} onclick={() => (sectionAxis = ax)}>{ax}</button>
+          {/each}
+        </div>
+        <input type="range" min="0" max="1" step="0.002" bind:value={sectionT} class="h-1 w-32 accent-[var(--text)]" aria-label="Section position" />
+        <span class="num w-16 font-mono">{sectionAxis} = {sectionAt}</span>
+        <button class="btn btn-ghost px-1 py-0 text-[11px]" onclick={() => (sectionFlip = !sectionFlip)} title="Keep the other side">flip</button>
+        <span class="text-ink-3">view only</span>
+      </div>
+    {/if}
     {#if inspecting || (hasExplode && explode > 0)}
       <div class="flex items-center gap-2 border border-line bg-surface/90 px-2 py-0.5 text-[11px] text-ink-2">
         {#if hasExplode}
@@ -449,6 +721,41 @@
       {/if}
       {#if player.error}<span class="max-w-72 truncate text-[11px] text-warn" title={player.error}>{player.error}</span>{/if}
     </div>
+  {/if}
+
+  {#if calloutsNow.length}
+    <svg class="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
+      {#each calloutsNow as c (c.name)}
+        <line x1={c.x} y1={c.y} x2={c.x + 18} y2={c.y - 26} stroke="var(--text)" stroke-opacity="0.75" stroke-width="1" />
+        <circle cx={c.x} cy={c.y} r="2.5" fill="var(--text)" />
+      {/each}
+    </svg>
+    {#each calloutsNow as c (c.name)}
+      <div class="num pointer-events-none absolute -translate-y-full border border-line-strong bg-surface/95 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap text-ink shadow-[var(--shadow-pop)]" style="left: {c.x + 18}px; top: {c.y - 26}px">
+        {c.text}
+      </div>
+    {/each}
+  {/if}
+
+  {#if chartsShown.length && !(info && !ruler)}
+    <div class="pointer-events-none absolute right-2 bottom-14 flex flex-col gap-1.5">
+      {#each chartsShown.slice(0, 3) as c (c.name)}
+        <div class="border border-line-strong bg-surface/95 shadow-[var(--shadow-pop)]"><ChartPanel data={c} cursor={chartCursor} /></div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if tour.playing}
+    {#if tour.caption}
+      {#key tour.step}
+        <div class="tour-caption pointer-events-none absolute bottom-16 left-1/2 max-w-[70%] -translate-x-1/2 bg-[rgba(16,17,19,0.82)] px-4 py-2 text-center text-[15px] font-semibold text-white">
+          {tour.caption}
+        </div>
+      {/key}
+    {/if}
+    <button class="absolute top-12 left-1/2 flex -translate-x-1/2 items-center gap-1.5 border border-line-strong bg-surface/95 px-2.5 py-0.5 text-[10px] font-semibold tracking-wider text-ink" onclick={stopTour}>
+      <span class="size-1.5 animate-pulse rounded-full bg-danger motion-reduce:animate-none"></span>TOUR · CLICK TO TAKE OVER
+    </button>
   {/if}
 
   {#if snapAt}
@@ -551,3 +858,20 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .tour-caption {
+    animation: caption-in 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes caption-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tour-caption {
+      animation: none;
+    }
+  }
+</style>

@@ -8,7 +8,7 @@
 
 import { type Doc, type Op, applyOp, command, emptyDoc, mutationReport, parseArgs, prepareOperation, replayOperations } from '../engine'
 import type { BuildResult, MeshData, SketchLines } from '../engine/kernel'
-import type { BoardRenderOptions, RenderOptions, Services } from '../engine/registry'
+import type { BoardRenderOptions, Ctx, RenderOptions, Services } from '../engine/registry'
 import type { BoardState } from '../engine/pcb/state'
 import { api, base, type StoredOp, wsURL } from './api'
 import { type Built, KernelClient } from './kernel-client'
@@ -73,6 +73,8 @@ export class Session {
   visible = $state(true)
 
   renderer: Renderer | undefined
+  /** The 3D view's sheet, video and offline-viewer exports (set while the viewport is mounted). */
+  scene3d: Pick<Ctx, 'renderSheet' | 'recordVideo' | 'viewerScene'> | undefined
   /** Inspect mode takes Ctrl+Z for its own display moves; true when it did. */
   undoView: (() => boolean) | undefined
 
@@ -403,6 +405,9 @@ export class Session {
       projectOps: this.ops.filter((o) => o.seq <= this.head).map((o) => o.op as Op),
       kernel: this.kernel.api(this.doc),
       render: this.renderer,
+      renderSheet: this.scene3d?.renderSheet,
+      recordVideo: this.scene3d?.recordVideo,
+      viewerScene: this.scene3d?.viewerScene,
       renderBoard: this.boardRenderer,
       renderSchematic: this.schematicRenderer,
       download: async (name: string, blob: Blob) => download(name, blob),

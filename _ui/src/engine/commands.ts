@@ -905,6 +905,14 @@ define({
     })
     if (next.decals) next.decals = next.decals.map((d) => ({ ...d, target: ren(d.target) }))
     if (next.groups) next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.map(ren) }))
+    if (next.presentation) {
+      const p = next.presentation
+      next.presentation = {
+        ...p,
+        ...(p.callouts ? { callouts: p.callouts.map((c) => ({ ...c, body: ren(c.body) })) } : {}),
+        ...(p.tour ? { tour: p.tour.map((s) => ({ ...s, ...(s.focus ? { focus: s.focus.map(ren) } : {}), ...(s.isolate ? { isolate: s.isolate.map(ren) } : {}) })) } : {}),
+      }
+    }
     return { doc: next, summary: `renamed ${a.name} → ${a.to}` }
   },
 })

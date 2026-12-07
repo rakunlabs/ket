@@ -13,7 +13,52 @@ import { isBoardBody } from '../engine/kernel/types'
 import type { RenderOptions } from '../engine/registry'
 import type { PlacedModel } from './models'
 import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
+import { addSectionCaps, backdrop, placeCap, type QualityTier, sectionCaps, setTraceResolution, Studio, traceObject } from './studio'
+import { muxWebm, type WebmFrame } from './webm'
+import { drawChartStack } from '../engine/chart-draw'
 import { hex } from './theme.svelte'
+
+/** A section plane: everything on the + side of axis = at is cut away (flip: the − side). */
+export interface Section {
+  axis: 'X' | 'Y' | 'Z'
+  at: number
+  flip?: boolean
+}
+
+const AXES = { X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), Z: new THREE.Vector3(0, 0, 1) }
+
+/** Where the always-present section plane sits when there is no section: it clips nothing. */
+const PLANE_OFF = 1e9
+/** The viewport's section planes (always on its materials; cuts are filled by caps). */
+const VIEWPORT_PLANES = new WeakSet<THREE.Plane>()
+/** Seconds a body takes to fade to a ghost (isolate) or back. */
+const GHOST_FADE = 0.45
+const GHOST_OPACITY = 0.12
+const GHOST_COLOR = new THREE.Color(0x9a9ca3)
+
+/** A see-through grey for isolate; every ghost uses the same program (color and opacity are uniforms). */
+function ghostMaterial(color: THREE.Color, clip: THREE.Plane[]): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color: color.clone(),
+    transparent: true,
+    opacity: 1,
+    depthWrite: false,
+    metalness: 0.05,
+    roughness: 0.7,
+    side: THREE.DoubleSide,
+    clippingPlanes: clip,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  })
+}
+
+/** Sets plane so that what lies on the cut side of the section is clipped (three keeps n·p + c ≥ 0). */
+function sectionPlane(plane: THREE.Plane, s: Section) {
+  const side = s.flip ? 1 : -1
+  plane.normal.copy(AXES[s.axis]).multiplyScalar(side)
+  plane.constant = -side * s.at
+}
 
 // Live view colours come from the theme (app.css --view-*); the agent's
 // offscreen renders keep a fixed light palette so a model always sees the
@@ -103,8 +148,11 @@ export class Scene3D {
   onMoved: (() => void) | undefined
 
   setExplode(t: number) {
-    this.explodeT = Math.max(0, Math.min(1, t))
+    const next = Math.max(0, Math.min(1, t))
+    if (next === this.explodeT) return
+    this.explodeT = next
     this.placeBodies()
+    this.fitStudio()
   }
 
   get exploded() {
@@ -140,6 +188,7 @@ export class Scene3D {
       if (base) o.position.copy(base).add(this.offsetOf(o.userData.name as string))
     }
     for (const o of this.copperGroup.children) o.position.copy(this.offsetOf('board'))
+    this.placeTraces()
   }
 
   /** Inspect mode: a move gizmo on the picked body; dragging it never changes the document. */
@@ -221,6 +270,230 @@ export class Scene3D {
     this.setMeshes(this.meshes)
   }
 
+  // ── Section, isolate (display only) ─────────────────────────────────
+  private section: Section | undefined
+  /**
+   * The section plane is always on the materials; with no section it sits
+   * where it clips nothing. Turning a section on or off then only moves the
+   * plane: no material changes, so no shader is compiled mid-animation.
+   */
+  private plane = (() => {
+    const p = new THREE.Plane(new THREE.Vector3(0, 0, 1), PLANE_OFF)
+    VIEWPORT_PLANES.add(p)
+    return p
+  })()
+  private clip: THREE.Plane[] = [this.plane]
+  private capGroup = new THREE.Group()
+  private caps: THREE.Mesh[] = []
+  /** Bodies drawn solid; the rest become faint ghosts. Empty = everything solid. */
+  private isolated = new Set<string>()
+
+  /** Cuts the view at a plane (undefined removes the cut); the cut faces are filled. */
+  setSection(s: Section | undefined) {
+    const cur = this.section
+    if (!s && !cur) return
+    if (s && cur && s.axis === cur.axis && s.at === cur.at && !!s.flip === !!cur.flip) return
+    const toggled = !!s !== !!cur
+    this.section = s
+    if (s) sectionPlane(this.plane, s)
+    else {
+      this.plane.normal.set(0, 0, 1)
+      this.plane.constant = PLANE_OFF
+    }
+    if (toggled) this.rebuildCaps()
+    else this.placeCaps()
+  }
+
+  /** Draws only these bodies solid and the rest as ghosts (they fade); an empty list shows everything. */
+  setIsolate(names: string[]) {
+    const next = new Set(names)
+    if (next.size === this.isolated.size && [...next].every((n) => this.isolated.has(n))) return
+    this.isolated = next
+    this.retargetGhosts()
+  }
+
+  /** Each body fades toward its ghost state (isolate); new bodies start where they should be. */
+  private retargetGhosts() {
+    for (const o of this.model.children) {
+      const mesh = o.children.find((c) => c.userData.body) as THREE.Mesh | undefined
+      if (!mesh) continue
+      const target = this.isolated.size > 0 && !this.isolated.has(o.userData.name) ? 1 : 0
+      const st = (mesh.userData.ghostState ??= { g: target, target }) as { g: number; target: number }
+      st.target = target
+      this.applyGhost(o, mesh)
+    }
+    for (const o of this.partGroup.children) o.visible = !(this.isolated.size > 0 && !this.isolated.has(o.userData.name))
+  }
+
+  /** Advances the ghost fades by dt seconds. */
+  private stepGhosts(dt: number) {
+    for (const o of this.model.children) {
+      const mesh = o.children.find((c) => c.userData.body) as THREE.Mesh | undefined
+      const st = mesh?.userData.ghostState as { g: number; target: number } | undefined
+      if (!mesh || !st || st.g === st.target) continue
+      const step = dt / GHOST_FADE
+      st.g = st.target > st.g ? Math.min(st.target, st.g + step) : Math.max(st.target, st.g - step)
+      this.applyGhost(o, mesh)
+    }
+  }
+
+  /**
+   * Shows a body at its ghost level: its own material when solid, else a
+   * see-through grey that fades in. The ghost material is made once per body
+   * and shares one compiled program with every other ghost.
+   */
+  private applyGhost(group: THREE.Object3D, mesh: THREE.Mesh) {
+    const st = mesh.userData.ghostState as { g: number; target: number }
+    const ud = mesh.userData
+    ud.solidMat ??= mesh.material
+    ud.ownSeeThrough ??= !!ud.seeThrough
+    ud.ownOrder ??= mesh.renderOrder
+    const solid = ud.solidMat as THREE.MeshStandardMaterial
+    const ghosted = st.g > 0
+    if (!ghosted) {
+      mesh.material = solid
+      ud.seeThrough = ud.ownSeeThrough
+      mesh.castShadow = !ud.ownSeeThrough
+      mesh.renderOrder = ud.ownOrder
+    } else {
+      const ghost = (ud.ghostMat ??= ghostMaterial(solid.color ?? new THREE.Color(BODY), this.clip)) as THREE.MeshStandardMaterial
+      const e = st.g * st.g * (3 - 2 * st.g)
+      const own = solid.transparent ? solid.opacity : 1
+      ghost.opacity = own + (Math.min(own, GHOST_OPACITY) - own) * e
+      ghost.color.copy(solid.color ?? new THREE.Color(BODY)).lerp(GHOST_COLOR, e)
+      mesh.material = ghost
+      ud.seeThrough = true
+      mesh.castShadow = false
+      mesh.renderOrder = 2
+    }
+    // Edges, decals and section caps belong to the solid body.
+    const show = st.g < 0.5
+    for (const c of group.children) if (c !== mesh) c.visible = show
+    for (const cap of this.caps) if (cap.userData.body === group.userData.name) cap.visible = show
+  }
+
+  /** The camera now, as a shot (where a tour glides from). */
+  cameraShot(): { target: THREE.Vector3; position: THREE.Vector3 } {
+    return { target: this.controls.target.clone(), position: this.camera.position.clone() }
+  }
+
+  // ── Motion traces (display only) ───────────────────────────────────
+  private traceGroup = (() => {
+    const g = new THREE.Group()
+    g.userData.noAO = true
+    return g
+  })()
+  private traceKey = ''
+
+  /**
+   * Shows motion traces: each path as a line, and a dot that rides with its
+   * body (it follows the body's pose in Play and its explode offset).
+   */
+  setTraces(traces: { name: string; body: string; color: string; points: [number, number, number][]; at: [number, number, number] }[]) {
+    const key = JSON.stringify(traces.map((t) => [t.name, t.color, t.points.length, t.points[0], t.points[t.points.length - 1], t.at]))
+    if (key === this.traceKey) return
+    this.traceKey = key
+    for (const o of [...this.traceGroup.children]) {
+      this.traceGroup.remove(o)
+      disposeTree(o)
+    }
+    const size = this.renderer.getSize(new THREE.Vector2())
+    for (const t of traces) {
+      const g = traceObject(t.points, t.color, 2.5, { w: size.x, h: size.y }, t.at)
+      g.userData.body = t.body
+      g.userData.at = t.at
+      this.traceGroup.add(g)
+    }
+    this.placeTraces()
+  }
+
+  /** The dots ride with their bodies; the whole trace moves with the body's explode offset. */
+  private placeTraces() {
+    for (const g of this.traceGroup.children) {
+      const body = g.userData.body as string
+      const off = this.offsetOf(body)
+      // The path is in world space at the built pose; the body's explode or drag moves all of it.
+      for (const c of g.children) if (c.userData.trace) c.position.copy(off)
+      const dot = g.children.find((c) => c.userData.traceDot)
+      if (!dot) continue
+      const o = this.model.children.find((c) => c.userData.name === body)
+      if (!o) continue
+      o.updateMatrixWorld()
+      dot.position.copy(new THREE.Vector3(...(g.userData.at as V3)).applyMatrix4(o.matrixWorld))
+    }
+  }
+
+  /**
+   * Compiles what a tour switches to (ghost, cap and stencil materials, the
+   * studio passes) before it starts, in parallel where the browser can, so
+   * the tour does not stall on its first section or isolate.
+   */
+  async warm() {
+    const tmp = new THREE.Group()
+    const geo = new THREE.BoxGeometry(1, 1, 1)
+    const body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ clippingPlanes: this.clip, side: THREE.DoubleSide }))
+    const ghost = new THREE.Mesh(geo, ghostMaterial(new THREE.Color(BODY), this.clip))
+    // Shadows are part of a program's key: match the bodies that will use it.
+    ghost.receiveShadow = true
+    const { stencil, cap } = sectionCaps(body, this.plane, BODY, 0)
+    tmp.add(ghost, cap, ...stencil)
+    // Off screen but inside the frustum test: compile does not draw anything.
+    tmp.position.copy(this.controls.target)
+    this.scene.add(tmp)
+    try {
+      await this.renderer.compileAsync(this.scene, this.camera)
+    } catch {
+      // Older drivers: compiled on first use instead.
+    }
+    this.scene.remove(tmp)
+    geo.dispose()
+    for (const m of [body, ghost, cap, ...stencil]) (m.material as THREE.Material).dispose()
+  }
+
+  private placeCaps() {
+    if (!this.caps.length) return
+    const box = new THREE.Box3().setFromObject(this.model)
+    const c = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3())
+    const r = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() / 2
+    for (const cap of this.caps) placeCap(cap, this.plane, c, r)
+  }
+
+  /** The model's box as built (for the section slider). */
+  bounds(): { min: V3; max: V3 } | undefined {
+    const box = new THREE.Box3()
+    for (const o of this.model.children) {
+      const mesh = o.children.find((c) => c.userData.body) as THREE.Mesh | undefined
+      if (!mesh) continue
+      mesh.geometry.computeBoundingBox()
+      box.union(mesh.geometry.boundingBox!)
+    }
+    return box.isEmpty() ? undefined : { min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] }
+  }
+
+  private rebuildCaps() {
+    for (const o of [...this.capGroup.children]) {
+      this.capGroup.remove(o)
+      disposeTree(o)
+    }
+    for (const o of this.model.children) {
+      for (const c of [...o.children])
+        if (c.userData.capHelper) {
+          o.remove(c)
+          ;((c as THREE.Mesh).material as THREE.Material).dispose()
+        }
+    }
+    this.caps = []
+    if (!this.section) return
+    // Caps sit in world space; the body may be moved (explode, play), so they follow its built place only.
+    this.caps = addSectionCaps(this.model, this.plane, this.capGroup, (m) => ((m.userData.solidMat ?? m.material) as THREE.MeshStandardMaterial).color)
+    this.placeCaps()
+    // Ghosted bodies get no caps.
+    for (const o of this.model.children) {
+      const mesh = o.children.find((c) => c.userData.body) as THREE.Mesh | undefined
+      if (mesh?.userData.ghostState) this.applyGhost(o, mesh)
+    }
+  }
+
   /** Shows only the PCB (board, parts, copper) or everything again; frames what is shown. */
   setBoardOnly(on: boolean) {
     if (on === this.boardOnly) return
@@ -231,8 +504,10 @@ export class Scene3D {
   }
 
   private lights = new THREE.Group()
+  /** Shadows and ambient occlusion of the realistic view; made the first time it is used. */
+  private studio: Studio | undefined
 
-  /** CAD shading is flat and even; realistic uses the studio environment and tone mapping. */
+  /** CAD shading is flat and even; realistic uses the studio: environment, tone mapping, a floor shadow and AO. */
   private applyLighting() {
     const real = this.shading === 'realistic'
     this.renderer.toneMapping = real ? REAL_LIGHT.toneMapping : THREE.NoToneMapping
@@ -241,14 +516,90 @@ export class Scene3D {
     this.scene.environmentIntensity = REAL_LIGHT.env
     const [hemi, sun, fill] = this.lights.children as [THREE.HemisphereLight, THREE.DirectionalLight, THREE.DirectionalLight]
     hemi.intensity = real ? REAL_LIGHT.hemi : 1.6
-    sun.intensity = real ? REAL_LIGHT.sun : 1.6
+    // In the studio its sun casts the shadow and replaces this one.
+    sun.intensity = real ? 0 : 1.6
     fill.intensity = real ? REAL_LIGHT.fill : 0.5
+    if (real && !this.studio) {
+      this.studio = new Studio(this.renderer, this.scene, this.camera)
+      this.studio.setClip(this.clip)
+      if (this.qualityPref !== 'auto') this.studio.setQuality(this.qualityPref)
+      this.fitCanvasStudio()
+    }
+    this.studio?.enable(real)
+    this.grid.visible = !real
+    this.applyBackground()
+    this.fitStudio()
+  }
+
+  private applyBackground() {
+    this.scene.background = this.shading === 'realistic' ? backdrop() : new THREE.Color(hex('--view-bg'))
+  }
+
+  /** Puts the studio floor under the model and its sun around it. */
+  private fitStudio() {
+    if (!this.studio || this.shading !== 'realistic') return
+    const box = new THREE.Box3()
+    for (const g of [this.model, this.partGroup]) for (const o of g.children) if (o.visible) box.expandByObject(o)
+    this.studio.fit(box, REAL_LIGHT.sun)
+  }
+
+  private fitCanvasStudio() {
+    const size = this.renderer.getSize(new THREE.Vector2())
+    // AO at full retina resolution costs four times as much for little gain.
+    this.studio?.setSize(size.x, size.y, Math.min(this.renderer.getPixelRatio(), 1.5))
+  }
+
+  // ── Quality (realistic view) ───────────────────────────────────────
+  /** 'auto' steps down a tier when frames are slow and back up when there is headroom. */
+  private qualityPref: QualityTier | 'auto' = 'auto'
+  private frameTimes: number[] = []
+  private lastSwitch = 0
+  /** Called when auto changes the tier (the viewport shows it). */
+  onQuality: ((tier: QualityTier) => void) | undefined
+
+  setQuality(q: QualityTier | 'auto') {
+    this.qualityPref = q
+    this.frameTimes = []
+    if (q !== 'auto') this.studio?.setQuality(q)
+    this.onQuality?.(this.quality)
+  }
+
+  get quality(): QualityTier {
+    return this.studio?.quality ?? 'high'
+  }
+
+  /**
+   * Auto quality: the median frame time over the last second. Over 28 ms
+   * (under ~35 fps) a tier down; under 12 ms at a lower tier, a tier up. It
+   * waits 3 s after each switch so the new tier is measured, not the change.
+   */
+  private adaptQuality(dtMs: number) {
+    if (this.qualityPref !== 'auto' || !this.studio || this.shading !== 'realistic') return
+    const ft = this.frameTimes
+    ft.push(dtMs)
+    if (ft.length < 60) return
+    const sorted = [...ft].sort((a, b) => a - b)
+    const median = sorted[ft.length >> 1]
+    ft.length = 0
+    const now = performance.now()
+    if (now - this.lastSwitch < 3000) return
+    const tiers: QualityTier[] = ['high', 'medium', 'low']
+    const i = tiers.indexOf(this.studio.quality)
+    // A hidden or backgrounded tab reports huge gaps: those are not slow frames.
+    if (median > 200) return
+    let next = i
+    if (median > 28 && i < tiers.length - 1) next = i + 1
+    else if (median < 12 && i > 0) next = i - 1
+    if (next === i) return
+    this.lastSwitch = now
+    this.studio.setQuality(tiers[next])
+    this.onQuality?.(tiers[next])
   }
 
   constructor(private canvas: HTMLCanvasElement) {
     // A reversed depth buffer keeps depth precision even at any zoom, so
     // nearby faces do not fight; three falls back where it is unsupported.
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, reversedDepthBuffer: true, logarithmicDepthBuffer: false })
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, preserveDrawingBuffer: true, reversedDepthBuffer: true, logarithmicDepthBuffer: false })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.localClippingEnabled = true
     this.scene.background = new THREE.Color(0xf3f3ef)
@@ -283,19 +634,34 @@ export class Scene3D {
     this.scene.add(this.partGroup)
     this.scene.add(this.copperGroup)
     this.scene.add(this.measureGroup)
+    this.scene.add(this.capGroup)
+    this.scene.add(this.traceGroup)
 
     const loop = () => {
       if (this.disposed) return
+      const now = performance.now()
+      const gap = now - this.lastFrame
+      const dt = Math.min(0.1, gap / 1000)
+      this.lastFrame = now
       if (!this.paused) {
+        this.adaptQuality(gap)
         this.fitCanvas()
         this.controls.update()
         this.updateClipping()
-        this.renderer.render(this.scene, this.camera)
-      }
+        this.stepGhosts(dt)
+        this.onFrame?.()
+        if (this.studio && this.shading === 'realistic') this.studio.render()
+        else this.renderer.render(this.scene, this.camera)
+      } else this.frameTimes.length = 0
       requestAnimationFrame(loop)
     }
     requestAnimationFrame(loop)
   }
+
+  private lastFrame = performance.now()
+
+  /** Called before each drawn frame (overlays that follow the camera, the tour). */
+  onFrame: (() => void) | undefined
 
   /**
    * Keeps the drawing buffer the size of the canvas on screen. A resize
@@ -339,11 +705,16 @@ export class Scene3D {
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    this.fitCanvasStudio()
+    setTraceResolution(this.traceGroup, w, h)
   }
 
   dispose() {
     this.disposed = true
     this.controls.dispose()
+    this.studio?.dispose()
+    disposeTree(this.capGroup)
+    disposeTree(this.traceGroup)
     if (this.gizmo) {
       this.gizmo.detach()
       this.scene.remove(this.gizmo.getHelper())
@@ -381,7 +752,7 @@ export class Scene3D {
       const sig = `${look}|${selected}|${m.key}|${m.color}|${m.opacity}|${m.material ? JSON.stringify(m.material) : ''}|${m.decals ? JSON.stringify(m.decals) : ''}`
       const old = this.shown.get(m.name)
       if (old && old.sig === sig && old.vertices === m.vertices && old.colors === m.colors) next.set(m.name, old)
-      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, undefined, [], true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
+      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, undefined, this.clip, true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
     }
     for (const [name, old] of this.shown) {
       if (next.get(name) === old) continue
@@ -390,7 +761,11 @@ export class Scene3D {
     }
     for (const entry of next.values()) if (entry.object.parent !== this.model) this.model.add(entry.object)
     this.shown = next
+    // New bodies start at the ghost level they should have (no fade on a rebuild).
+    this.retargetGhosts()
+    this.rebuildCaps()
     this.placeBodies()
+    this.fitStudio()
     if (this.gizmoTarget) this.inspect(this.gizmoTarget)
     if (!this.framed && meshes.length) {
       // A hidden tab has no size yet: frame once it is laid out.
@@ -427,7 +802,7 @@ export class Scene3D {
       disposeTree(o)
     }
     for (const p of parts) {
-      const o = partObject(p)
+      const o = partObject(p, this.clip)
       o.userData.base = o.position.clone()
       this.partGroup.add(o)
     }
@@ -464,6 +839,33 @@ export class Scene3D {
     return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height }
   }
 
+  /**
+   * Where a callout's anchor is on screen now: at (as built) or the top centre
+   * of the body, moved with the body (Play, explode, inspect). Undefined when
+   * the body is not shown, behind the camera, or cut away by the section.
+   */
+  anchorOnScreen(body: string, at?: [number, number, number]): { x: number; y: number } | undefined {
+    const o = this.model.children.find((c) => c.userData.name === body) ?? this.partGroup.children.find((c) => c.userData.name === body)
+    if (!o || !o.visible) return undefined
+    let p: THREE.Vector3
+    if (at) {
+      // Bodies are built in place: their group's matrix is the motion since then. Part models carry their
+      // placement in the matrix too, so only their display offset moves the anchor.
+      o.updateMatrixWorld()
+      p = o.parent === this.partGroup ? new THREE.Vector3(...at).add(this.offsetOf(body)) : new THREE.Vector3(...at).applyMatrix4(o.matrixWorld)
+    } else {
+      const b = new THREE.Box3().setFromObject(o)
+      if (b.isEmpty()) return undefined
+      const c = b.getCenter(new THREE.Vector3())
+      p = new THREE.Vector3(c.x, c.y, b.max.z)
+    }
+    if (this.section && this.plane.distanceToPoint(p) < 0) return undefined
+    const v = p.clone().project(this.camera)
+    if (v.z < -1 || v.z > 1) return undefined
+    const r = this.canvas.getBoundingClientRect()
+    return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height }
+  }
+
   /** Part blocks stay hidden where a real model replaces them; in the PCB-only view every other body too. */
   private hiddenBlocks(): Set<string> {
     const out = new Set(this.realParts ? this.parts.map((p) => `part_${p.ref}`) : [])
@@ -496,6 +898,8 @@ export class Scene3D {
     old.geometry.dispose()
     ;(old.material as THREE.Material).dispose()
     this.helpers.add(this.grid)
+    this.grid.visible = this.shading !== 'realistic'
+    this.applyBackground()
     this.setMeshes(this.meshes)
     this.setSketches(this.sketches)
   }
@@ -504,6 +908,42 @@ export class Scene3D {
     this.selected = name
     this.setMeshes(this.meshes)
     this.setSketches(this.sketches)
+  }
+
+  /**
+   * A camera shot: looking from view (a named direction, turned orbit degrees
+   * about Z) at the named bodies, or the whole model. Tours blend two shots.
+   */
+  shotOf(view: string | undefined, names: string[] | undefined, orbit = 0): { target: THREE.Vector3; position: THREE.Vector3 } {
+    const box = new THREE.Box3()
+    if (names?.length) for (const object of this.model.children) if (names.includes(object.userData.name)) box.expandByObject(object)
+    if (box.isEmpty()) for (const object of this.model.children) box.expandByObject(object)
+    if (box.isEmpty()) box.set(new THREE.Vector3(-50, -50, 0), new THREE.Vector3(50, 50, 30))
+    const center = box.getCenter(new THREE.Vector3())
+    const size = Math.max(box.getSize(new THREE.Vector3()).length(), 1)
+    const dir = (VIEW_DIRS[view ?? 'iso'] ?? VIEW_DIRS.iso).clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), (orbit * Math.PI) / 180)
+    const fovV = (this.camera.fov * Math.PI) / 180
+    const fovH = 2 * Math.atan(Math.tan(fovV / 2) * this.camera.aspect)
+    const dist = (size / 2 / Math.sin(Math.min(fovV, fovH) / 2)) * 1.05
+    return { target: center, position: center.clone().add(dir.multiplyScalar(dist)) }
+  }
+
+  /** Puts the camera between two shots (k 0..1), along an arc around the target so it never cuts through the model. */
+  setShot(a: { target: THREE.Vector3; position: THREE.Vector3 }, b: { target: THREE.Vector3; position: THREE.Vector3 }, k: number) {
+    const target = a.target.clone().lerp(b.target, k)
+    const da = a.position.clone().sub(a.target)
+    const db = b.position.clone().sub(b.target)
+    const len = da.length() + (db.length() - da.length()) * k
+    const dir = da.normalize().lerp(db.normalize(), k)
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1)
+    const p = target.clone().add(dir.normalize().multiplyScalar(len))
+    // Straight down (top view): keep a little tilt so lookAt with Z up stays defined.
+    if (Math.abs(dir.x) < 1e-4 && Math.abs(dir.y) < 1e-4) p.y -= len * 1e-3
+    this.camera.position.copy(p)
+    this.controls.target.copy(target)
+    this.radius = Math.max(this.radius, len / 3)
+    this.controls.update()
+    this.updateClipping()
   }
 
   /** Points the camera at the whole model. */
@@ -679,23 +1119,123 @@ export class Scene3D {
    * A section removes the material between the camera and the cut plane.
    */
   async renderViews(opts: RenderOptions): Promise<{ images: { mime: string; data: string }[]; views: string[] }> {
+    const canvases = await this.renderCanvases(opts, opts.size, opts.size)
+    const images = canvases.map((c) => {
+      const url = c.toDataURL('image/png')
+      return { mime: 'image/png', data: url.slice(url.indexOf(',') + 1) }
+    })
+    return { images, views: opts.views }
+  }
+
+  /** Renders tiles into one grid image, each tile labelled with its title (review sheets). */
+  async renderSheet(tiles: RenderOptions[], cols: number): Promise<{ mime: string; data: string }> {
+    const size = tiles[0]?.size ?? 320
+    const rows = Math.ceil(tiles.length / cols)
+    const sheet = document.createElement('canvas')
+    sheet.width = cols * size + (cols + 1) * 4
+    sheet.height = rows * size + (rows + 1) * 4
+    const ctx = sheet.getContext('2d')!
+    ctx.fillStyle = '#c9cacd'
+    ctx.fillRect(0, 0, sheet.width, sheet.height)
+    for (let i = 0; i < tiles.length; i++) {
+      const [c] = await this.renderCanvases(tiles[i], size, size)
+      ctx.drawImage(c, 4 + (i % cols) * (size + 4), 4 + Math.floor(i / cols) * (size + 4))
+    }
+    const url = sheet.toDataURL('image/png')
+    return { mime: 'image/png', data: url.slice(url.indexOf(',') + 1) }
+  }
+
+  /**
+   * Records a video offscreen, frame by frame: frame(t) says what each frame
+   * shows (pose, camera, caption), each frame is encoded with its own time
+   * stamp (WebCodecs, VP9 or VP8), so the video does not depend on how fast
+   * the page draws or whether the tab is in the background.
+   */
+  async recordVideo(o: { duration: number; fps: number; width: number; height: number; frame: (t: number) => RenderOptions }): Promise<Blob> {
+    if (typeof VideoEncoder === 'undefined') throw new Error('this browser cannot encode video (no WebCodecs VideoEncoder; Chrome, Edge and Safari 17+ have it); use review_sheet to check the frames instead')
+    // VP9 needs even sizes in most encoders.
+    const width = o.width - (o.width % 2)
+    const height = o.height - (o.height % 2)
+    const candidates: { codec: string; mux: 'V_VP9' | 'V_VP8' }[] = [
+      { codec: 'vp09.00.40.08', mux: 'V_VP9' },
+      { codec: 'vp8', mux: 'V_VP8' },
+    ]
+    let pick: (typeof candidates)[number] | undefined
+    for (const c of candidates) {
+      const s = await VideoEncoder.isConfigSupported({ codec: c.codec, width, height, bitrate: 6_000_000, framerate: o.fps })
+      if (s.supported) {
+        pick = c
+        break
+      }
+    }
+    if (!pick) throw new Error('this browser cannot encode VP9 or VP8 video; use review_sheet instead')
+    const frames: WebmFrame[] = []
+    let failure: Error | undefined
+    const encoder = new VideoEncoder({
+      output: (chunk) => {
+        const data = new Uint8Array(chunk.byteLength)
+        chunk.copyTo(data)
+        frames.push({ data, ms: chunk.timestamp / 1000, key: chunk.type === 'key' })
+      },
+      error: (e) => (failure = e as Error),
+    })
+    encoder.configure({ codec: pick.codec, width, height, bitrate: 6_000_000, framerate: o.fps })
+    const n = Math.max(1, Math.round(o.duration * o.fps))
+    try {
+      for (let i = 0; i < n; i++) {
+        if (failure) throw failure
+        const [c] = await this.renderCanvases(o.frame(i / o.fps), width, height)
+        const vf = new VideoFrame(c, { timestamp: Math.round((i * 1_000_000) / o.fps), duration: Math.round(1_000_000 / o.fps) })
+        encoder.encode(vf, { keyFrame: i % (o.fps * 2) === 0 })
+        vf.close()
+        // Let the encoder drain so memory stays bounded on long videos.
+        while (encoder.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 5))
+      }
+      await encoder.flush()
+    } finally {
+      if (encoder.state !== 'closed') encoder.close()
+    }
+    if (failure) throw failure
+    return muxWebm({ codec: pick.mux, width, height, frames, durationMs: (n * 1000) / o.fps })
+  }
+
+  /** The bodies for the offline viewer (the runtime script is added by the caller; export_viewer packs the meshes). */
+  viewerBodies(): import('../engine/registry').ViewerScene['bodies'] {
+    const hidden = this.hiddenBlocks()
+    return this.meshes
+      .filter((m) => !hidden.has(m.name))
+      .map((m) => ({
+        name: m.name,
+        color: m.material?.color ?? m.color ?? '#a9aaa2',
+        opacity: m.material?.opacity ?? m.opacity ?? 1,
+        metalness: m.material?.metalness ?? 0.1,
+        roughness: m.material?.roughness ?? 0.55,
+        vertices: m.vertices,
+        triangles: m.triangles,
+        ...(m.explode ? { explode: m.explode as [number, number, number] } : {}),
+      }))
+  }
+
+  private async renderCanvases(opts: RenderOptions, width: number, height: number): Promise<HTMLCanvasElement[]> {
     if (this.disposed) throw new Error('this view was closed; open the project tab and render again')
     clearTimeout(this.shotTimer)
     this.shotTimer = setTimeout(() => this.releaseShot(), SHOT_IDLE)
-    const size = opts.size
     // A separate renderer with its own canvas, so color management matches
     // the viewport and toDataURL works directly.
     if (!this.shot) {
-      this.shot = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, reversedDepthBuffer: true })
+      this.shot = new THREE.WebGLRenderer({ antialias: true, stencil: true, preserveDrawingBuffer: true, reversedDepthBuffer: true })
       this.shot.localClippingEnabled = true
     }
     const r = this.shot
     r.setPixelRatio(1)
-    r.setSize(size, size, false)
+    r.setSize(width, height, false)
+    const size = Math.min(width, height)
 
-    const cam = new THREE.PerspectiveCamera(35, 1, 0.1, 10000)
+    const cam = new THREE.PerspectiveCamera(35, width / height, 0.1, 10000)
     const hide = new Set(opts.hide ?? [])
     const hl = new Set(opts.highlight ?? [])
+    const iso = new Set(opts.isolate ?? [])
+    const ghostOf = (name: string) => iso.size > 0 && !iso.has(name)
     const clip = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0)
     const planes = opts.section ? [clip] : []
 
@@ -704,47 +1244,74 @@ export class Scene3D {
     r.toneMapping = real ? REAL_LIGHT.toneMapping : THREE.NoToneMapping
     r.toneMappingExposure = real ? REAL_LIGHT.exposure : 1
 
+    // Each body at its pose (motion sample), then moved by its display offset (explode).
+    const place = (o: THREE.Object3D, name: string) => {
+      const p = opts.poses?.[name]
+      const off = opts.offsets?.[name]
+      if (p) {
+        const q = new THREE.Quaternion(p.q[0], p.q[1], p.q[2], p.q[3])
+        const m = new THREE.Matrix4().makeRotationFromQuaternion(q).setPosition(p.t[0], p.t[1], p.t[2])
+        o.applyMatrix4(m)
+      }
+      if (off) o.position.add(new THREE.Vector3(off[0], off[1], off[2]))
+    }
+
     const group = new THREE.Group()
     const blocks = this.hiddenBlocks()
     for (const m of this.meshes) {
       if (hide.has(m.name) || (blocks.has(m.name) && !hl.has(m.name)) || (opts.boardOnly && !isBoardBody(m.name))) continue
-      const o = bodyObject(m, hl.has(m.name) ? RENDER.highlight : undefined, planes, opts.edges !== false, RENDER, false, environment(r), shading)
-      const off = opts.offsets?.[m.name]
-      if (off) o.position.set(off[0], off[1], off[2])
+      const o = bodyObject(m, hl.has(m.name) ? RENDER.highlight : undefined, planes, opts.edges !== false, RENDER, false, environment(r), shading, ghostOf(m.name))
+      place(o, m.name)
       group.add(o)
     }
     for (const p of this.parts) {
-      if (hide.has(`part_${p.ref}`) || hl.has(`part_${p.ref}`)) continue
+      if (hide.has(`part_${p.ref}`) || hl.has(`part_${p.ref}`) || ghostOf(`part_${p.ref}`)) continue
       const o = partObject(p, planes)
-      const off = opts.offsets?.[`part_${p.ref}`]
-      if (off) o.position.add(new THREE.Vector3(off[0], off[1], off[2]))
+      place(o, `part_${p.ref}`)
       group.add(o)
     }
     if (this.copper && !hide.has('board')) {
       try {
         const cu = boardCopper(this.copper.pcb, this.copper.st)
-        const off = opts.offsets?.board
-        if (off) cu.position.set(off[0], off[1], off[2])
+        place(cu, 'board')
         group.add(cu)
       } catch (e) {
         console.warn('board copper', e)
       }
     }
-    for (const sk of this.sketches) {
-      if (opts.boardOnly || hide.has(sk.name) || (sk.used && !hl.has(sk.name))) continue
-      for (const o of sketchObjects(sk, hl.has(sk.name))) group.add(o)
+    if (!real || !opts.poses) {
+      for (const sk of this.sketches) {
+        if (opts.boardOnly || hide.has(sk.name) || (sk.used && !hl.has(sk.name))) continue
+        for (const o of sketchObjects(sk, hl.has(sk.name))) group.add(o)
+      }
     }
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(RENDER.bg)
+    scene.background = real ? backdrop() : new THREE.Color(RENDER.bg)
     if (real) scene.environment = environment(r)
     scene.environmentIntensity = REAL_LIGHT.env
     scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, real ? REAL_LIGHT.hemi : 1.6))
-    const sun = new THREE.DirectionalLight(0xffffff, real ? REAL_LIGHT.sun : 1.5)
+    const sun = new THREE.DirectionalLight(0xffffff, real ? 0 : 1.5)
     scene.add(sun)
     scene.add(group)
     const box = new THREE.Box3().setFromObject(group)
     if (box.isEmpty()) box.set(new THREE.Vector3(-20, -20, 0), new THREE.Vector3(20, 20, 20))
+    // The realistic picture is the studio's: a floor shadow and ambient occlusion, no grid.
+    const studio = real ? new Studio(r, scene, cam, { samples: 4 }) : undefined
+    if (studio) {
+      studio.enable(true)
+      studio.fit(box, REAL_LIGHT.sun)
+      studio.setClip(planes)
+      studio.setSize(width, height, 1)
+    }
+    // Section: the cut faces of solid bodies are filled (caps), so walls read as walls.
+    const capGroup = new THREE.Group()
+    const caps = opts.section ? addSectionCaps(group, clip, capGroup, (m) => (m.material as THREE.MeshStandardMaterial).color) : []
+    scene.add(capGroup)
+    // Motion traces: drawn over the model, faint where a body hides them.
+    const traceGroup = new THREE.Group()
+    for (const t of opts.traces ?? []) traceGroup.add(traceObject(t.points, t.color, Math.max(2, Math.min(width, height) / 220), { w: width, h: height }, t.at))
+    scene.add(traceGroup)
     // focus: frame on the named bodies; the grid and axes still follow the whole scene.
     const focusBox = new THREE.Box3()
     if (opts.focus?.length) {
@@ -760,12 +1327,19 @@ export class Scene3D {
     grid.rotation.x = Math.PI / 2
     const gc = box.getCenter(new THREE.Vector3())
     grid.position.set(Math.round(gc.x / 10) * 10, Math.round(gc.y / 10) * 10, box.min.z - 0.01)
+    grid.visible = !real
     scene.add(grid)
     const triad = axes(Math.max(10, radius * 0.4))
+    triad.visible = !real
     scene.add(triad)
 
     // Labels: board parts by ref, other bodies by name, at the top of their box.
     const tags: { text: string; at: THREE.Vector3 }[] = []
+    const boxOf = (name: string) => {
+      const b = new THREE.Box3()
+      for (const o of group.children) if (o.userData.name === name) b.expandByObject(o)
+      return b
+    }
     if (opts.labels) {
       const only = Array.isArray(opts.labels) ? new Set(opts.labels) : undefined
       const seen = new Set<string>()
@@ -774,27 +1348,54 @@ export class Scene3D {
         if (!name || seen.has(name)) continue
         if (only ? !only.has(name) : !name.startsWith('part_')) continue
         seen.add(name)
-        const b = new THREE.Box3().setFromObject(o)
+        const b = boxOf(name)
         if (b.isEmpty()) continue
         const c = b.getCenter(new THREE.Vector3())
         tags.push({ text: name.startsWith('part_') ? name.slice(5) : name, at: new THREE.Vector3(c.x, c.y, b.max.z) })
       }
     }
-
-    const images: { mime: string; data: string }[] = []
-    for (const view of opts.views) {
-      const dir = (VIEW_DIRS[view] ?? VIEW_DIRS.iso).clone().normalize()
-      if (opts.section) {
-        const axis = { X: new THREE.Vector3(1, 0, 0), Y: new THREE.Vector3(0, 1, 0), Z: new THREE.Vector3(0, 0, 1) }[opts.section.axis]
-        // Keep the side away from the camera; Three clips where n·p + c < 0.
-        const side = dir.dot(axis) > 1e-6 ? -1 : 1
-        clip.normal.copy(axis).multiplyScalar(side)
-        clip.constant = -side * opts.section.at
+    // Callouts: the anchor moves with its body (pose, then offset).
+    for (const c of opts.callouts ?? []) {
+      let at: THREE.Vector3
+      if (c.at) {
+        at = new THREE.Vector3(...c.at)
+        const p = opts.poses?.[c.body]
+        if (p) at.applyQuaternion(new THREE.Quaternion(p.q[0], p.q[1], p.q[2], p.q[3])).add(new THREE.Vector3(...p.t))
+        const off = opts.offsets?.[c.body]
+        if (off) at.add(new THREE.Vector3(...off))
+      } else {
+        const b = boxOf(c.body)
+        if (b.isEmpty()) continue
+        const m = b.getCenter(new THREE.Vector3())
+        at = new THREE.Vector3(m.x, m.y, b.max.z)
       }
-      const dist = (radius / Math.sin((cam.fov * Math.PI) / 360)) * 1.05
-      cam.position.copy(center).add(dir.multiplyScalar(dist))
-      if (view === 'top' || view === 'bottom') cam.up.set(0, 1, 0)
-      else cam.up.set(0, 0, 1)
+      tags.push({ text: c.text, at })
+    }
+
+    const out: HTMLCanvasElement[] = []
+    const dirs: { name: string; dir: THREE.Vector3 }[] = opts.direction
+      ? [{ name: opts.views[0] ?? 'view', dir: new THREE.Vector3(...opts.direction) }]
+      : opts.views.map((v) => ({ name: v, dir: VIEW_DIRS[v] ?? VIEW_DIRS.iso }))
+    for (const { name: viewName, dir: d } of dirs) {
+      const dir = d.clone().normalize()
+      if (opts.section) {
+        if (opts.sectionFlip !== undefined) sectionPlane(clip, { ...opts.section, flip: opts.sectionFlip })
+        else {
+          const axis = AXES[opts.section.axis]
+          // Keep the side away from the camera; Three clips where n·p + c < 0.
+          const side = dir.dot(axis) > 1e-6 ? -1 : 1
+          clip.normal.copy(axis).multiplyScalar(side)
+          clip.constant = -side * opts.section.at
+        }
+        for (const c of caps) placeCap(c, clip, box.getCenter(new THREE.Vector3()), whole)
+      }
+      // Fit the sphere in the narrower field of view.
+      const fovV = (cam.fov * Math.PI) / 180
+      const fovH = 2 * Math.atan(Math.tan(fovV / 2) * cam.aspect)
+      const dist = (radius / Math.sin(Math.min(fovV, fovH) / 2)) * 1.05
+      const up = Math.abs(dir.z) > 0.999 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1)
+      cam.position.copy(center).add(dir.clone().multiplyScalar(dist))
+      cam.up.copy(up)
       cam.near = Math.max(dist - radius * 1.5, dist / 200)
       cam.far = dist + Math.max(radius, whole) * 3
       if (!focusBox.isEmpty()) cam.near = Math.max(dist / 500, 0.05)
@@ -802,19 +1403,21 @@ export class Scene3D {
       cam.updateProjectionMatrix()
       sun.position.copy(cam.position).add(new THREE.Vector3(radius, -radius, radius * 2))
 
-      r.render(scene, cam)
+      if (studio) studio.render()
+      else r.render(scene, cam)
 
       const canvas = document.createElement('canvas')
-      canvas.width = size
-      canvas.height = size
+      canvas.width = width
+      canvas.height = height
       const ctx = canvas.getContext('2d')!
       ctx.drawImage(r.domElement, 0, 0)
       ctx.font = `${Math.round(size / 28)}px system-ui, sans-serif`
       ctx.fillStyle = '#444'
-      ctx.fillText(view + (opts.section ? ` · section ${opts.section.axis}=${opts.section.at}` : ''), 8, Math.round(size / 20))
-      if (tags.length) drawTags(ctx, tags, cam, size, opts.section ? clip : undefined)
-      const url = canvas.toDataURL('image/png')
-      images.push({ mime: 'image/png', data: url.slice(url.indexOf(',') + 1) })
+      ctx.fillText(opts.title ?? viewName + (opts.section ? ` · section ${opts.section.axis}=${opts.section.at}` : ''), 8, Math.round(size / 20))
+      if (tags.length) drawTags(ctx, tags, cam, width, height, opts.section ? clip : undefined)
+      if (opts.charts?.length) drawChartStack(ctx, opts.charts, width, height, opts.chartCursor, opts.caption ? Math.max(40, Math.min(width, height) / 9) : 0)
+      if (opts.caption) drawCaption(ctx, opts.caption, width, height)
+      out.push(canvas)
     }
 
     group.traverse((c) => {
@@ -826,8 +1429,12 @@ export class Scene3D {
     grid.geometry.dispose()
     ;(grid.material as THREE.Material).dispose()
     disposeTree(triad)
+    disposeTree(capGroup)
+    disposeTree(traceGroup)
+    studio?.dispose()
+    r.shadowMap.enabled = false
 
-    return { images, views: opts.views }
+    return out
   }
 }
 
@@ -851,22 +1458,22 @@ function round(v: number) {
  * to a boxed label. Tags that would cover each other move up until they fit.
  * Points cut away by the section or behind the camera are left out.
  */
-function drawTags(ctx: CanvasRenderingContext2D, tags: { text: string; at: THREE.Vector3 }[], cam: THREE.PerspectiveCamera, size: number, clip?: THREE.Plane) {
-  const font = Math.max(11, Math.round(size / 48))
+function drawTags(ctx: CanvasRenderingContext2D, tags: { text: string; at: THREE.Vector3 }[], cam: THREE.PerspectiveCamera, width: number, height: number, clip?: THREE.Plane) {
+  const font = Math.max(11, Math.round(Math.min(width, height) / 48))
   ctx.font = `600 ${font}px system-ui, sans-serif`
   const placed: { x0: number; y0: number; x1: number; y1: number }[] = []
   const pts = tags
     .filter((t) => !clip || clip.distanceToPoint(t.at) >= 0)
     .map((t) => {
       const v = t.at.clone().project(cam)
-      return { text: t.text, x: ((v.x + 1) / 2) * size, y: ((1 - v.y) / 2) * size, z: v.z }
+      return { text: t.text, x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height, z: v.z }
     })
-    .filter((p) => p.z > -1 && p.z < 1 && p.x >= 0 && p.x <= size && p.y >= 0 && p.y <= size)
+    .filter((p) => p.z > -1 && p.z < 1 && p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height)
     .sort((a, b) => a.y - b.y)
   for (const p of pts) {
     const w = ctx.measureText(p.text).width + 8
     const h = font + 6
-    const x0 = Math.min(Math.max(p.x - w / 2, 2), size - w - 2)
+    const x0 = Math.min(Math.max(p.x - w / 2, 2), width - w - 2)
     let y0 = p.y - h - 10
     const hits = (r: { x0: number; y0: number; x1: number; y1: number }) => !(x0 + w < r.x0 || x0 > r.x1 || y0 + h < r.y0 || y0 > r.y1)
     for (let i = 0; i < 40 && placed.some(hits); i++) y0 -= h * 0.6
@@ -887,6 +1494,31 @@ function drawTags(ctx: CanvasRenderingContext2D, tags: { text: string; at: THREE
     ctx.fillStyle = 'rgba(20, 20, 20, 0.9)'
     ctx.fill()
   }
+}
+
+/** A caption on a dark band across the bottom of the image, wrapped to fit. */
+function drawCaption(ctx: CanvasRenderingContext2D, text: string, width: number, height: number) {
+  const font = Math.max(12, Math.round(Math.min(width, height) / 26))
+  ctx.font = `600 ${font}px system-ui, sans-serif`
+  const max = width - font * 2
+  const lines: string[] = []
+  let line = ''
+  for (const word of text.split(/\s+/)) {
+    const next = line ? `${line} ${word}` : word
+    if (ctx.measureText(next).width > max && line) {
+      lines.push(line)
+      line = word
+    } else line = next
+  }
+  if (line) lines.push(line)
+  const lh = font * 1.3
+  const band = lines.length * lh + font
+  ctx.fillStyle = 'rgba(16, 17, 19, 0.78)'
+  ctx.fillRect(0, height - band, width, band)
+  ctx.fillStyle = '#fff'
+  ctx.textAlign = 'center'
+  lines.forEach((l, i) => ctx.fillText(l, width / 2, height - band + font * 0.5 + lh * (i + 0.78)))
+  ctx.textAlign = 'start'
 }
 
 function axes(len: number) {
@@ -919,6 +1551,9 @@ function disposeTree(o: THREE.Object3D) {
     const mat = m.material as THREE.Material | THREE.Material[] | undefined
     if (Array.isArray(mat)) mat.forEach((x) => x.dispose())
     else mat?.dispose()
+    // A body that was ghosted keeps both its own and its ghost material.
+    ;(c.userData.solidMat as THREE.Material | undefined)?.dispose()
+    ;(c.userData.ghostMat as THREE.Material | undefined)?.dispose()
   })
 }
 
@@ -939,6 +1574,8 @@ function partObject(p: PlacedModel, clip: THREE.Plane[] = []): THREE.Group {
     })
     const mesh = new THREE.Mesh(geo, mat)
     mesh.userData.name = `part_${p.ref}`
+    mesh.castShadow = true
+    mesh.receiveShadow = true
     g.add(mesh)
   }
   // Footprint space → board: mirror for the bottom, rotate, move, lift.
@@ -979,6 +1616,7 @@ function bodyObject(
   selected = false,
   env?: THREE.Texture,
   shading: Shading = 'normal',
+  ghost = false,
 ): THREE.Group {
   const g = new THREE.Group()
   g.userData.name = m.name
@@ -1017,16 +1655,20 @@ function bodyObject(
   const xray = shading === 'xray'
   const wire = shading === 'wireframe'
   const ownOpacity = m.opacity !== undefined && m.opacity < 1 ? m.opacity : 1
-  const opacity = xray ? Math.min(ownOpacity, 0.22) : wire ? 0.04 : ownOpacity
-  const usePbr = shading === 'realistic' && !!m.material && override === undefined
+  // A ghost (isolate: not one of the bodies looked at) is a faint grey silhouette.
+  const opacity = ghost ? Math.min(ownOpacity, 0.12) : xray ? Math.min(ownOpacity, 0.22) : wire ? 0.04 : ownOpacity
+  const usePbr = shading === 'realistic' && !!m.material && override === undefined && !ghost
   const seeThrough = opacity < 1 || (usePbr && (m.material?.opacity ?? 1) < 1)
-  const side = clip.length || xray ? THREE.DoubleSide : THREE.FrontSide
+  // The viewport keeps its section plane on every material, parked far away when there is no cut, and fills
+  // cuts with caps: front faces are enough there. Agent renders cut with a plane of their own.
+  const parked = clip.some((p) => VIEWPORT_PLANES.has(p))
+  const side = (clip.length && !parked) || xray ? THREE.DoubleSide : THREE.FrontSide
   if (usePbr && needsUV(m.material)) geo.setAttribute('uv', new THREE.BufferAttribute(computeUV(m.vertices, m.normals, m.material!.uv), 2))
   const mat = usePbr
     ? pbrMaterial(m.material!, { clip, side, emissiveBoost: selected ? 0.15 : 0, env })
     : new THREE.MeshStandardMaterial({
-        color: paint ? 0xffffff : color,
-        vertexColors: !!paint,
+        color: ghost ? 0x9a9ca3 : paint ? 0xffffff : color,
+        vertexColors: !!paint && !ghost,
         transparent: seeThrough,
         opacity,
         depthWrite: !seeThrough,
@@ -1046,10 +1688,14 @@ function bodyObject(
   const mesh = new THREE.Mesh(geo, mat)
   mesh.userData.name = m.name
   mesh.userData.seeThrough = seeThrough
+  mesh.userData.body = true
+  mesh.userData.ghost = ghost
+  mesh.castShadow = !seeThrough
+  mesh.receiveShadow = !seeThrough
   if (seeThrough) mesh.renderOrder = 2
   g.add(mesh)
 
-  if (m.decals?.length && override === undefined && (shading === 'realistic' || shading === 'normal')) {
+  if (!ghost && m.decals?.length && override === undefined && (shading === 'realistic' || shading === 'normal')) {
     for (const d of decalObjects(mesh, m.decals, clip, shading === 'realistic' ? env : undefined)) {
       d.userData.name = m.name
       g.add(d)
@@ -1057,7 +1703,7 @@ function bodyObject(
   }
 
   // Realistic views read as a product, not a drawing: edges only when selected.
-  const showEdges = edges && m.edges.length && (shading !== 'realistic' || selected || override !== undefined)
+  const showEdges = edges && m.edges.length && (shading !== 'realistic' || selected || override !== undefined) && !(ghost && shading === 'realistic')
   if (showEdges) {
     const faint = seeThrough && !wire
     const eg = new THREE.BufferGeometry()

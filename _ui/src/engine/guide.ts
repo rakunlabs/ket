@@ -158,6 +158,36 @@ it changes, so every dimension can be an expression over parameters.
 - For printed PCB lettering/logos use add_board_artwork instead of decals:
   decals are display-only and do not become manufacturing silkscreen.
 
+## Presenting a design (teardown, display only)
+- render shading: "realistic" is the studio: floor shadow, ambient
+  occlusion, no grid. section fills the cut faces of solid bodies;
+  isolate draws the part doing the work solid and the rest as ghosts.
+- set_callouts labels bodies with leader lines; {expr} shows live values
+  ("stroke {stroke} mm", the driven parameter updates while playing).
+  render callouts: true draws them.
+- set_traces draws the path a point on a moving body follows (a foot, a
+  coupler point, a pen tip); get_presentation reports each path's extent
+  (stride and lift). render traces: true, review_sheet and tours show them.
+- set_charts plots quantities over the driven parameter: a joint value
+  ({ body, of: angle|offset }), a traced point's coordinate ({ trace, axis })
+  or an expression. chart returns the picture and min/max/span per series:
+  check a stroke, a cam lift, a geneva dwell or a foot height by number.
+  The viewport panel's cursor follows Play; render charts, tour steps
+  (charts: [...]) and review_sheet of: "motion" (charts) draw them.
+- set_tour: steps of view, focus, isolate, section, explode, callouts and
+  play, one idea and one short caption each. Start wide on the whole
+  machine, then open the part doing the work. The viewport plays it (T)
+  and hands control over on any input; auto_play restarts it when idle.
+- review_sheet before calling it done: one tile per tour step, or
+  of: "motion" for the mechanism at evenly spaced values. Read every tile
+  (nothing passes through anything, captions readable, labels beside what
+  they name), fix, look again. You cannot watch a video; read the sheet.
+- record_video downloads the tour or the motion (WebM); export_viewer a
+  single offline HTML page with the tour, callouts, traces, the motion
+  (Play button) and explode slider for people without Ket.
+- The realistic view picks its quality by itself (auto: drops AO,
+  antialiasing and shadow detail on slow GPUs); the user can fix a tier.
+
 ## Templates and blocks
 - create_project template: <name> starts from a server template
   (list_templates). insert_block block: <name> (or data: .ket text) puts a

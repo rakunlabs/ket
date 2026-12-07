@@ -9,6 +9,10 @@ import type { BuildResult } from './kernel'
 import { isBoardBody } from './kernel/types'
 import { urlFile } from './model-files'
 import { explodeOffset } from './explode'
+import { resolveCallouts } from './presentation'
+import { resolveTraces } from './traces'
+import { sampleCharts } from './charts'
+import { num } from './expr'
 import { type Ctx, type KernelAPI, command, configKernel, define } from './registry'
 import { featureRef, selector } from './schema'
 import { requireHealthyHistory } from './operations'
@@ -276,6 +280,14 @@ define({
     explode: z.number().min(0).max(1).optional().describe('Draw the exploded view (set_explode) at this fraction: 1 fully apart, 0 assembled (default)'),
     board_only: z.boolean().optional().describe('Draw only the PCB: the board, its parts (real 3D models) and copper, without the enclosure and other bodies; the same as the viewport\'s PCB-only toggle. Use it to check how parts sit on the board'),
     focus: z.array(featureRef).min(1).optional().describe('Zoom in: frame the camera on these bodies (e.g. ["part_J8", "part_J6"]); everything else stays drawn around them. Use it to look closely at a few parts'),
+    isolate: z
+      .array(featureRef)
+      .min(1)
+      .optional()
+      .describe('Draw only these bodies solid and every other body as a faint ghost, so the part doing the work stands out in its place (e.g. the gear pair inside a gearbox). Combine with focus to also zoom in'),
+    callouts: z.boolean().optional().describe('Draw the callouts (set_callouts) with their leader lines and current values'),
+    traces: z.boolean().optional().describe('Draw the motion traces (set_traces): the path each traced point follows over the motion, and a dot where it is now'),
+    charts: z.array(z.string()).min(1).max(3).optional().describe('Draw these charts (set_charts) in the bottom-right corner, with a cursor at the current value'),
     labels: z
       .union([z.boolean(), z.array(featureRef).min(1)])
       .optional()
@@ -285,7 +297,7 @@ define({
     if (!ctx.render) throw new Error('render is only available in the browser')
     const build = await ctx.kernel.build()
     if (a.board_only && !ctx.doc.pcb) throw new Error('board_only needs a board; this design has none (set_board creates one)')
-    const unknown = (a.focus ?? []).filter((n) => !build.bodies.includes(n))
+    const unknown = [...(a.focus ?? []), ...(a.isolate ?? [])].filter((n) => !build.bodies.includes(n))
     if (unknown.length) throw new Error(`focus: ${unknown.join(', ')} ${unknown.length > 1 ? 'are not bodies' : 'is not a body'}; bodies are ${build.bodies.join(', ')}`)
     let offsets: Record<string, [number, number, number]> | undefined
     if (a.explode) {
@@ -308,16 +320,45 @@ define({
       offsets,
       boardOnly: a.board_only,
       focus: a.focus,
+      isolate: a.isolate,
+      callouts: a.callouts ? resolveCallouts(ctx.doc.presentation, new Map(Object.entries(build.parameters))) : undefined,
+      traces: a.traces ? await renderTraces(ctx, new Map(Object.entries(build.parameters)), offsets) : undefined,
+      ...(a.charts ? await renderCharts(ctx, a.charts, new Map(Object.entries(build.parameters))) : {}),
       labels: a.labels,
     })
     const shown = a.board_only ? build.bodies.filter(isBoardBody) : build.bodies
     const [lo, hi] = overallBox(build, a.board_only ? isBoardBody : undefined)
     return {
-      text: `Rendered ${out.views.join(', ')}${a.board_only ? ' (PCB only)' : ''}${a.focus ? `, framed on ${a.focus.join(', ')}` : ''}. Bodies: ${shown.join(', ') || '(none)'}. Overall box ${fmt(lo)} → ${fmt(hi)} mm. Axes: X red, Y green, Z blue; grid 10 mm.${a.edges === false || a.shading ? '' : ' Pass shading: "realistic" to see materials and decals as they look.'}${build.appearance?.length ? ` Appearance problems: ${build.appearance.join('; ')}` : ''}`,
+      text: `Rendered ${out.views.join(', ')}${a.board_only ? ' (PCB only)' : ''}${a.focus ? `, framed on ${a.focus.join(', ')}` : ''}${a.isolate ? `, isolated ${a.isolate.join(', ')} (the rest ghosted)` : ''}${a.section ? `, cut at ${a.section.axis} = ${a.section.at} mm (cut faces filled, a little darker)` : ''}. Bodies: ${shown.join(', ') || '(none)'}. Overall box ${fmt(lo)} → ${fmt(hi)} mm. ${a.shading === 'realistic' || a.edges === false ? 'Studio view: floor shadow, no grid or axes.' : 'Axes: X red, Y green, Z blue; grid 10 mm.'}${a.edges === false || a.shading ? '' : ' Pass shading: "realistic" to see materials and decals as they look.'}${build.appearance?.length ? ` Appearance problems: ${build.appearance.join('; ')}` : ''}`,
       images: out.images,
     }
   },
 })
+
+/** Charts for render: sampled, with the cursor at the parameter's current value; a chart that cannot be sampled is an error. */
+async function renderCharts(ctx: Ctx, names: string[], params: Map<string, number>) {
+  const p = ctx.doc.presentation
+  const unknown = names.filter((n) => !p?.charts?.some((c) => c.name === n))
+  if (unknown.length) throw new Error(`charts: no chart ${unknown.join(', ')}; charts are ${(p?.charts ?? []).map((c) => c.name).join(', ') || '(none; add them with set_charts)'}`)
+  const plan = await ctx.kernel.motion()
+  const all = sampleCharts({ ...p, charts: p!.charts!.filter((c) => names.includes(c.name)) }, plan, params, effectiveParameters(ctx.doc))
+  const bad = all.find((d) => 'error' in d) as { name: string; error: string } | undefined
+  if (bad) throw new Error(`chart ${bad.name}: ${bad.error}`)
+  const charts = all as import('./charts').ChartData[]
+  return { charts, chartCursor: charts[0]?.now }
+}
+
+/** The motion traces for render: paths with their current point, moved with the explode offsets. */
+async function renderTraces(ctx: Ctx, params: Map<string, number>, offsets: Record<string, [number, number, number]> | undefined) {
+  if (!ctx.doc.presentation?.traces?.length) throw new Error('traces: there are none yet; add them with set_traces')
+  const plan = await ctx.kernel.motion()
+  return resolveTraces(ctx.doc.presentation, plan, params).map((t) => {
+    const src = ctx.doc.presentation!.traces!.find((x) => x.name === t.name)!
+    const off = offsets?.[t.body]
+    const mv = (q: [number, number, number]): [number, number, number] => (off ? [q[0] + off[0], q[1] + off[1], q[2] + off[2]] : q)
+    return { name: t.name, color: t.color, points: t.points.map(mv), at: mv([0, 1, 2].map((i) => num(src.at[i], params, 'at')) as [number, number, number]) }
+  })
+}
 
 function overallBox(build: BuildResult, keep?: (name: string) => boolean): [number[], number[]] {
   const lo = [Infinity, Infinity, Infinity]

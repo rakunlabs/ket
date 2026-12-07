@@ -618,6 +618,8 @@ export interface Doc {
   robot?: { gait?: import('./robot-commands').GaitDoc }
   /** Exploded view (display only): bodies moved apart to show the assembly. */
   explode?: Explode
+  /** How the design is presented (display only): labelled callouts and a guided tour. */
+  presentation?: Presentation
   /** Named sets of bodies (the lid with its clear windows): export and select them together. */
   groups?: BodyGroup[]
   /** Named variants of the design: parameter values that replace the base ones. */
@@ -672,6 +674,89 @@ export interface BodyGroup {
   name: string
   bodies: string[]
   note?: string
+}
+
+/**
+ * Presentation (display only, like explode): callouts name a body with a
+ * leader line and can show live numbers; a tour is a sequence of shots the
+ * viewport plays by itself until the user takes over. Nothing here changes
+ * the model, checks or exports.
+ */
+export interface Presentation {
+  callouts?: Callout[]
+  tour?: TourStep[]
+  /** The viewport starts the tour by itself after a while without input. */
+  auto_play?: boolean
+  /** Paths a point on a moving body draws over the motion (a foot, a coupler point, a pen tip). */
+  traces?: Trace[]
+  /** Plots of quantities over the driven parameter (a joint angle, a traced point's height, an expression). */
+  charts?: Chart[]
+}
+
+export interface Chart {
+  name: string
+  title?: string
+  series: ChartSeries[]
+  /** Driven parameter range (default the motion's range, else one turn from the current value). */
+  range?: [Expr, Expr]
+}
+
+/**
+ * One line of a chart. body + of: the joint value of a moving body (its own
+ * angle in degrees or offset in mm, as its mate or gear has it). trace + axis:
+ * a coordinate (mm) of a traced point. expr: an expression of the parameters,
+ * with the driven parameter running over the range.
+ */
+export type ChartSeries = { label?: string; color?: string } & ({ body: string; of: 'angle' | 'offset' } | { trace: string; axis: 'x' | 'y' | 'z' } | { expr: string; unit?: string })
+
+export interface Trace {
+  name: string
+  body: string
+  /** The point, world mm as the body is built (at the parameter's current value); it moves with the body. */
+  at: Vec3E
+  /** #rrggbb (default the accent orange). */
+  color?: string
+  /** Driven parameter range to sample (default the motion's range, else one turn from the current value). */
+  range?: [Expr, Expr]
+}
+
+export interface Callout {
+  name: string
+  body: string
+  /** Point the leader starts at (world mm); default the top centre of the body. Follows the body when it moves. */
+  at?: Vec3E
+  /** Label text; {expr} is replaced by its value (parameters, and the driven one while playing), e.g. "crank {crank_angle}°". */
+  text: string
+  /** Decimals for {expr} values (default 1). */
+  decimals?: number
+}
+
+export type TourView = 'iso' | 'iso_back' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right'
+
+export interface TourStep {
+  /** Caption shown while the step plays. */
+  caption?: string
+  view?: TourView
+  /** Frame the camera on these bodies (default the whole model). */
+  focus?: string[]
+  /** Bodies drawn solid; the rest are ghosts. */
+  isolate?: string[]
+  section?: { axis: 'X' | 'Y' | 'Z'; at: Expr; flip?: boolean }
+  /** Exploded view fraction 0..1 (needs set_explode). */
+  explode?: number
+  shading?: 'normal' | 'realistic' | 'xray'
+  /** Callouts shown (default all; [] none). */
+  callouts?: string[]
+  /** Traces shown (default all; [] none). */
+  traces?: string[]
+  /** Charts shown in the panel (default none). */
+  charts?: string[]
+  /** Run the motion (Play) during the step. */
+  play?: boolean
+  /** Seconds the step holds after the camera arrives (default 3). */
+  hold?: number
+  /** Orbit the camera this many degrees about the vertical during the step. */
+  orbit?: number
 }
 
 // ── Motion ─────────────────────────────────────────────────────────────
