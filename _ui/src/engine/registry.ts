@@ -34,6 +34,8 @@ export interface KernelAPI {
   /** Connector frames of a body's faces (flat: center + normal; cylinder: axis, radius), its std_part connectors and its mate. */
   connectors(name: string, selector?: Selector, limit?: number): Promise<Record<string, unknown>>
   measure(name: string, other?: string): Promise<Record<string, unknown>>
+  /** Sizes of one face or edge of a body by index (as list_faces / list_edges number them). */
+  element(name: string, kind: 'face' | 'edge', index: number): Promise<Record<string, unknown>>
   between(a: string | [number, number, number], b: string | [number, number, number]): Promise<Record<string, unknown>>
   checks(): Promise<CheckResult[]>
   /** Volume, mass, center of mass and inertia of bodies; density per body in g/cm³ (undefined: volume only). */
@@ -142,6 +144,7 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     edges: async (n, s) => (await build(), kernel.edges(n, s)),
     connectors: async (n, s, l) => (await build(), kernel.connectors(n, s, l ?? 60)),
     measure: async (n, o) => (await build(), kernel.measure(n, o)),
+    element: async (n, kind, i) => (await build(), kernel.element(n, kind, i)),
     between: async (a, b) => (await build(), kernel.between(a, b)),
     checks: async () => (await build(), kernel.checks(doc)),
     massProps: async (items) => (await build(), kernel.massProps(items)),
@@ -294,6 +297,8 @@ export interface RenderOptions {
   offsets?: Record<string, [number, number, number]>
   /** Only the board, its parts and copper (no enclosure or other bodies). */
   boardOnly?: boolean
+  /** Dimension lines to draw (world mm, as built): overall sizes and placed feature dimensions. */
+  dims?: import('./dimensions').DimLine[]
 }
 
 export interface MutateOut {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, CircuitBoard, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, RulerDimensionLine, Pencil, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
@@ -20,6 +20,8 @@
   import { type Pick, type Shading, type SnapKind, Scene3D } from '../lib/scene'
   import type { Session } from '../lib/session.svelte'
   import { toasts } from '../lib/toasts'
+  import { type DimShape, arrowPoints, dropOverlaps, faceCamera, fmtValue, layoutDims } from '../lib/dim-draw'
+  import { type BodyDimensions, type DimLine, type Dimension, dimLines } from '../engine/dimensions'
 
   let { session, active = true }: { session: Session; active?: boolean } = $props()
   const access = projectAccess()
@@ -309,6 +311,182 @@
   )
   const chartsShown = $derived(tour.playing ? chartData.filter((c) => tour.charts?.includes(c.name)) : showCharts ? chartData : [])
   const chartCursor = $derived(player.param && (player.playing || player.paused) ? player.value : params.get(chartData[0]?.param ?? ''))
+  // ── Dimensions: lines with values on the model, click one to change it ──
+  const DIMS_KEY = 'ket.dims'
+  type DimsMode = 'off' | 'selected' | 'all'
+  function savedDims(): DimsMode {
+    try {
+      const v = localStorage.getItem(DIMS_KEY)
+      if (v === 'off' || v === 'selected' || v === 'all') return v
+    } catch {
+      // Storage blocked.
+    }
+    return 'selected'
+  }
+  let dimsMode = $state<DimsMode>(savedDims())
+  function setDims(m: DimsMode) {
+    dimsMode = m
+    try {
+      localStorage.setItem(DIMS_KEY, m)
+    } catch {
+      // The choice lasts for this page.
+    }
+  }
+  /** Dimensions of the shown bodies after the last build (get_dimensions). */
+  let bodyDims = $state<BodyDimensions[]>([])
+  $effect(() => {
+    void session.build
+    const want = dimsMode
+    // Every body in "all"; else the selected one (the panel lists its dimensions even with the lines off).
+    const sel = want === 'all' ? undefined : session.selected
+    if (want !== 'all' && (!sel || !untrack(() => session.doc.features.some((f) => f.name === sel)))) return void (bodyDims = [])
+    let stale = false
+    session
+      .run('get_dimensions', want === 'all' ? {} : { name: sel })
+      .then((r) => {
+        if (!stale) bodyDims = (r as { bodies: BodyDimensions[] }).bodies
+      })
+      .catch(() => {
+        if (!stale) bodyDims = []
+      })
+    return () => {
+      stale = true
+    }
+  })
+  const selectedDims = $derived(bodyDims.find((d) => d.name === session.selected))
+  /** Lines to draw: the selected body (or every body), as built. */
+  const dimSource = $derived.by((): DimLine[] => {
+    if (dimsMode === 'off') return []
+    const list = dimsMode === 'all' ? bodyDims : bodyDims.filter((d) => d.name === session.selected)
+    return list.flatMap((d) => dimLines(d))
+  })
+  let dimShapes = $state<DimShape[]>([])
+  /** Dimensions follow the model as built: hidden while bodies are moved for viewing (play, explode, inspect, tour). */
+  const dimsHidden = $derived(tour.playing || player.playing || player.paused || inspecting || explode > 0)
+  let dimsFrame: { lines: DimLine[]; view: string } | undefined
+  function updateDims() {
+    if (!scene || !dimSource.length || dimsHidden) {
+      dimsFrame = undefined
+      if (dimShapes.length) dimShapes = []
+      return
+    }
+    const s = scene
+    // Laid out again only when the lines or the view changed, not on every frame.
+    const view = s.viewKey()
+    if (dimsFrame?.lines === dimSource && dimsFrame.view === view) return
+    dimsFrame = { lines: dimSource, view }
+    const cam = s.camera.position
+    const size = new Map(bodyDims.map((d) => [d.name, d.bbox ? Math.hypot(d.bbox[1][0] - d.bbox[0][0], d.bbox[1][1] - d.bbox[0][1], d.bbox[1][2] - d.bbox[0][2]) : 20]))
+    const shapes = layoutDims(
+      dimSource.map((l) => faceCamera(l, [cam.x, cam.y, cam.z])),
+      (p) => s.projectVisible(p),
+      // About 22 px off the body at any zoom, never more than a third of the body.
+      (l) => Math.min(s.worldPerPixel(l.a, 22), (size.get(l.body) ?? 20) / 3),
+    )
+    dimShapes = dropOverlaps(shapes)
+  }
+
+  /** The dimension being edited in place (from a label on the model or the list). */
+  let dimEdit = $state<{ id: string; label: string; expr: string; parameter?: string; x?: number; y?: number }>()
+  let dimValue = $state('')
+  let dimTo = $state<'auto' | 'field'>('auto')
+  let dimError = $state('')
+  function editDim(d: { id?: string; label?: string; expr?: string | number; parameter?: string }, at?: { x: number; y: number }) {
+    if (!d.id || !access.canEdit) return
+    // Below the label, kept inside the viewport (the editor is 256 × ~190 px).
+    const pos = at ? { x: Math.max(8, Math.min(at.x - 128, host.clientWidth - 264)), y: Math.max(48, Math.min(at.y + 14, host.clientHeight - 200)) } : {}
+    dimEdit = { id: d.id, label: d.label ?? d.id, expr: String(d.expr ?? ''), parameter: d.parameter, ...pos }
+    dimValue = d.parameter ? String(effectiveParameters(session.doc).find((p) => p.name === d.parameter)?.expr ?? d.expr) : String(d.expr ?? '')
+    dimTo = 'auto'
+    dimError = ''
+  }
+  async function saveDim() {
+    if (!dimEdit) return
+    const v = dimValue.trim()
+    if (!v) return
+    const value = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v
+    dimError = ''
+    try {
+      await session.run('set_dimension', { id: dimEdit.id, value, ...(dimTo === 'field' ? { to: 'field' } : {}) })
+      dimEdit = undefined
+    } catch (e) {
+      dimError = (e as Error).message
+    }
+  }
+  /** The selected body's dimensions by the feature (or sketch) they belong to. */
+  const featureDims = $derived.by(() => {
+    const groups = new Map<string, Dimension[]>()
+    for (const d of selectedDims?.dimensions ?? []) {
+      const k = d.feature ?? `sketch ${d.sketch}`
+      if (!groups.has(k)) groups.set(k, [])
+      groups.get(k)!.push(d)
+    }
+    return [...groups.entries()]
+  })
+
+  // ── Picked face or edge: its sizes, and the dimensions that may set them ──
+  let element = $state<{ name: string; face?: number; edge?: number; point: [number, number, number]; facts?: Record<string, unknown>; error?: string }>()
+  let elementAt = $state<{ x: number; y: number }>()
+  $effect(() => {
+    void session.build
+    // A rebuild renumbers faces and edges: what was picked is gone.
+    element = undefined
+  })
+  $effect(() => {
+    if (untrack(() => element) && session.selected !== untrack(() => element?.name)) element = undefined
+  })
+  $effect(() => {
+    scene?.highlightElement(element && !dimsHidden ? { name: element.name, face: element.face, edge: element.edge } : undefined)
+  })
+  async function measureElement(name: string, pick: { face?: number; edge?: number }, point: [number, number, number]) {
+    // Triangle meshes (STL, 3MF) and board parts have no faces or edges to measure.
+    const st = session.build?.features.find((f) => f.name === name)
+    if (!st?.ok || st.triangles !== undefined) return void (element = undefined)
+    const e = { name, ...pick, point }
+    element = e
+    try {
+      const facts = (await session.run('measure_element', { name, ...pick })) as Record<string, unknown>
+      if (element?.name === name && element.face === pick.face && element.edge === pick.edge && element.point === point) element = { ...e, facts }
+    } catch (err) {
+      if (element?.name === name && element.point === point) element = { ...e, error: (err as Error).message }
+    }
+  }
+  /** The main number of a picked element, for the chip on the model. */
+  function elementText(f: Record<string, unknown> | undefined): string {
+    if (!f) return '…'
+    const n = (k: string) => f[k] as number
+    if (f.kind === 'edge') {
+      if (f.radius !== undefined) return `R${fmtValue(n('radius'))} · Ø${fmtValue(n('diameter'))}${n('arc_angle') < 359.99 ? ` · ${fmtValue(n('arc_angle'), '°')}` : ''}`
+      return `${fmtValue(n('length'))} mm`
+    }
+    if (f.type === 'cylinder') return `Ø${fmtValue(n('diameter'))} ${f.hole ? 'hole' : 'shaft'} · L ${fmtValue(n('length'))}`
+    if (f.type === 'sphere') return `Ø${fmtValue(n('diameter'))} sphere`
+    if (f.type === 'plane') {
+      const size = (f.size as number[]).filter((v) => v > 1e-6).map((v) => fmtValue(v))
+      const opp = f.opposite as { distance: number } | undefined
+      return `${size.join(' × ')}${opp ? ` · ↔ ${fmtValue(opp.distance)}` : ''}`
+    }
+    return `${fmtValue(n('area'))} mm²`
+  }
+  /** Dimensions of the selected body whose value matches what was picked: what to change to change it. */
+  const elementSources = $derived.by(() => {
+    const f = element?.facts
+    if (!f || !selectedDims) return []
+    const want: number[] = []
+    for (const k of ['radius', 'diameter', 'length']) if (typeof f[k] === 'number') want.push(f[k] as number)
+    const opp = f.opposite as { distance: number } | undefined
+    if (opp) want.push(opp.distance)
+    if (f.type === 'plane') for (const v of f.size as number[]) if (v > 1e-6) want.push(v)
+    const close = (a: number, b: number) => Math.abs(a - b) <= 1e-3 * Math.max(1, Math.abs(a))
+    // Sizes only: positions and offsets happen to match numbers too often to mean anything.
+    const placement = /^(translate|rotate|mate|offset|profile\.center)\b/
+    return selectedDims.dimensions.filter((d) => d.unit === 'mm' && d.value !== undefined && d.value > 0 && !placement.test(d.field) && want.some((w) => close(w, d.value!))).slice(0, 4)
+  })
+  function updateElementChip() {
+    const at = element && scene && !dimsHidden ? scene.projectVisible(element.point) : undefined
+    if (at?.x !== elementAt?.x || at?.y !== elementAt?.y) elementAt = at
+  }
+
   function startTour() {
     if (!hasTour) return
     ruler = false
@@ -374,6 +552,8 @@
     } else poke()
     if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
+    if (e.key === 'Escape' && dimEdit) return void (dimEdit = undefined)
+    if (e.key === 'Escape' && element && !ruler && !inspecting) return void (element = undefined)
     if (e.key === 'Escape' && ruler) {
       if (points.length) clearRuler()
       else ruler = false
@@ -384,6 +564,7 @@
     else if (e.key === 'x' && !e.ctrlKey && !e.metaKey) sectionOn = !sectionOn
     else if (e.key === 'i' && !e.ctrlKey && !e.metaKey && (isolated.length || session.selected)) toggleIsolate()
     else if (e.key === 'b' && !e.ctrlKey && !e.metaKey && hasBoard) boardOnly = !boardOnly
+    else if (e.key === 'd' && !e.ctrlKey && !e.metaKey) setDims(dimsMode === 'off' ? 'selected' : dimsMode === 'selected' ? 'all' : 'off')
     else if (e.key === ' ' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault()
       if (player.playing) player.pause()
@@ -399,7 +580,11 @@
     scene = new Scene3D(canvas)
     scene.setShading(shading)
     scene.onMoved = () => (movedCount = scene?.movedCount ?? 0)
-    scene.onFrame = updateCallouts
+    scene.onFrame = () => {
+      updateCallouts()
+      updateDims()
+      updateElementChip()
+    }
     scene.onQuality = (t) => (qualityNow = t)
     // In inspect, Ctrl+Z takes back the last drag; with none left it does nothing,
     // so the design is never undone by accident while looking around.
@@ -494,12 +679,20 @@
       if (p) void measurePoint(p)
       return
     }
-    const name = scene?.pick(e.clientX, e.clientY)?.name
+    const hit = scene?.pick(e.clientX, e.clientY)
+    const name = hit?.name
     if (inspecting) {
       scene?.inspect(name)
       return
     }
     session.selected = name
+    dimEdit = undefined
+    if (!hit) return void (element = undefined)
+    // The edge under the cursor when there is one, else the face: its sizes show on the model and in the panel.
+    const edge = scene?.pickEdge(e.clientX, e.clientY)
+    if (edge && edge.name === hit.name) void measureElement(hit.name, { edge: edge.edge }, hit.point)
+    else if (hit.face >= 0) void measureElement(hit.name, { face: hit.face }, hit.point)
+    else element = undefined
   }
 
   function onMove(e: PointerEvent) {
@@ -632,6 +825,12 @@
       <Ruler size={14} />
       {#if ruler}<span class="text-xs">{points.length === 1 ? 'click the second point' : 'click a point'}</span>{/if}
     </button>
+    <div class="flex border border-line-strong bg-surface/90" role="radiogroup" aria-label="Dimensions">
+      <span class="flex items-center px-1.5 text-ink-2" title="Dimensions on the model (D cycles off / selected / all); click a value to change it"><RulerDimensionLine size={14} /></span>
+      {#each [['off', 'off', 'No dimension lines (D)'], ['selected', 'sel', 'Dimensions of the selected body (D)'], ['all', 'all', 'Dimensions of every body (D)']] as const as [id, label, title] (id)}
+        <button role="radio" aria-checked={dimsMode === id} class={['px-1.5 py-1 text-[11px]', dimsMode === id ? 'bg-sel text-sel-ink' : 'text-ink-2 hover:bg-hover hover:text-ink']} {title} onclick={() => setDims(id)}>{label}</button>
+      {/each}
+    </div>
     {#if ruler}
       <span class="self-center border border-line bg-surface/90 px-2 py-0.5 text-[11px] text-ink-2">snaps to corners, midpoints, centers and edges · <kbd>Alt</kbd> free point · <kbd>Esc</kbd> clear</span>
     {/if}
@@ -737,6 +936,71 @@
     {/each}
   {/if}
 
+  {#if dimShapes.length}
+    <svg class="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
+      {#each dimShapes as s (s.key)}
+        {#each s.segs as [x1, y1, x2, y2], i (i)}
+          <line {x1} {y1} {x2} {y2} stroke="var(--view-dim)" stroke-width="1" />
+        {/each}
+        {#each s.arrows as a, i (i)}
+          <polygon points={arrowPoints(a.x, a.y, a.angle).map((p) => p.join(',')).join(' ')} fill="var(--view-dim)" />
+        {/each}
+      {/each}
+    </svg>
+    {#each dimShapes as s (s.key)}
+      {@const editable = !!s.line.id && access.canEdit}
+      <button
+        class={['dim-label num absolute -translate-x-1/2 -translate-y-1/2 px-1 font-mono text-[11px] leading-4 whitespace-nowrap', editable ? 'editable' : 'pointer-events-none']}
+        style="left: {s.label.x}px; top: {s.label.y}px"
+        title={s.line.id ? `${s.line.id} = ${s.line.expr}${s.line.parameter ? ` (parameter ${s.line.parameter})` : ''}${editable ? ' · click to change' : ''}` : 'overall size (measured)'}
+        tabindex={editable ? 0 : -1}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={() => editDim({ id: s.line.id, label: s.line.id, expr: s.line.expr, parameter: s.line.parameter }, s.label)}
+      >
+        {s.line.text}
+      </button>
+    {/each}
+  {/if}
+
+  {#if element && elementAt}
+    <div class="dim-chip num pointer-events-none absolute translate-x-3 -translate-y-1/2 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap shadow-[var(--shadow-pop)]" style="left: {elementAt.x}px; top: {elementAt.y}px">
+      {element.error ? 'cannot measure' : elementText(element.facts)}
+    </div>
+  {/if}
+
+  {#if dimEdit}
+    <form
+      class="pop corners absolute z-10 w-64 p-2 text-xs"
+      style={dimEdit.x !== undefined ? `left: ${dimEdit.x}px; top: ${dimEdit.y}px` : 'left: 50%; top: 56px; transform: translateX(-50%)'}
+      onpointerdown={(e) => e.stopPropagation()}
+      onsubmit={(e) => {
+        e.preventDefault()
+        void saveDim()
+      }}
+    >
+      <div class="mb-1 flex items-center gap-1">
+        <Pencil size={12} class="shrink-0 text-ink-3" />
+        <span class="truncate font-mono text-[11px]" title={dimEdit.id}>{dimEdit.label}</span>
+        <button type="button" class="btn btn-ghost ml-auto px-1 py-0" onclick={() => (dimEdit = undefined)} aria-label="Close"><X size={12} /></button>
+      </div>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="input w-full px-1.5 py-1 font-mono text-xs" bind:value={dimValue} autofocus aria-label="Value or expression" onkeydown={(e) => e.key === 'Escape' && (dimEdit = undefined)} />
+      {#if dimEdit.parameter}
+        <div class="mt-1.5 flex flex-col gap-0.5 text-[11px] text-ink-2">
+          <label class="flex items-center gap-1.5"><input type="radio" bind:group={dimTo} value="auto" /> parameter <b class="font-mono">{dimEdit.parameter}</b>: everything using it follows</label>
+          <label class="flex items-center gap-1.5"><input type="radio" bind:group={dimTo} value="field" /> only here (replaces <span class="font-mono">{dimEdit.expr}</span>)</label>
+        </div>
+      {:else if dimEdit.expr && !/^-?[\d.]+$/.test(dimEdit.expr)}
+        <p class="mt-1 text-[11px] text-ink-3">now <span class="font-mono">{dimEdit.expr}</span>; a number or an expression over parameters</p>
+      {/if}
+      {#if dimError}<p class="mt-1 text-danger">{dimError}</p>{/if}
+      <div class="mt-1.5 flex justify-end gap-1">
+        <button type="button" class="btn btn-ghost px-2 py-0.5 text-[11px]" onclick={() => (dimEdit = undefined)}>cancel</button>
+        <button type="submit" class="btn px-2 py-0.5 text-[11px]">set</button>
+      </div>
+    </form>
+  {/if}
+
   {#if chartsShown.length && !(info && !ruler)}
     <div class="pointer-events-none absolute right-2 bottom-14 flex flex-col gap-1.5">
       {#each chartsShown.slice(0, 3) as c (c.name)}
@@ -772,7 +1036,7 @@
 
   {#if info && !ruler}
     {@const size = info.size as number[]}
-    <div class="pop corners absolute top-2 right-2 w-60 p-2.5 text-xs">
+    <div class="pop corners absolute top-2 right-2 max-h-[calc(100%-4.5rem)] w-64 overflow-y-auto p-2.5 text-xs">
       <div class="mb-1 flex items-center">
         <b class="truncate">{part ? part.ref : info.name}</b>
         {#if part?.value}<span class="ml-1.5 truncate text-ink-2">{part.value}</span>{/if}
@@ -793,6 +1057,60 @@
         {#if info.area !== undefined}<span class="text-ink-3">area</span><span>{info.area} mm²</span>{/if}
         {#if info.center_of_mass}<span class="text-ink-3">center</span><span>[{(info.center_of_mass as number[]).join(', ')}]</span>{/if}
       </div>
+      {#if element?.facts}
+        {@const f = element.facts}
+        <div class="mt-2.5 border-t border-line pt-2">
+          <div class="mb-1 flex items-center gap-1 text-ink-3">
+            <RulerDimensionLine size={12} /> {f.kind} {f.index} · {f.type}
+            <button class="btn btn-ghost ml-auto px-1 py-0" onclick={() => (element = undefined)} aria-label="Clear the picked face or edge"><X size={12} /></button>
+          </div>
+          <div class="num grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-[11px]">
+            {#if f.diameter !== undefined}<span class="text-ink-3">diameter</span><span>Ø{fmtValue(f.diameter as number)} (R{fmtValue(f.radius as number)})</span>{/if}
+            {#if f.length !== undefined}<span class="text-ink-3">length</span><span>{fmtValue(f.length as number)} mm</span>{/if}
+            {#if f.arc_angle !== undefined && (f.arc_angle as number) < 359.99}<span class="text-ink-3">arc</span><span>{fmtValue(f.arc_angle as number, '°')}</span>{/if}
+            {#if f.hole !== undefined}<span class="text-ink-3">is</span><span>{f.hole ? 'a hole (bore)' : 'a shaft'}</span>{/if}
+            {#if f.kind === 'face' && f.type === 'plane'}<span class="text-ink-3">size</span><span>{(f.size as number[]).filter((v) => v > 1e-6).map((v) => fmtValue(v)).join(' × ')} mm</span>{/if}
+            {#if f.opposite}
+              {@const opp = f.opposite as { face: number; distance: number; across: 'material' | 'gap' }}
+              <span class="text-ink-3">{opp.across === 'material' ? 'wall' : 'gap'}</span><span title="to face {opp.face}, the nearest parallel face facing back">{fmtValue(opp.distance)} mm</span>
+            {/if}
+            {#if f.kind === 'face'}<span class="text-ink-3">area</span><span>{fmtValue(f.area as number)} mm²</span>{/if}
+            {#if f.center}<span class="text-ink-3">center</span><span>[{(f.center as number[]).join(', ')}]</span>{/if}
+          </div>
+          {#if elementSources.length}
+            <div class="mt-1.5 text-[11px] text-ink-3">set by</div>
+            {#each elementSources as d (d.id)}
+              <button class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] hover:bg-hover" disabled={!access.canEdit} onclick={() => editDim({ ...d, label: `${d.feature ?? d.sketch} · ${d.label}` })}>
+                <span class="truncate">{d.feature ?? d.sketch} · {d.label}</span>
+                <span class="ml-auto shrink-0 font-mono">{d.parameter ?? fmtValue(d.value, d.unit)}</span>
+              </button>
+            {/each}
+          {/if}
+        </div>
+      {:else if element?.error}
+        <p class="mt-2 text-[11px] text-ink-3">{element.error}</p>
+      {/if}
+      {#if featureDims.length}
+        <details class="mt-2.5 border-t border-line pt-2" open>
+          <summary class="mb-1 flex cursor-pointer items-center gap-1 text-ink-3"><RulerDimensionLine size={12} /> Dimensions {#if access.canEdit}<span class="ml-auto text-[10px]">click to change</span>{/if}</summary>
+          {#each featureDims as [owner, list] (owner)}
+            <div class="mt-1 truncate text-[10px] font-semibold tracking-wide text-ink-3 uppercase" title={owner}>{owner}</div>
+            {#each list as d (d.id)}
+              <button
+                class={['flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px]', access.canEdit && 'hover:bg-hover', dimEdit?.id === d.id && 'bg-sel text-sel-ink']}
+                disabled={!access.canEdit}
+                title={`${d.id} = ${d.expr}`}
+                onclick={() => editDim({ ...d, label: `${d.feature ?? d.sketch} · ${d.label}` })}
+              >
+                <span class="truncate text-ink-2">{d.label}</span>
+                <span class="num ml-auto shrink-0 font-mono">{fmtValue(d.value, d.unit)}</span>
+                {#if typeof d.expr === 'string'}<span class="max-w-20 shrink-0 truncate font-mono text-[10px] text-ink-3">{d.expr}</span>{/if}
+              </button>
+            {/each}
+          {/each}
+        </details>
+      {/if}
+
       {#if feature && access.canEdit}
         {@const current = feature.color ?? ''}
         {@const op = opacityDraft ?? feature.opacity ?? 1}
@@ -860,6 +1178,24 @@
 </div>
 
 <style>
+  .dim-label,
+  .dim-chip {
+    color: var(--view-dim);
+    background: color-mix(in srgb, var(--view-bg) 88%, transparent);
+    border: 1px solid color-mix(in srgb, var(--view-dim) 55%, transparent);
+  }
+  .dim-label.editable {
+    cursor: text;
+  }
+  .dim-label.editable:hover,
+  .dim-label.editable:focus-visible {
+    color: var(--view-bg);
+    background: var(--view-dim);
+    outline: none;
+  }
+  .dim-chip {
+    border-color: var(--view-dim);
+  }
   .tour-caption {
     animation: caption-in 0.6s cubic-bezier(0.16, 1, 0.3, 1);
   }

@@ -34,7 +34,7 @@ import { drawSection } from './section-draw'
 import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
 import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
-import { between, distanceOf, measure, overlapOf } from './kernel/measure'
+import { between, distanceOf, elementFacts, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
 import { simulateMotion, sweepMotion } from './kernel/motion-run'
@@ -1292,6 +1292,11 @@ export class Kernel {
 
   measure(a: string, b?: string): Record<string, unknown> {
     return measure(this, a, b)
+  }
+
+  /** Sizes of one face or edge by index (measure_element). */
+  element(name: string, kind: 'face' | 'edge', index: number): Record<string, unknown> {
+    return elementFacts(this, name, kind, index)
   }
 
   /** Distance between two things, each a feature name or a point [x, y, z]. */

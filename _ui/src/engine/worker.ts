@@ -68,6 +68,7 @@ export type WorkerRequest =
   | { id: number; type: 'edges'; name: string; selector?: Selector }
   | { id: number; type: 'connectors'; name: string; selector?: Selector; limit?: number }
   | { id: number; type: 'measure'; name: string; other?: string }
+  | { id: number; type: 'element'; name: string; kind: 'face' | 'edge'; index: number }
   | { id: number; type: 'checks' }
   | { id: number; type: 'mass'; items: { name: string; density?: number; from?: string }[] }
   | { id: number; type: 'solids'; name: string }
@@ -152,6 +153,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'measure':
         result = k.measure(req.name, req.other)
+        break
+      case 'element':
+        result = k.element(req.name, req.kind, req.index)
         break
       case 'sketch':
         result = k.sketchReport(req.name)

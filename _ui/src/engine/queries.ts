@@ -16,6 +16,7 @@ import { num } from './expr'
 import { type Ctx, type KernelAPI, command, configKernel, define } from './registry'
 import { featureRef, selector } from './schema'
 import { requireHealthyHistory } from './operations'
+import { bodyDimensions, dimLines, dimensionBodies } from './dimensions'
 
 /** Compact, readable view of the document and its build state. */
 export function summarize(doc: Doc, build: BuildResult, detail: 'summary' | 'full' = 'summary') {
@@ -288,6 +289,10 @@ define({
     callouts: z.boolean().optional().describe('Draw the callouts (set_callouts) with their leader lines and current values'),
     traces: z.boolean().optional().describe('Draw the motion traces (set_traces): the path each traced point follows over the motion, and a dot where it is now'),
     charts: z.array(z.string()).min(1).max(3).optional().describe('Draw these charts (set_charts) in the bottom-right corner, with a cursor at the current value'),
+    dimensions: z
+      .union([z.boolean(), z.array(featureRef).min(1)])
+      .optional()
+      .describe('Draw dimension lines with values: the overall size (X, Y, Z) of the bodies, and the feature sizes that sit plainly on them (a box width, a radius). true: every visible body; or give the bodies. get_dimensions lists every dimension with its id for set_dimension'),
     labels: z
       .union([z.boolean(), z.array(featureRef).min(1)])
       .optional()
@@ -297,8 +302,8 @@ define({
     if (!ctx.render) throw new Error('render is only available in the browser')
     const build = await ctx.kernel.build()
     if (a.board_only && !ctx.doc.pcb) throw new Error('board_only needs a board; this design has none (set_board creates one)')
-    const unknown = [...(a.focus ?? []), ...(a.isolate ?? [])].filter((n) => !build.bodies.includes(n))
-    if (unknown.length) throw new Error(`focus: ${unknown.join(', ')} ${unknown.length > 1 ? 'are not bodies' : 'is not a body'}; bodies are ${build.bodies.join(', ')}`)
+    const unknown = [...(a.focus ?? []), ...(a.isolate ?? []), ...(Array.isArray(a.dimensions) ? a.dimensions : [])].filter((n) => !build.bodies.includes(n))
+    if (unknown.length) throw new Error(`focus/isolate/dimensions: ${unknown.join(', ')} ${unknown.length > 1 ? 'are not bodies' : 'is not a body'}; bodies are ${build.bodies.join(', ')}`)
     let offsets: Record<string, [number, number, number]> | undefined
     if (a.explode) {
       if (!ctx.doc.explode?.steps.length) throw new Error('no exploded view yet; define one with set_explode')
@@ -325,6 +330,7 @@ define({
       traces: a.traces ? await renderTraces(ctx, new Map(Object.entries(build.parameters)), offsets) : undefined,
       ...(a.charts ? await renderCharts(ctx, a.charts, new Map(Object.entries(build.parameters))) : {}),
       labels: a.labels,
+      dims: a.dimensions ? (Array.isArray(a.dimensions) ? a.dimensions : dimensionBodies(ctx.doc, build)).flatMap((n) => dimLines(bodyDimensions(ctx.doc, build, n))) : undefined,
     })
     const shown = a.board_only ? build.bodies.filter(isBoardBody) : build.bodies
     const [lo, hi] = overallBox(build, a.board_only ? isBoardBody : undefined)

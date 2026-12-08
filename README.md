@@ -186,6 +186,14 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
 - **Measuring**: click a body for its size, volume and center; the ruler (M)
   measures between two picked surface points; `measure_between` for agents
   (features or points).
+- **Dimensions on the model** (D cycles off / selected / all): dimension
+  lines with values on the selected body (or every body): overall size and
+  the feature sizes that sit on it (box width, radius). Click a value, or
+  one in the panel's Dimensions list (every number in the body's features
+  and sketches), to change it: the parameter it names, or only that field.
+  Clicking a face or edge shows its size on the model (hole Ø, wall
+  thickness, edge length, arc radius) and which dimensions set it. Agents:
+  `get_dimensions`, `measure_element`, `set_dimension`, `render dimensions`.
 - **BOM check** (`check_bom`, BOM button in the PCB view): LCSC stock and
   price for N boards, order rounding, basic/extended parts and their fees,
   stock problems; prices refresh daily.

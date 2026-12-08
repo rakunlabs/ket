@@ -173,6 +173,7 @@ export class KernelClient {
       edges: (name: string, selector?: Selector) => query<EdgeInfo[]>({ type: 'edges', name, selector }),
       connectors: (name: string, selector?: Selector, limit?: number) => query<Record<string, unknown>>({ type: 'connectors', name, selector, limit }),
       measure: (name: string, other?: string) => query<Record<string, unknown>>({ type: 'measure', name, other }),
+      element: (name: string, kind: 'face' | 'edge', index: number) => query<Record<string, unknown>>({ type: 'element', name, kind, index }),
       between: async (a: string | [number, number, number], b: string | [number, number, number]) =>
         query<Record<string, unknown>>({ type: 'between', a, b }),
       checks: () => query<CheckResult[]>({ type: 'checks' }),

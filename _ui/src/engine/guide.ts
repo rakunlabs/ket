@@ -635,6 +635,11 @@ it changes, so every dimension can be an expression over parameters.
   boolean's tools; it refuses an order that breaks a dependency.
 - Selectors pick faces/edges by meaning (">Z" top, "|Z" vertical edges).
   Check them with list_faces / list_edges when unsure.
+- To change a size the user points at ("make this wall thicker", "this
+  hole 4 mm"): get_dimensions name lists every number the body is made
+  from with an id, measure_element reads a face or edge by index (hole
+  diameter, wall thickness), set_dimension id changes it (the parameter
+  when it is one). render dimensions: true draws the sizes on the image.
 - Make cutting tools overlap the material they cut by at least 0.5 mm on
   each open side, and avoid coplanar faces between tool and target.
 - Prefer one shell over many cuts for enclosures; add clearance (0.2-0.5 mm)

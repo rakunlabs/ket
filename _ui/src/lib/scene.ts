@@ -11,6 +11,7 @@ import type { BoardState } from '../engine/pcb/state'
 import { boardCopper, disposeCopper } from './board3d'
 import { isBoardBody } from '../engine/kernel/types'
 import type { RenderOptions } from '../engine/registry'
+import { drawDims, dropOverlaps, faceCamera, layoutDims } from './dim-draw'
 import type { PlacedModel } from './models'
 import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
 import { addSectionCaps, backdrop, placeCap, type QualityTier, sectionCaps, setTraceResolution, Studio, traceObject } from './studio'
@@ -767,6 +768,8 @@ export class Scene3D {
     this.placeBodies()
     this.fitStudio()
     if (this.gizmoTarget) this.inspect(this.gizmoTarget)
+    // A rebuilt body object dropped the marker with it.
+    if (this.element && this.elementMarker?.parent?.parent !== this.model) this.highlightElement(this.element)
     if (!this.framed && meshes.length) {
       // A hidden tab has no size yet: frame once it is laid out.
       if (this.canvas.clientWidth && this.canvas.clientHeight) this.frame()
@@ -837,6 +840,33 @@ export class Scene3D {
     const v = new THREE.Vector3(...p).project(this.camera)
     const r = this.canvas.getBoundingClientRect()
     return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height }
+  }
+
+  /** Like toScreen, but undefined behind the camera or on the cut-away side of the section. */
+  projectVisible(p: [number, number, number]): { x: number; y: number } | undefined {
+    const w = new THREE.Vector3(...p)
+    if (this.section && this.plane.distanceToPoint(w) < -1e-6) return undefined
+    const v = w.project(this.camera)
+    if (v.z < -1 || v.z > 1) return undefined
+    const r = this.canvas.getBoundingClientRect()
+    return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height }
+  }
+
+  /** Changes when what a world point projects to changes (camera, lens, canvas size, section). */
+  viewKey(): string {
+    this.camera.updateMatrixWorld()
+    const m = this.camera.matrixWorld.elements
+    const p = this.camera.projectionMatrix.elements
+    let k = `${this.canvas.clientWidth}x${this.canvas.clientHeight}|${this.section ? `${this.plane.normal.toArray()}:${this.plane.constant}` : ''}`
+    for (let i = 0; i < 16; i++) k += `,${m[i].toFixed(5)},${p[i].toFixed(5)}`
+    return k
+  }
+
+  /** World length that spans px screen pixels at a point (dimension offsets that read the same at any zoom). */
+  worldPerPixel(p: [number, number, number], px: number): number {
+    const d = this.camera.position.distanceTo(new THREE.Vector3(...p))
+    const h = this.canvas.clientHeight || 1
+    return ((2 * d * Math.tan((this.camera.fov * Math.PI) / 360)) / h) * px
   }
 
   /**
@@ -1065,6 +1095,100 @@ export class Scene3D {
     const s = snapPoints(m)
     this.snaps.set(name, s)
     return s
+  }
+
+  /**
+   * The B-rep edge under the cursor (within px screen pixels) of the body
+   * under it, by its index (as list_edges numbers them); undefined when the
+   * cursor is not near an edge of that body.
+   */
+  pickEdge(clientX: number, clientY: number, px = 7): { name: string; edge: number } | undefined {
+    const base = this.pick(clientX, clientY)
+    if (!base) return undefined
+    const m = this.meshes.find((x) => x.name === base.name)
+    if (!m?.edgeGroups.length) return undefined
+    // An edge behind the surface under the cursor (the far side of the body) is not the one clicked.
+    const depth = this.camera.position.distanceTo(new THREE.Vector3(...base.point))
+    const slack = Math.max(depth * 0.01, 0.05)
+    const wa = new THREE.Vector3()
+    const wb = new THREE.Vector3()
+    const r = this.canvas.getBoundingClientRect()
+    const mx = clientX - r.left
+    const my = clientY - r.top
+    const o = this.model.children.find((c) => c.userData.name === base.name)
+    o?.updateMatrixWorld()
+    const v = new THREE.Vector3()
+    const screen = (i: number) => {
+      v.set(m.edges[i * 3], m.edges[i * 3 + 1], m.edges[i * 3 + 2])
+      if (o) v.applyMatrix4(o.matrixWorld)
+      v.project(this.camera)
+      return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height, z: v.z }
+    }
+    let best: { edge: number; d: number } | undefined
+    for (let g = 0; g < m.edgeGroups.length / 2; g++) {
+      const start = m.edgeGroups[g * 2]
+      const count = m.edgeGroups[g * 2 + 1]
+      for (let i = start; i + 1 < start + count; i += 2) {
+        const a = screen(i)
+        const b = screen(i + 1)
+        if (a.z > 1 || b.z > 1) continue
+        const abx = b.x - a.x
+        const aby = b.y - a.y
+        const len2 = abx * abx + aby * aby || 1
+        const t = Math.max(0, Math.min(1, ((mx - a.x) * abx + (my - a.y) * aby) / len2))
+        const d = Math.hypot(a.x + abx * t - mx, a.y + aby * t - my)
+        if (d > px || (best && d >= best.d)) continue
+        wa.set(m.edges[i * 3], m.edges[i * 3 + 1], m.edges[i * 3 + 2])
+        wb.set(m.edges[i * 3 + 3], m.edges[i * 3 + 4], m.edges[i * 3 + 5])
+        if (o) {
+          wa.applyMatrix4(o.matrixWorld)
+          wb.applyMatrix4(o.matrixWorld)
+        }
+        if (this.camera.position.distanceTo(wa.lerp(wb, t)) > depth + slack) continue
+        best = { edge: g, d }
+      }
+    }
+    return best ? { name: base.name, edge: best.edge } : undefined
+  }
+
+  private elementMarker: THREE.Object3D | undefined
+  private element: { name: string; face?: number; edge?: number } | undefined
+
+  /** Highlights one face or edge of a body (the element being measured), or nothing. */
+  highlightElement(e: { name: string; face?: number; edge?: number } | undefined) {
+    this.element = e
+    if (this.elementMarker) {
+      this.elementMarker.parent?.remove(this.elementMarker)
+      disposeTree(this.elementMarker)
+      this.elementMarker = undefined
+    }
+    if (!e) return
+    const m = this.meshes.find((x) => x.name === e.name)
+    const o = this.model.children.find((c) => c.userData.name === e.name)
+    if (!m || !o) return
+    let marker: THREE.Object3D | undefined
+    if (e.face !== undefined && e.face * 2 < m.faceGroups.length) {
+      const start = m.faceGroups[e.face * 2]
+      const count = m.faceGroups[e.face * 2 + 1]
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.BufferAttribute(m.vertices, 3))
+      geo.setIndex(new THREE.BufferAttribute(m.triangles.slice(start, start + count), 1))
+      const mat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45, depthTest: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: this.clip })
+      marker = new THREE.Mesh(geo, mat)
+    } else if (e.edge !== undefined && e.edge * 2 < m.edgeGroups.length) {
+      const start = m.edgeGroups[e.edge * 2]
+      const count = m.edgeGroups[e.edge * 2 + 1]
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.BufferAttribute(m.edges.slice(start * 3, (start + count) * 3), 3))
+      marker = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false }))
+    }
+    if (!marker) return
+    marker.renderOrder = 9
+    // Display only: clicks go through it to the body, and AO and shadows leave it out.
+    marker.raycast = () => {}
+    marker.userData.noAO = true
+    o.add(marker)
+    this.elementMarker = marker
   }
 
   /** Marks the point the cursor would snap to (or nothing). */
@@ -1415,6 +1539,21 @@ export class Scene3D {
       ctx.fillStyle = '#444'
       ctx.fillText(opts.title ?? viewName + (opts.section ? ` · section ${opts.section.axis}=${opts.section.at}` : ''), 8, Math.round(size / 20))
       if (tags.length) drawTags(ctx, tags, cam, width, height, opts.section ? clip : undefined)
+      if (opts.dims?.length) {
+        const proj = (p: V3) => {
+          const w = new THREE.Vector3(...p)
+          if (opts.section && clip.distanceToPoint(w) < -1e-6) return undefined
+          const v = w.project(cam)
+          return v.z < -1 || v.z > 1 ? undefined : { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height }
+        }
+        const sizes = new Map<string, number>()
+        for (const o of group.children) {
+          const n = o.userData.name as string
+          if (n && !sizes.has(n)) sizes.set(n, boxOf(n).getSize(new THREE.Vector3()).length())
+        }
+        const k = Math.min(width, height) / 512
+        drawDims(ctx, dropOverlaps(layoutDims(opts.dims.map((l) => faceCamera(l, [cam.position.x, cam.position.y, cam.position.z])), proj, (l) => Math.max(2, (sizes.get(l.body) ?? radius) * 0.08)), 7 * Math.max(1, k), 17 * Math.max(1, k)), k)
+      }
       if (opts.charts?.length) drawChartStack(ctx, opts.charts, width, height, opts.chartCursor, opts.caption ? Math.max(40, Math.min(width, height) / 9) : 0)
       if (opts.caption) drawCaption(ctx, opts.caption, width, height)
       out.push(canvas)
