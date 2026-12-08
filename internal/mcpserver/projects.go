@@ -137,8 +137,30 @@ func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage
 	if was {
 		note = "Already open in a browser; commands can run on it now."
 	}
+	out := map[string]any{"ok": true, "id": p.ID, "project": p.Name, "note": note}
+	if act, err := t.store.BranchActivity(ctx, p.MainBranch); err == nil {
+		out["revision"] = act.Revision
+		if act.Last != nil {
+			out["last_change"] = map[string]any{"seq": act.Last.Seq, "by": t.displayName(p.ID, act.Last.Author), "cmd": act.Last.Cmd, "message": act.Last.Message, "at": act.Last.At}
+		}
+		if len(act.Contributors) > 1 {
+			names := []string{}
+			for _, c := range act.Contributors {
+				names = append(names, t.displayName(p.ID, c.Author))
+			}
+			out["contributors"] = names
+		}
+	}
+	if here := t.hub.Presence(p.ID); len(here) > 0 {
+		names := []string{}
+		for _, m := range here {
+			names = append(names, m.Name)
+		}
+		out["working_now"] = names
+		out["hint"] = "Others work on this project: get_presence and get_activity before changing it."
+	}
 
-	return jsonResult(map[string]any{"ok": true, "id": p.ID, "project": p.Name, "note": note})
+	return jsonResult(out)
 }
 
 // reload reloads the user's windows and waits until the projects that were
@@ -250,15 +272,41 @@ func (t *Tools) listProjects(ctx context.Context) (Result, error) {
 	}
 
 	type item struct {
-		ID      string `json:"id"`
-		Name    string `json:"name"`
-		Open    bool   `json:"open_in_browser"`
-		Changes int64  `json:"changes"`
-		Access  string `json:"access,omitempty"`
+		ID         string    `json:"id"`
+		Name       string    `json:"name"`
+		Open       bool      `json:"open_in_browser"`
+		Changes    int64     `json:"changes"`
+		Access     string    `json:"access,omitempty"`
+		LastChange string    `json:"last_change,omitempty"`
+		ChangedAt  time.Time `json:"changed_at,omitzero"`
+		WorkingNow []string  `json:"working_now,omitempty"`
+	}
+	ids := make([]string, 0, len(projects))
+	for _, p := range projects {
+		ids = append(ids, p.ID)
+	}
+	last, err := t.store.LastChanges(ctx, ids)
+	if err != nil {
+		return Result{}, err
 	}
 	out := make([]item, 0, len(projects))
 	for _, p := range projects {
-		out = append(out, item{ID: p.ID, Name: p.Name, Open: t.hub.Sessions(p.ID) > 0, Changes: p.Head, Access: p.Access})
+		it := item{ID: p.ID, Name: p.Name, Open: t.hub.Sessions(p.ID) > 0, Changes: p.Head, Access: p.Access}
+		if l, ok := last[p.ID]; ok {
+			msg := l.Message
+			if msg == "" {
+				msg = l.Cmd
+			}
+			if r := []rune(msg); len(r) > 80 {
+				msg = string(r[:80]) + "…"
+			}
+			it.LastChange = fmt.Sprintf("#%d by %s: %s", l.Seq, t.displayName(p.ID, l.Author), msg)
+			it.ChangedAt = l.At
+		}
+		for _, m := range t.hub.Presence(p.ID) {
+			it.WorkingNow = append(it.WorkingNow, m.Name)
+		}
+		out = append(out, it)
 	}
 
 	return jsonResult(out)

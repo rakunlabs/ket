@@ -62,10 +62,36 @@
     }
   }
 
-  function author(a: string) {
-    if (a.startsWith('ai:')) return 'AI'
-    if (a.startsWith('mcp')) return 'MCP'
-    return 'you'
+  const author = (a: string) => session.nameOf(a)
+
+  /** History filtered to one author ('' = everyone). */
+  let who = $state('')
+  /** Who changed the design: each author's number of changes and the time of their last one. */
+  const contributors = $derived.by(() => {
+    const m = new Map<string, { author: string; changes: number; last: string }>()
+    for (const e of session.log) {
+      const c = m.get(e.author) ?? { author: e.author, changes: 0, last: e.at }
+      c.changes++
+      if (e.at > c.last) c.last = e.at
+      m.set(e.author, c)
+    }
+    return [...m.values()].sort((a, b) => b.last.localeCompare(a.last))
+  })
+  const shownLog = $derived([...session.log].reverse().filter((e) => !who || e.author === who))
+  const lastEntry = $derived(session.log.at(-1))
+
+  let clock = $state(Date.now())
+  $effect(() => {
+    const t = setInterval(() => (clock = Date.now()), 30_000)
+    return () => clearInterval(t)
+  })
+  function ago(iso: string) {
+    const s = Math.max(0, (clock - new Date(iso).getTime()) / 1000)
+    if (s < 60) return 'just now'
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+    if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`
+    return new Date(iso).toLocaleDateString()
   }
 </script>
 
@@ -265,13 +291,41 @@
     {:else if tab === 'problems'}
       <ProblemsPanel {session} {onrepair} />
     {:else}
+      {#if lastEntry}
+        <div class="border-b border-line px-3 py-2 text-xs text-ink-2">
+          Last change <b class="text-ink">{ago(lastEntry.at)}</b> by <b class="text-ink">{author(lastEntry.author)}</b>
+          <span class="text-ink-3" title={new Date(lastEntry.at).toLocaleString()}>· #{lastEntry.seq}</span>
+        </div>
+      {/if}
+      {#if contributors.length > 1}
+        <div class="panel-title">Changed by</div>
+        <ul class="px-1.5 pb-1.5">
+          {#each contributors as c (c.author)}
+            <li>
+              <button class={['flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-xs', who === c.author ? 'bg-sel text-sel-ink' : 'hover:bg-hover']} title={`Show only ${author(c.author)}'s changes`} onclick={() => (who = who === c.author ? '' : c.author)}>
+                <span class="min-w-0 flex-1 truncate font-medium">{author(c.author)}</span>
+                <span class="num font-mono text-[11px] text-ink-3">{c.changes}</span>
+                <span class="w-20 shrink-0 text-right text-[11px] text-ink-3" title={new Date(c.last).toLocaleString()}>{ago(c.last)}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if who}
+        <div class="flex items-center gap-2 px-3 py-1 text-[11px] text-ink-2">
+          Only {author(who)}'s changes <button class="text-link hover:underline" onclick={() => (who = '')}>show all</button>
+        </div>
+      {/if}
       <ul class="py-1">
-        {#each [...session.log].reverse() as e (e.seq)}
+        {#each shownLog as e (e.seq)}
           <li class="flex gap-2 px-3 py-1.5">
             <span class="num w-6 shrink-0 text-right font-mono text-[11px] text-ink-3">{e.seq}</span>
             <div class="min-w-0">
               <div class="break-words">{e.summary}</div>
-              <div class="text-[11px] text-ink-3">{author(e.author)} · {e.cmd}</div>
+              <div class="text-[11px] text-ink-3">
+                <button class="hover:underline" title={`Show only ${author(e.author)}'s changes`} onclick={() => (who = e.author)}>{author(e.author)}</button>
+                · {e.cmd} · <time datetime={e.at} title={new Date(e.at).toLocaleString()}>{ago(e.at)}</time>
+              </div>
             </div>
           </li>
         {:else}

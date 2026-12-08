@@ -4,6 +4,10 @@
 // and WebGL contexts at most MAX_LIVE tabs are live: opening another puts
 // the least recently used one to sleep (it stays in the bar).
 //
+// A proposal (a branch an agent works on) gets a tab of its own next to
+// its project's, so the agent works there while the design stays open:
+// its key is "<project>@<branch>".
+//
 // The list is kept per browser tab (sessionStorage), so a reload keeps it
 // and two windows do not fight over it.
 
@@ -12,18 +16,28 @@ import { router } from './router.svelte'
 const KEY = 'ket.tabs'
 export const MAX_LIVE = 6
 
+export function tabKey(project: string, branch?: string) {
+  return branch ? `${project}@${branch}` : project
+}
+
 export class Tab {
   name = $state('')
   live = $state(false)
   /** An agent is working in the tab right now. */
   agent = $state(false)
   used = 0
+  readonly project: string
+  readonly branch: string | undefined
 
   constructor(
+    /** The tab's key: the project id, or "<project>@<branch>" for a proposal. */
     readonly id: string,
     name = '',
   ) {
     this.name = name
+    const [project, branch] = id.split('@')
+    this.project = project
+    this.branch = branch || undefined
   }
 }
 
@@ -41,13 +55,17 @@ class Tabs {
     return this.list.find((t) => t.id === id)
   }
 
-  /** Opens a project in a tab (or finds its tab) and makes it live;
-   *  activate shows it. */
+  /** Opens a project (or a proposal of it) in a tab, or finds its tab, and
+   *  makes it live; activate shows it. A proposal's tab goes right after
+   *  its project's. */
   open(id: string, name = '', activate = true): Tab {
     let tab = this.get(id)
     if (!tab) {
       tab = new Tab(id, name)
-      this.list.push(tab)
+      const project = tab.project
+      const after = tab.branch ? this.list.reduce((last, t, i) => (t.project === project ? i : last), -1) : -1
+      if (after >= 0) this.list.splice(after + 1, 0, tab)
+      else this.list.push(tab)
       tab = this.get(id)!
     } else if (name) {
       tab.name = name
@@ -77,12 +95,20 @@ class Tabs {
     const i = this.list.findIndex((t) => t.id === id)
     if (i < 0) return
     const wasActive = this.active?.id === id
+    const closed = this.list[i]
     this.list.splice(i, 1)
     this.save()
     if (wasActive) {
-      const next = this.list[i] ?? this.list[i - 1]
+      // A proposal's tab hands over to its project's tab.
+      const next = (closed.branch && this.list.find((t) => t.id === closed.project)) || this.list[i] || this.list[i - 1]
       router.go(next ? `/p/${next.id}` : '/')
     }
+  }
+
+  /** Closes every tab of a project (its proposals too). */
+  closeProject(project: string) {
+    for (const t of this.list.filter((t) => t.project === project && t.branch)) this.close(t.id)
+    this.close(project)
   }
 
   rename(id: string, name: string) {

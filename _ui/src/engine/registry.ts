@@ -191,6 +191,8 @@ export interface Ctx {
   doc: Doc
   /** Applied, prepared operations at the current head, without user/server metadata. */
   projectOps?: Op[]
+  /** Who made each applied operation and when (same order as projectOps). */
+  projectLog?: { author: string; name?: string; at: string; message?: string }[]
   /** The document is the last good prefix, not the full stored history. */
   recovery?: ReplayFailure
   focus?(target: FocusTarget): void
@@ -198,7 +200,7 @@ export interface Ctx {
   kernelFor?(doc: Doc): KernelAPI
   revision?: number
   /** Interrupts only the local executor; saved operations are never undone. */
-  interrupt?(): Promise<BuildResult | undefined>
+  interrupt?(): Promise<BuildResult | { cancelled: number; kept: string } | undefined>
   kernel: KernelAPI
   /** Renders views of the current model; only in the browser. */
   render?(opts: RenderOptions): Promise<{ images: { mime: string; data: string }[]; views: string[] }>

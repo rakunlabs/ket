@@ -82,3 +82,22 @@ func TestLevels(t *testing.T) {
 		t.Errorf("no auth: %s", l)
 	}
 }
+
+// Web and MCP name a person the same way, so they own their agents' changes.
+func TestAuthorName(t *testing.T) {
+	if AuthorName(nil) != "" {
+		t.Fatal("no identity, no name")
+	}
+	for _, c := range []struct {
+		id   identity.Identity
+		want string
+	}{
+		{identity.Identity{Subject: "s1", Name: "Ana B", Claims: map[string]any{"username": "ana"}}, "ana"},
+		{identity.Identity{Subject: "s1", Name: "Ana B"}, "Ana B"},
+		{identity.Identity{Subject: "s1"}, "s1"},
+	} {
+		if got := AuthorName(&c.id); got != c.want {
+			t.Errorf("AuthorName(%+v) = %q, want %q", c.id, got, c.want)
+		}
+	}
+}

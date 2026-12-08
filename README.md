@@ -208,8 +208,27 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
 - **Loft and sweep**: blend between sections; sweep a profile along a path
   with rounded bends.
 - **Proposals**: the agent (chat "propose", or `start_proposal` over MCP)
-  works on a branch; the browser follows it, shows the changes against the
-  current design and accepts (merges) or rejects it.
+  works on a branch that opens in its own tab, so the design stays open in
+  the project's tab. The proposal tab shows the changes against the current
+  design and accepts or rejects it; a proposal made on an older design is
+  replayed on top of the current one (checked to still apply first).
+- **Working together**: several people and agents on one project. The Team
+  panel shows who is here (people with what they have selected, agents with
+  their name, status and work), notes (to everyone or one, about objects,
+  with replies) and claims. Agents: `get_presence`, `set_status`,
+  `add_note`/`get_notes`/`resolve_note`, `claim`/`release` (another agent's
+  change to a claimed object is refused), `get_activity` (who changed it
+  and when), `expect_revision` on any change,
+  and a line in each tool answer with what others changed and wrote since
+  the last call. Undo takes back only your own (or your agents') last
+  change unless you confirm; a conflicting edit is re-applied on top when
+  it does not depend on the old design; `cancel_operation` stops only the
+  caller's commands; an agent's commands run in its own person's tab.
+- **Who changed what**: the History tab shows the last change (who, when),
+  the people and agents who changed the design with their number of
+  changes (click one to see only theirs), and each change with its author
+  and time. The project list shows the last change and who is working on
+  each project now.
 - **Accounts** (ada Auth Kit, always on): login page, first-run sign-up of
   the administrator, users and roles (admin, editor, viewer), MCP over OAuth
   2.1 or personal tokens, op log authors per user. Login sessions live in

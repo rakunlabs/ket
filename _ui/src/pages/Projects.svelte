@@ -114,11 +114,23 @@
     confirmDelete = undefined
     try {
       await api.deleteProject(p.id)
-      tabs.close(p.id)
+      tabs.closeProject(p.id)
       await load()
     } catch (e) {
       error = (e as Error).message
     }
+  }
+
+  /** How an author shows in the list: a person's name, an agent, the assistant. */
+  function by(author: string) {
+    const me = account.me?.username
+    if (me && (author === `user:${me}`)) return 'you'
+    if (author.startsWith('user:')) return author.slice(5)
+    if (author === 'user') return 'you'
+    const at = author.lastIndexOf('@')
+    const kind = author.startsWith('ai:') ? 'assistant' : 'agent'
+    if (at > 0 && author.slice(at + 1) === me) return `your ${kind}`
+    return at > 0 ? `${kind} of ${author.slice(at + 1)}` : kind
   }
 
   function ago(iso: string) {
@@ -268,10 +280,16 @@
                       {#if p.sessions > 0}<span class="badge ok">open</span>{/if}
                     </span>
                     {#if p.description}<span class="block truncate text-xs text-ink-3">{p.description}</span>{/if}
+                    {#if p.last_change || p.here?.length}
+                      <span class="block truncate text-[11px] text-ink-3">
+                        {#if p.last_change}last change by <b class="font-medium text-ink-2">{by(p.last_change.author)}</b>: {p.last_change.message || p.last_change.cmd}{/if}
+                        {#if p.here?.length}<span class="text-ok"> · now: {p.here.join(', ')}</span>{/if}
+                      </span>
+                    {/if}
                   </span>
                 </a>
                 <span class="num pr-3 text-right text-ink-2 max-sm:hidden">{p.head}</span>
-                <time class="num pr-3 text-right text-ink-2 max-sm:hidden" datetime={p.updated_at} title={new Date(p.updated_at).toLocaleString()}>{ago(p.updated_at)}</time>
+                <time class="num pr-3 text-right text-ink-2 max-sm:hidden" datetime={p.last_change?.at ?? p.updated_at} title={`${new Date(p.last_change?.at ?? p.updated_at).toLocaleString()}${p.last_change ? ` by ${by(p.last_change.author)}` : ''}`}>{ago(p.last_change?.at ?? p.updated_at)}</time>
                 <span class="flex justify-end pr-1.5">
                   {#if p.access === 'owner' && account.can('projects:write')}
                     <button

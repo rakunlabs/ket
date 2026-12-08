@@ -2,11 +2,11 @@
 // close project tabs through it (open_project, close_project over MCP).
 
 import { base } from './api'
-import { tabs } from './tabs.svelte'
+import { tabKey, tabs } from './tabs.svelte'
 
 type Frame =
   | { t: 'hello'; client: string; build?: string }
-  | { t: 'open'; project: string; name?: string; activate?: boolean }
+  | { t: 'open'; project: string; name?: string; activate?: boolean; branch?: string }
   | { t: 'close'; project: string }
   | { t: 'reload' }
   | { t: 'pong' }
@@ -62,10 +62,10 @@ class AppLink {
         location.reload()
         break
       case 'open':
-        tabs.open(f.project, f.name, f.activate !== false)
+        tabs.open(tabKey(f.project, f.branch), f.branch ? '' : f.name, f.activate !== false)
         break
       case 'close':
-        tabs.close(f.project)
+        tabs.closeProject(f.project)
         break
     }
   }

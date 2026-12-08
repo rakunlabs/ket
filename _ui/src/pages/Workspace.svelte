@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bot, ChevronLeft, Download, Focus, Redo2, Undo2, Upload } from '@lucide/svelte'
+  import { Bot, ChevronLeft, Download, Focus, GitBranch, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
   import { onDestroy, onMount, untrack } from 'svelte'
 
   import Chat from '../components/Chat.svelte'
@@ -7,6 +7,7 @@
   import Logo from '../components/Logo.svelte'
   import ThemeToggle from '../components/ThemeToggle.svelte'
   import ProposalBar from '../components/ProposalBar.svelte'
+  import TeamPanel from '../components/TeamPanel.svelte'
   import ShareDialog from '../components/ShareDialog.svelte'
   import ImportModel from '../components/ImportModel.svelte'
   import ExportModel from '../components/ExportModel.svelte'
@@ -17,7 +18,7 @@
   import Viewport from '../components/Viewport.svelte'
   import { api, type Project, type ProviderInfo, type TemplateInfo } from '../lib/api'
   import { ProjectAccess, provideAccess } from '../lib/access.svelte'
-  import { Session } from '../lib/session.svelte'
+  import { NotYoursError, Session } from '../lib/session.svelte'
   import { type Tab, tabs } from '../lib/tabs.svelte'
   import { toasts } from '../lib/toasts'
   import type { DesignProblem } from '../engine/problems'
@@ -26,8 +27,9 @@
 
   // App keys this component by tab, so the project never changes here.
   // svelte-ignore state_referenced_locally
-  const projectID = tab.id
-  const session = new Session(projectID)
+  const projectID = tab.project
+  // svelte-ignore state_referenced_locally
+  const session = new Session(projectID, tab.branch)
   const access = new ProjectAccess()
   provideAccess(access)
   let project = $state<Project>()
@@ -35,6 +37,8 @@
   // The assistant panel starts closed; the choice is kept per browser.
   const CHAT_KEY = 'ket.chat'
   let showChat = $state(chatOpen())
+  let showTeam = $state(false)
+  const others = $derived(session.people.filter((p) => !session.isMe(p.id)).length + session.agents.length)
 
   function chatOpen(): boolean {
     try {
@@ -80,7 +84,7 @@
     try {
       project = await api.project(projectID)
       access.access = project.access
-      tabs.rename(projectID, project.name)
+      if (!tab.branch) tabs.rename(tab.id, project.name)
       if (account.can('ai:use')) providers = await api.providers().catch(() => [])
       await session.open()
     } catch (e) {
@@ -95,8 +99,47 @@
 
   $effect(() => {
     session.visible = visible
-    if (visible) document.title = `${project?.name || tab.name || 'Project'} · Ket`
+    if (visible) document.title = `${session.proposal ? `${session.proposal.name} · ` : ''}${project?.name || tab.name || 'Project'} · Ket`
   })
+
+  // A proposal tab is named after its proposal, and closes once it is accepted or rejected.
+  $effect(() => {
+    if (tab.branch && session.proposal) tabs.rename(tab.id, `${session.proposal.name}`)
+  })
+  $effect(() => {
+    const ended = session.ended
+    if (!ended || !tab.branch) return
+    untrack(() => {
+      toasts.show(ended === 'accepted' ? 'Proposal accepted into the design.' : 'Proposal closed.')
+      tabs.close(tab.id)
+    })
+  })
+
+  // The others see what this tab has selected and which view it shows.
+  $effect(() => {
+    const selected = session.selected
+    const view = mode
+    if (session.connected) untrack(() => session.announce(selected, view))
+  })
+
+  async function undoRedo(redo: boolean) {
+    try {
+      await (redo ? session.redo() : session.undo())
+    } catch (e) {
+      if (!(e instanceof NotYoursError)) {
+        if (!/nothing to/.test((e as Error).message)) toasts.show((e as Error).message, 'error')
+        return
+      }
+      const who = session.nameOf(e.op.author)
+      const what = e.op.message || e.op.cmd
+      if (!confirm(`The last change (#${e.op.seq}: ${what}) was made by ${who}, not you.\n\n${redo ? 'Redo' : 'Undo'} it anyway?`)) return
+      try {
+        await (redo ? session.redo(true) : session.undo(true))
+      } catch (err) {
+        toasts.show((err as Error).message, 'error')
+      }
+    }
+  }
 
   function onKey(e: KeyboardEvent) {
     if (!visible) return
@@ -104,11 +147,11 @@
     if (t.closest('input, textarea, select, [contenteditable], [data-toast-region], [data-board-tools]')) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault()
-      if (e.shiftKey) session.redo()
-      else if (!session.undoView?.()) session.undo()
+      if (e.shiftKey) void undoRedo(true)
+      else if (!session.undoView?.()) void undoRedo(false)
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
       e.preventDefault()
-      session.redo()
+      void undoRedo(true)
     } else if (e.key === 'f') {
       if (mode === 'pcb') boardView?.frame()
       else if (mode === 'sch') schView?.frame()
@@ -232,6 +275,7 @@
       <a class="btn btn-ghost shrink-0 px-1.5 text-ink" href="#/" title="All projects" aria-label="All projects"><ChevronLeft size={16} /></a>
       <span class="shrink-0"><Logo size={20} /></span>
       <span class="min-w-0 shrink truncate font-semibold">{project?.name ?? '…'}</span>
+      {#if tab.branch}<span class="badge accent shrink-0"><GitBranch size={11} />proposal</span>{/if}
       <span class="badge shrink-0" title={session.connected ? 'Connected: changes sync live' : 'Reconnecting…'}>
         <span class={['sq', session.connected ? 'ok live' : 'idle']}></span>{session.connected ? 'live' : 'offline'}
       </span>
@@ -240,17 +284,22 @@
       {#if session.building}<span class="badge shrink-0"><span class="sq idle live"></span>building</span>{/if}
       {#if activityFresh && session.activity}
         <span class="badge accent min-w-0 shrink overflow-hidden" title={session.activity.text}>
-          <Bot size={11} class="shrink-0" /><span class="min-w-0 truncate">{session.activity.author.startsWith('mcp') ? 'MCP' : 'AI'}: {session.activity.text}</span>
+          <Bot size={11} class="shrink-0" /><span class="min-w-0 truncate">{session.activity.name || (session.activity.author.startsWith('mcp') ? 'MCP' : 'AI')}: {session.activity.text}</span>
         </span>
       {/if}
     </div>
 
     <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
-      <button class="btn btn-ghost px-1.5" title="Undo (Ctrl+Z)" disabled={session.head === 0} onclick={() => session.undo()}>
+      <button class="btn btn-ghost px-1.5" title={session.lastChangeMine ? 'Undo (Ctrl+Z)' : 'Undo (Ctrl+Z): the last change is someone else\'s, you will be asked'} disabled={session.head === 0} onclick={() => undoRedo(false)}>
         <Undo2 size={15} />
       </button>
-      <button class="btn btn-ghost px-1.5" title="Redo (Ctrl+Shift+Z)" disabled={session.head >= session.top} onclick={() => session.redo()}>
+      <button class="btn btn-ghost px-1.5" title="Redo (Ctrl+Shift+Z)" disabled={session.head >= session.top} onclick={() => undoRedo(true)}>
         <Redo2 size={15} />
+      </button>
+      <button class={['btn btn-ghost relative px-1.5', showTeam && 'on']} aria-pressed={showTeam} title="Team: who is here, notes and claims" onclick={() => { showTeam = !showTeam; if (showTeam) session.unreadNotes = 0 }}>
+        <Users size={15} />
+        {#if others}<span class="num text-[11px]">{others}</span>{/if}
+        {#if session.unreadNotes}<span class="absolute -top-0.5 -right-0.5 grid size-3.5 place-items-center rounded-full bg-cta text-[9px] text-white">{session.unreadNotes}</span>{/if}
       </button>
       <span class="mx-1 h-5 w-px bg-line-strong"></span>
       <div class="seg" role="radiogroup" aria-label="View">
@@ -314,7 +363,7 @@
           <Bot size={14} /> Assistant
         </button>
       {/if}
-      {#if session.building}<button class="btn text-xs" onclick={() => session.run('cancel_operation', {}).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
+      {#if session.building}<button class="btn text-xs" onclick={() => session.run('cancel_operation', {}, session.me).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
       {#if project}<ShareDialog {project} />{/if}
       <ThemeToggle />
       <AccountMenu />
@@ -325,7 +374,7 @@
   {#if session.recovery}
     <div class="note danger mx-2 my-1 items-center text-xs" role="alert">
       <span class="min-w-0 flex-1">Recovery required at operation {session.recovery.seq}: {session.recovery.error}. Showing the last working design (operation {session.recovery.last_good_seq}); editing and exports are blocked. Reload a compatible build or undo to that operation. Stored history is preserved.</span>
-      <button class="btn shrink-0 text-xs" disabled={!access.canEdit || session.head === 0} onclick={() => session.undo()}>Undo last change</button>
+      <button class="btn shrink-0 text-xs" disabled={!access.canEdit || session.head === 0} onclick={() => session.undo(true).catch((e) => toasts.show((e as Error).message, 'error'))}>Undo last change</button>
     </div>
   {/if}
   <input bind:this={projectInput} class="hidden" type="file" accept=".ket,application/json" onchange={openProjectFile} aria-label="Import Ket project file" />
@@ -341,6 +390,9 @@
         <div class={['absolute inset-0', mode !== 'pcb' && 'invisible']}><BoardView bind:this={boardView} {session} active={mode === 'pcb'} /></div>
         <div class={['absolute inset-0', mode !== 'sch' && 'invisible']}><SchematicView bind:this={schView} {session} /></div>
       </main>
+      {#if showTeam}
+        <TeamPanel {session} {projectID} canEdit={access.canEdit} onclose={() => (showTeam = false)} />
+      {/if}
       {#if showChat && canChat}
         <Chat {session} {projectID} {providers} />
       {/if}

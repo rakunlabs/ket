@@ -187,7 +187,12 @@ func TestSlowSessionDoesNotBlockOthers(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		fast.mu.Lock()
-		n := len(fast.frames)
+		n := 0
+		for _, f := range fast.frames {
+			if f["t"] == "op" {
+				n++
+			}
+		}
 		fast.mu.Unlock()
 		if n == 20 {
 			break

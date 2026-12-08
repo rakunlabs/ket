@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Check, GitBranch, X } from '@lucide/svelte'
+  import { Check, ExternalLink, GitBranch, X } from '@lucide/svelte'
 
   import { diffDocs } from '../engine/diff'
   import type { Session } from '../lib/session.svelte'
+  import { tabKey, tabs } from '../lib/tabs.svelte'
 
   let { session }: { session: Session } = $props()
 
@@ -23,29 +24,28 @@
       busy = false
     }
   }
+
+  const askRebase = (others: number, mine: number) =>
+    confirm(`The design changed since this proposal was made (${others} change${others === 1 ? '' : 's'} by others).\n\nPut the proposal's ${mine} change${mine === 1 ? '' : 's'} on top of the current design? They are checked to still apply first.`)
 </script>
 
-{#if session.proposal}
+{#if session.branch && session.proposal}
   <div class="hatched relative z-10 flex items-center gap-2 border-b border-sel-line bg-sel px-3 py-1.5 text-[13px] text-sel-ink">
     <GitBranch size={14} class="shrink-0" />
     <span class="font-medium">Proposal</span>
     <span class="truncate">{session.proposal.name}</span>
-    {#if session.branch}
-      <button class="underline-offset-2 hover:underline" onclick={() => (open = !open)}>
-        {changes.length} change{changes.length === 1 ? '' : 's'}
-      </button>
-      <button class="hover:underline" onclick={() => session.switchBranch(undefined)}>view current design</button>
-    {:else}
-      <button class="underline-offset-2 hover:underline" onclick={() => session.switchBranch(session.proposal!.id)}>review</button>
-    {/if}
+    <button class="underline-offset-2 hover:underline" onclick={() => (open = !open)}>
+      {changes.length} change{changes.length === 1 ? '' : 's'}
+    </button>
+    <a class="hover:underline" href={`#/p/${session.projectID}`}>view current design</a>
     {#if error}<span class="truncate text-danger">{error}</span>{/if}
     <span class="ml-auto"></span>
     <button class="btn btn-danger bg-surface" disabled={busy} onclick={() => act(() => session.reject())}><X size={13} /> Reject</button>
-    <button class="btn btn-primary" disabled={busy || !session.branch} onclick={() => act(() => session.accept())} title={session.branch ? '' : 'Open the proposal to accept it'}>
+    <button class="btn btn-primary" disabled={busy} onclick={() => act(() => session.accept(askRebase))}>
       <Check size={13} /> Accept
     </button>
 
-    {#if open && session.branch}
+    {#if open}
       <div class="absolute top-full left-3 mt-1 max-h-80 w-[420px] overflow-y-auto pop p-2 text-ink">
         {#each changes as c, i (i)}
           <div class="flex gap-2 py-0.5 text-xs">
@@ -58,5 +58,15 @@
         {/each}
       </div>
     {/if}
+  </div>
+{:else if !session.branch && session.proposals.length}
+  <div class="hatched relative z-10 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-sel-line bg-sel px-3 py-1.5 text-[13px] text-sel-ink">
+    <GitBranch size={14} class="shrink-0" />
+    <span class="font-medium">{session.proposals.length === 1 ? 'Proposal' : `${session.proposals.length} proposals`}</span>
+    {#each session.proposals as p (p.id)}
+      <button class="flex min-w-0 items-center gap-1 underline-offset-2 hover:underline" title="Open it in its own tab to review, accept or reject" onclick={() => tabs.open(tabKey(session.projectID, p.id), p.name)}>
+        <span class="truncate">{p.name}</span>{#if p.by}<span class="text-ink-2">by {p.by}</span>{/if}<ExternalLink size={12} class="shrink-0" />
+      </button>
+    {/each}
   </div>
 {/if}

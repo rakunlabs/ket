@@ -66,7 +66,8 @@ func run(ctx context.Context) error {
 	})
 	ag := agent.New(set, tools, st)
 	ag.OnBranch = func(ctx context.Context, projectID string, b *store.Branch) {
-		h.Notify(ctx, projectID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name})
+		h.Notify(ctx, projectID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name, "by": "assistant"})
+		tools.OpenProposal(ctx, projectID, b)
 	}
 
 	ui, err := server.UI()

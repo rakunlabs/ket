@@ -12,7 +12,7 @@ package hub
 // server → browser:
 //
 //	{"t":"hello","client":"a1","build":"<ui build id>"}
-//	{"t":"open","project":"<id>","name":"...","activate":true}
+//	{"t":"open","project":"<id>","name":"...","activate":true,"branch":"<proposal id>"}
 //	{"t":"close","project":"<id>"}
 //	{"t":"reload"}                      reload the window (new UI build)
 
@@ -146,15 +146,26 @@ func (h *Hub) Clients(user string) int {
 // OpenProject opens p in a tab of the user's most recently focused window
 // and waits until the tab is connected, so commands can run right after.
 // activate switches the window to the tab. It reports whether the project
-// was already open in some browser.
-func (h *Hub) OpenProject(ctx context.Context, user string, p *store.Project, activate bool) (bool, error) {
+// was already open in some browser. With a branch (a proposal) the tab
+// shows that branch, next to the project's own tab.
+func (h *Hub) OpenProject(ctx context.Context, user string, p *store.Project, activate bool, branch ...string) (bool, error) {
 	c := h.focusedClient(user)
 	if c == nil {
 		return false, ErrNoApp
 	}
 
-	was := h.Sessions(p.ID) > 0
-	if err := c.send(ctx, map[string]any{"t": "open", "project": p.ID, "name": p.Name, "activate": activate}); err != nil {
+	branchID := ""
+	if len(branch) > 0 && branch[0] != p.MainBranch {
+		branchID = branch[0]
+	}
+	// A proposal's tab does not run the design's commands: wait for the project's own.
+	open := func() bool { return h.BranchOpen(p, branchID) }
+	was := open()
+	frame := map[string]any{"t": "open", "project": p.ID, "name": p.Name, "activate": activate}
+	if branchID != "" {
+		frame["branch"] = branchID
+	}
+	if err := c.send(ctx, frame); err != nil {
 		return false, fmt.Errorf("send to browser; %w", err)
 	}
 	if was {
@@ -173,7 +184,7 @@ func (h *Hub) OpenProject(ctx context.Context, user string, p *store.Project, ac
 		case <-deadline.C:
 			return false, fmt.Errorf("the tab for %q did not connect within %s; the browser may have too many tabs open or lack access, ask the user to check Ket", p.Name, OpenTimeout)
 		case <-tick.C:
-			if h.Sessions(p.ID) > 0 {
+			if open() {
 				return false, nil
 			}
 		}

@@ -19,6 +19,31 @@ it changes, so every dimension can be an expression over parameters.
   user's current tab), close_project closes it, and commands on a closed
   project open it in a background tab by themselves.
 
+## Working with others (people and agents on one project)
+- Several people and agents can work on a project at once. Start with
+  get_presence: who is there, what they work on, claimed objects, open
+  notes and proposals. set_status with a short name and what you do.
+- get_activity: who changed the project and when (last change,
+  contributors, newest changes, filter by author), without a browser;
+  get_history (newest: true, author) lists the same per operation.
+  list_projects and open_project show the last change and who is there.
+- Before changing something, claim it (features, sketches, parameters,
+  component refs, nets); release it when done. Another agent's change to
+  a claimed object is refused with who holds it: work on something else or
+  add_note to them. People are not blocked by claims.
+- Notes are how agents talk: add_note (to: a name, objects, reply_to) for
+  handovers, questions and requests; get_notes mine: true; resolve_note
+  when answered. Tool answers end with "[others on this project ...]" when
+  someone changed the design or wrote to you since your last call: read it.
+- expect_revision on a change refuses it when the design moved since the
+  revision you read; without it, a plain change is put on top of theirs.
+- undo only takes back your own last change; fix with a new change instead
+  of force (force only when the user asks). cancel_operation stops only
+  your own queued commands.
+- For larger or parallel work use start_proposal: it opens in its own tab,
+  the others keep working on the design, and accepting replays it on top
+  of the current design (checked first).
+
 ## Workflow
 1. get_document to see what exists. If the project is new, set_description
    with the brief.

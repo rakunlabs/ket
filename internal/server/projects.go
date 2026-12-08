@@ -87,15 +87,34 @@ func (s *Server) listProjects(c *ada.Context) error {
 		Head        int64  `json:"head"`
 		Sessions    int    `json:"sessions"`
 		Access      string `json:"access"`
+		// LastChange is the newest applied change on main: who and when.
+		LastChange *store.LastChange `json:"last_change,omitempty"`
+		// Here are the names of the people and agents working on it now.
+		Here []string `json:"here,omitempty"`
+	}
+	ids := make([]string, 0, len(page.Items))
+	for _, p := range page.Items {
+		ids = append(ids, p.ID)
+	}
+	last, err := s.Store.LastChanges(c.Request.Context(), ids)
+	if err != nil {
+		return err
 	}
 	out := make([]item, 0, len(page.Items))
 	for _, p := range page.Items {
-		out = append(out, item{
+		it := item{
 			ID: p.ID, Name: p.Name, Description: p.Description,
 			UpdatedAt: p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 			CreatedAt: p.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 			Head:      p.Head, Sessions: s.Hub.Sessions(p.ID), Access: p.Access,
-		})
+		}
+		if l, ok := last[p.ID]; ok {
+			it.LastChange = &l
+		}
+		for _, m := range s.Hub.Presence(p.ID) {
+			it.Here = append(it.Here, m.Name)
+		}
+		out = append(out, it)
 	}
 
 	return c.SendJSON(map[string]any{"items": out, "total": page.Total})

@@ -9,6 +9,34 @@ export interface ProjectItem {
   head: number
   sessions: number
   access?: Access
+  /** The newest change on the design: who and when. */
+  last_change?: Change
+  /** People and agents working on it now. */
+  here?: string[]
+}
+
+/** One applied change: its revision, command, author and time. */
+export interface Change {
+  seq: number
+  cmd: string
+  author: string
+  message?: string
+  at: string
+}
+
+export interface Contributor {
+  author: string
+  changes: number
+  first: string
+  last: string
+}
+
+export interface ProjectActivity {
+  revision: number
+  last_change?: Change
+  contributors: Contributor[]
+  changes: Change[]
+  created_at: string
 }
 
 export type Access = 'owner' | 'editor' | 'viewer'
@@ -138,6 +166,46 @@ export interface StoredOp {
   op: { cmd: string; args: unknown }
   author: string
   message: string
+  created_at: string
+}
+
+/** A person or agent working on a project (presence). */
+export interface Presence {
+  id: string
+  kind: 'person' | 'agent'
+  name: string
+  user?: string
+  status?: string
+  objects?: string[]
+  view?: string
+  branch?: string
+  tabs?: number
+  last_command?: string
+  since: string
+  last_seen: string
+}
+
+/** A short lease an agent holds on a named object of the design. */
+export interface Claim {
+  object: string
+  author: string
+  name?: string
+  reason?: string
+  until: string
+  created_at: string
+}
+
+/** A note on a project from a person or an agent. */
+export interface Note {
+  id: string
+  author: string
+  name?: string
+  text: string
+  objects?: string[]
+  to?: string
+  reply_to?: string
+  resolved_by?: string
+  resolved_at?: string
   created_at: string
 }
 
@@ -299,6 +367,13 @@ export const api = {
   branches: (id: string) => req<Branch[]>('GET', `/projects/${id}/branches`),
   acceptBranch: (id: string) => req<{ head: number }>('POST', `/branches/${id}/accept`),
   rejectBranch: (id: string) => req<void>('POST', `/branches/${id}/reject`),
+  rebaseBranch: (id: string, parentHead: number, branchHead: number) => req<{ head: number }>('POST', `/branches/${id}/rebase`, { parent_head: parentHead, branch_head: branchHead }),
+  activity: (id: string, opts: { branch?: string; author?: string; before?: number; limit?: number } = {}) =>
+    req<ProjectActivity>('GET', `/projects/${id}/activity?${new URLSearchParams(Object.entries(opts).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))}`),
+  notes: (id: string, resolved = false) => req<Note[]>('GET', `/projects/${id}/notes${resolved ? '?resolved=true' : ''}`),
+  addNote: (id: string, note: { text: string; to?: string; objects?: string[]; reply_to?: string }) => req<Note>('POST', `/projects/${id}/notes`, note),
+  resolveNote: (id: string, note: string) => req<Note>('POST', `/projects/${id}/notes/${note}/resolve`),
+  releaseClaim: (id: string, object: string) => req<void>('DELETE', `/projects/${id}/claims/${encodeURIComponent(object)}`),
   conversations: (id: string) => req<Conversation[]>('GET', `/projects/${id}/conversations`),
   createConversation: (id: string) => req<Conversation>('POST', `/projects/${id}/conversations`),
   conversation: (id: string) => req<{ conversation: Conversation; messages: ChatMessage[] }>('GET', `/conversations/${id}`),

@@ -12,6 +12,7 @@ import (
 	"github.com/rakunlabs/ada/middleware/auth/oauthserver"
 	"github.com/rakunlabs/ada/middleware/auth/sessionstore"
 
+	"github.com/rakunlabs/ket/internal/access"
 	authkit "github.com/rakunlabs/ket/internal/auth"
 	"github.com/rakunlabs/ket/internal/auth/users"
 	"github.com/rakunlabs/ket/internal/config"
@@ -51,15 +52,8 @@ func author(r *http.Request) string {
 	if id == nil {
 		return "user"
 	}
-	name := id.Name
-	if u, ok := id.Claims["username"].(string); ok && u != "" {
-		name = u
-	}
-	if name == "" {
-		name = id.Subject
-	}
 
-	return "user:" + name
+	return "user:" + access.AuthorName(id)
 }
 
 // setupAuth builds the Auth Kit: users, OAuth and login sessions in

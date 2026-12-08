@@ -2,6 +2,7 @@
 import { z } from 'zod'
 
 import type { Check } from './doc'
+import type { BuildResult } from './kernel/types'
 import { diffDocs } from './diff'
 import { applyOp, command, define, type Ctx, type FocusTarget } from './registry'
 import { prepareOperation, requireHealthyHistory } from './operations'
@@ -74,11 +75,13 @@ export async function designProblems(ctx: Ctx) {
 const filters = z.object({ domain: z.enum(['history', 'cad', 'pcb', 'electrical', 'manufacturing']).optional(), severity: z.enum(['error', 'warning']).optional(), objects: z.array(z.string()).optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(60) })
 define({
   name: 'cancel_operation', group: 'project', kind: 'query',
-  description: 'Interrupt the current local kernel work and queued commands by restarting the executor, then rebuild the saved design. Runs outside the normal command queue, so it can stop a stuck build/router. Does not undo already-saved operations, cancel another agent conversation or abort remote provider requests. If a network preparation later completes, it is prevented from committing. Inspect get_document/get_problems afterwards; simpler geometry may be needed.',
+  description: 'Interrupt kernel work and queued commands, then rebuild the saved design. Runs outside the normal command queue, so it can stop a stuck build/router. An agent stops only its own queued and running commands (another author\'s running command keeps going); the person at the tab stops everything. Does not undo already-saved operations, cancel another agent conversation or abort remote provider requests. If a network preparation later completes, it is prevented from committing. Inspect get_document/get_problems afterwards; simpler geometry may be needed.',
   args: z.object({}),
   async run(ctx) {
     if (!ctx.interrupt) throw new Error('cancel_operation requires an open Ket project session')
-    const build = await ctx.interrupt()
+    const r = await ctx.interrupt()
+    if (r && 'kept' in r) return { ok: true, interrupted: false, cancelled_queued: r.cancelled, saved_operations_preserved: true, hint: `Your queued commands were cancelled; ${r.kept}. Read get_document before continuing.` }
+    const build = r as BuildResult | undefined
     return { ok: true, interrupted: true, saved_operations_preserved: true, build_ok: build?.ok ?? 'rebuilding', hint: 'Read get_document and get_problems before continuing (they wait for the rebuild). This did not stop any server-side conversation.' }
   },
 })
@@ -121,12 +124,15 @@ define({
 
 define({
   name: 'get_history', group: 'query', kind: 'query',
-  description: 'Inspect the stored applied operation log and any replay recovery failure without changing it. Summary by default; detail full returns prepared arguments (can be large). Useful for diagnosing failed replay, reviewing AI edits and choosing how far to undo. No credentials/server identities. Requires an open project session.',
-  args: z.object({ offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(30), detail: z.enum(['summary', 'full']).default('summary') }),
+  description: 'Inspect the stored applied operation log and any replay recovery failure without changing it: each operation with its command, who made it (author id and display name) and when. Oldest first from offset; newest: true pages from the latest change back. Summary by default; detail full adds the prepared arguments (can be large). Useful for diagnosing failed replay, reviewing AI edits, seeing what others did and choosing how far to undo (undo only takes back your own last change). get_activity sums up who changed what without a browser. Requires an open project session.',
+  args: z.object({ offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(30), detail: z.enum(['summary', 'full']).default('summary'), newest: z.boolean().default(false), author: z.string().optional().describe('Only this author id or display name') }),
   run(ctx, a) {
     if (!ctx.projectOps) throw new Error('get_history needs an open Ket project session')
-    const ops = ctx.projectOps.slice(a.offset, a.offset + a.limit)
-    return { recovery: ctx.recovery, revision: ctx.revision, total: ctx.projectOps.length, operations: ops.map((op, i) => ({ seq: a.offset + i + 1, cmd: op.cmd, ...(a.detail === 'full' ? { args: op.args } : {}) })), truncated: a.offset + a.limit < ctx.projectOps.length }
+    let rows = ctx.projectOps.map((op, i) => ({ seq: i + 1, op, log: ctx.projectLog?.[i] }))
+    if (a.author) rows = rows.filter((r) => r.log && (r.log.author === a.author || r.log.name === a.author))
+    if (a.newest) rows = rows.reverse()
+    const page = rows.slice(a.offset, a.offset + a.limit)
+    return { recovery: ctx.recovery, revision: ctx.revision, total: rows.length, operations: page.map((r) => ({ seq: r.seq, cmd: r.op.cmd, ...(r.log ? { author: r.log.author, by: r.log.name, at: r.log.at, ...(r.log.message ? { message: r.log.message } : {}) } : {}), ...(a.detail === 'full' ? { args: r.op.args } : {}) })), truncated: a.offset + a.limit < rows.length }
   },
 })
 

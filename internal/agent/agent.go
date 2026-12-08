@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rakunlabs/ada/middleware/auth/identity"
+
+	"github.com/rakunlabs/ket/internal/access"
 	"github.com/rakunlabs/ket/internal/mcpserver"
 	"github.com/rakunlabs/ket/internal/settings"
 	"github.com/rakunlabs/ket/internal/store"
@@ -323,7 +326,12 @@ func (a *Agent) Run(ctx context.Context, conv *store.Conversation, providerName,
 
 	tools := a.toolDefs()
 	c := &client{p: p, http: a.http}
-	author := "ai:" + conv.ID
+	// The person who asked owns the assistant's changes (they may undo them).
+	author, owner := "ai:"+conv.ID, ""
+	if name := access.AuthorName(identity.FromContext(ctx)); name != "" {
+		author += "@" + name
+		owner = "user:" + name
+	}
 
 	maxSteps := a.settings.Get().MaxSteps
 	for step := 0; step < maxSteps; step++ {
@@ -374,6 +382,8 @@ func (a *Agent) Run(ctx context.Context, conv *store.Conversation, providerName,
 				ProjectID: conv.ProjectID,
 				BranchID:  branchID,
 				Author:    author,
+				User:      owner,
+				Client:    "assistant",
 			})
 
 			ev := Event{Type: "tool_result", ID: tc.ID, Name: tc.Function.Name, Text: res.Text, IsError: res.IsError}

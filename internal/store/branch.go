@@ -145,3 +145,57 @@ func (s *Store) MergeBranch(ctx context.Context, id string) (int64, error) {
 
 	return head, err
 }
+
+// RebaseBranch puts a proposal's own ops (above its base) on top of its
+// parent's current head and deletes it, for a proposal made against an
+// older design. parentHead is the head the caller replayed the result on
+// (the browser checks that the ops still apply) and branchHead the
+// proposal's head it checked; either having moved since is a conflict.
+func (s *Store) RebaseBranch(ctx context.Context, id string, parentHead int64, branchHead *int64) (int64, error) {
+	var head int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var parentID sql.NullString
+		var base, bhead int64
+		if err := tx.QueryRowContext(ctx, `SELECT parent_id, base_seq, head_seq FROM branches WHERE id = $1 FOR UPDATE`, id).Scan(&parentID, &base, &bhead); err != nil {
+			return notFound(err, "branch "+id)
+		}
+		if !parentID.Valid {
+			return fmt.Errorf("main has nothing to merge into; %w", ErrConflict)
+		}
+		var phead int64
+		if err := tx.QueryRowContext(ctx, `SELECT head_seq FROM branches WHERE id = $1 FOR UPDATE`, parentID.String).Scan(&phead); err != nil {
+			return notFound(err, "branch "+parentID.String)
+		}
+		if phead != parentHead {
+			return fmt.Errorf("the design changed again (now at %d, checked at %d); review the proposal again; %w", phead, parentHead, ErrConflict)
+		}
+		if branchHead != nil && *branchHead != bhead {
+			return fmt.Errorf("the proposal changed while it was checked (now at %d, checked at %d); review it again; %w", bhead, *branchHead, ErrConflict)
+		}
+		// A proposal undone past where it started has nothing to add.
+		if bhead < base {
+			bhead = base
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ops WHERE branch_id = $1 AND seq > $2`, parentID.String, phead); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE branch_id = $1 AND seq > $2`, parentID.String, phead); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO ops (branch_id, seq, op, author, message, created_at)
+			SELECT $1, seq - $3 + $5, op, author, message, created_at FROM ops WHERE branch_id = $2 AND seq > $3 AND seq <= $4`,
+			parentID.String, id, base, bhead, phead); err != nil {
+			return fmt.Errorf("copy ops; %w", err)
+		}
+		head = phead + bhead - base
+		if _, err := tx.ExecContext(ctx, `UPDATE branches SET head_seq = $2 WHERE id = $1`, parentID.String, head); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM branches WHERE id = $1`, id)
+
+		return err
+	})
+
+	return head, err
+}

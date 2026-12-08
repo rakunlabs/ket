@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rakunlabs/ada/middleware/auth/identity"
 
+	"github.com/rakunlabs/ket/internal/access"
 	"github.com/rakunlabs/ket/internal/config"
 )
 
@@ -50,14 +51,19 @@ func (t *Tools) server(tools []Tool, instructions string) *mcp.Server {
 
 		server.AddTool(mt, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			author := "mcp"
+			call := Call{}
 			if req.Session != nil {
 				author = "mcp:" + req.Session.ID()
+				if ip := req.Session.InitializeParams(); ip != nil && ip.ClientInfo != nil {
+					call.Client = ip.ClientInfo.Name
+				}
 			}
 			// With auth the token's user is who is acting (see Handler);
 			// project access is checked against them.
 			if req.Extra != nil && req.Extra.TokenInfo != nil {
 				if name, _ := req.Extra.TokenInfo.Extra["username"].(string); name != "" {
 					author += "@" + name
+					call.User = "user:" + name
 				}
 				if id, _ := req.Extra.TokenInfo.Extra["identity"].(*identity.Identity); id != nil {
 					ctx = identity.WithContext(ctx, id)
@@ -69,7 +75,8 @@ func (t *Tools) server(tools []Tool, instructions string) *mcp.Server {
 					ctx = context.WithValue(ctx, baseKey{}, base)
 				}
 			}
-			res := t.Call(ctx, tool.Name, req.Params.Arguments, Call{Author: author})
+			call.Author = author
+			res := t.Call(ctx, tool.Name, req.Params.Arguments, call)
 
 			out := &mcp.CallToolResult{IsError: res.IsError}
 			if res.Text != "" {
@@ -100,10 +107,7 @@ func (t *Tools) wrap(h http.Handler, base func(*http.Request) string) http.Handl
 		if id == nil {
 			return nil, mcpauth.ErrInvalidToken
 		}
-		name := id.Name
-		if u, ok := id.Claims["username"].(string); ok && u != "" {
-			name = u
-		}
+		name := access.AuthorName(id)
 
 		return &mcpauth.TokenInfo{UserID: id.Subject, Scopes: []string{"mcp"}, Extra: map[string]any{"username": name, "identity": id}, Expiration: time.Now().Add(time.Hour)}, nil
 	}

@@ -58,6 +58,11 @@ type Call struct {
 	// BranchID is the branch to work on; empty = main.
 	BranchID string
 	Author   string
+	// User is the signed-in person the agent works for ("user:ana"):
+	// their tab runs its commands, and they may undo its changes.
+	User string
+	// Client is the MCP client's name, for the agent's default name.
+	Client string
 }
 
 type Tools struct {
@@ -106,7 +111,7 @@ func (t *Tools) need(ctx context.Context, p *store.Project, readOnly bool) (*sto
 }
 
 func (t *Tools) readOnly(name string) bool {
-	if name == toolListAssets {
+	if name == toolListAssets || name == toolPresence || name == toolNotes || name == toolActivity {
 		return true
 	}
 	if c, ok := t.cat.Get(name); ok {
@@ -180,11 +185,13 @@ func (t *Tools) List(scope Scope) []Tool {
 		)
 	}
 
+	out = append(out, t.collabList(scope)...)
+
 	if scope == ScopeMCP {
 		out = append(out,
 			Tool{
 				Name:        toolPropose,
-				Description: "Work on a proposal instead of the design itself: your following changes go to a new branch that the user reviews in Ket and accepts or rejects. Use it for larger changes or when the user asks for options. The open browser follows the proposal.",
+				Description: "Work on a proposal instead of the design itself: your following changes go to a new branch that the user reviews in Ket and accepts or rejects. Use it for larger changes, for options, or so several agents can work at once without stepping on each other: each proposal opens in its own tab and the others keep working on the design. Accepting a proposal made on an older design replays it on top of the current one.",
 				Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Short name, e.g. \"thinner walls\""}}}`), scope),
 			},
 			Tool{
@@ -209,13 +216,13 @@ func (t *Tools) List(scope Scope) []Tool {
 		},
 		Tool{
 			Name:        toolUndo,
-			Description: "Undo the last change of the project (any author).",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`), scope),
+			Description: "Undo the last change of the project, when it is yours. Refused when the last change is another person's or agent's (it would remove their work): fix your change with a new one instead, or set force: true only when the user asked you to undo it. expect_revision refuses the undo when the design is no longer at that revision.",
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`), scope),
 		},
 		Tool{
 			Name:        toolRedo,
-			Description: "Redo the last undone change of the project.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`), scope),
+			Description: "Redo the last undone change of the project, when it is yours (force: true for anyone's, only when the user asks).",
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`), scope),
 		},
 	)
 
@@ -223,6 +230,9 @@ func (t *Tools) List(scope Scope) []Tool {
 		schema := t.schema(c.Schema, scope)
 		if c.Name == "insert_block" {
 			schema = withServerBlock(schema)
+		}
+		if c.Kind == catalog.KindMutate {
+			schema = withExpectRevision(schema)
 		}
 		out = append(out, Tool{
 			Name:        c.Name,
@@ -234,6 +244,27 @@ func (t *Tools) List(scope Scope) []Tool {
 
 	return out
 }
+
+// withExpectRevision lets a change name the revision it was based on.
+func withExpectRevision(raw json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return raw
+	}
+	props, _ := m["properties"].(map[string]any)
+	if props == nil {
+		return raw
+	}
+	props[expectProp] = map[string]any{"type": "integer", "minimum": 0, "description": "Only change the design if it is still at this revision (from get_document or your last change's seq); refused when someone else changed it since. Use it when others work on the project too."}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+
+	return b
+}
+
+const expectProp = "expect_revision"
 
 // withServerBlock lets insert_block name a server block instead of carrying its text.
 func withServerBlock(raw json.RawMessage) json.RawMessage {
@@ -357,7 +388,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 
 	if name == toolFinish {
 		t.endProposal(call.Author)
-		return Result{Text: "Back on the design. The proposal waits for the user in Ket."}, nil
+		return Result{Text: "Back on the design. The proposal waits for the user in Ket (in its own tab)."}, nil
 	}
 
 	p, err := t.project(ctx, m, call)
@@ -368,6 +399,15 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		return Result{}, err
 	}
 	delete(m, projectProp)
+	var expect *int64
+	if raw, ok := m[expectProp]; ok {
+		var v int64
+		if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+			return Result{}, fmt.Errorf("%s must be a revision number (get_document gives it)", expectProp)
+		}
+		expect = &v
+		delete(m, expectProp)
+	}
 
 	// MCP sessions in proposal mode work on their branch.
 	if call.BranchID == "" {
@@ -397,8 +437,17 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 			return Result{}, err
 		}
 		t.startProposal(call.Author, b.ID)
-		t.hub.Notify(ctx, p.ID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name})
-		return jsonResult(map[string]any{"branch": b.Name, "note": "Your changes now go to this proposal. The user's browser switches to it; call finish_proposal when done."})
+		t.hub.TouchAgent(ctx, p.ID, call.agentInfo(b.ID), toolPropose)
+		t.hub.Notify(ctx, p.ID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name, "author": call.Author, "by": t.hub.AgentName(p.ID, call.Author)})
+		note := "Your changes now go to this proposal; it opens in its own tab in Ket, and the others keep working on the design. Call finish_proposal when done."
+		if _, err := t.hub.OpenProject(ctx, t.subject(ctx), p, false, b.ID); err != nil {
+			note += " The proposal tab did not open (" + err.Error() + "); commands wait until it is open."
+		}
+		return jsonResult(map[string]any{"branch": b.Name, "note": note})
+	}
+
+	if collabTools[name] {
+		return t.collab(ctx, name, args, p, call)
 	}
 
 	// insert_block with a server block by name: the block's text goes into the op.
@@ -414,19 +463,35 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 	case toolUploadAsset:
 		return t.uploadAsset(ctx, p, args)
 	case toolUndo, toolRedo:
-		var st store.BranchState
-		if name == toolUndo {
-			st, err = t.hub.Undo(ctx, p, call.BranchID)
-		} else {
-			st, err = t.hub.Redo(ctx, p, call.BranchID)
+		var in struct {
+			Force bool `json:"force"`
 		}
-		if err != nil {
+		if err := decodeArgs(args, &in); err != nil {
 			return Result{}, err
 		}
+		opts := store.MoveOptions{Base: expect}
+		if !in.Force {
+			opts.Author = call.Author
+		}
+		var st store.BranchState
+		if name == toolUndo {
+			st, err = t.hub.Undo(ctx, p, call.BranchID, opts)
+		} else {
+			st, err = t.hub.Redo(ctx, p, call.BranchID, opts)
+		}
+		if err != nil {
+			var ny *store.NotYoursError
+			if errors.As(err, &ny) {
+				return Result{}, fmt.Errorf("%v. Make a new change that fixes yours instead, or add_note to them; force: true only when the user asked for it", err)
+			}
+			return Result{}, err
+		}
+		t.hub.SeenHead(p.ID, call.Author, branchOr(p, call.BranchID), st.Head)
 		return jsonResult(map[string]any{"ok": true, "head": st.Head, "redo_available": st.Top > st.Head})
 	}
 
-	if _, ok := t.cat.Get(name); !ok {
+	cmd, ok := t.cat.Get(name)
+	if !ok {
 		return Result{}, fmt.Errorf("unknown tool %q", name)
 	}
 
@@ -435,14 +500,40 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		return Result{}, err
 	}
 
+	mutate := cmd.Kind == catalog.KindMutate
+	// Claims guard the design; a proposal is the agent's own branch.
+	if mutate && call.BranchID == "" {
+		if err := t.checkClaims(ctx, p, call.Author, clean); err != nil {
+			return Result{}, err
+		}
+	}
+
+	t.hub.TouchAgent(ctx, p.ID, call.agentInfo(call.BranchID), name)
 	t.hub.Activity(ctx, p.ID, call.Author, name)
 
-	out, err := t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author)
+	opts := hub.CallOptions{User: call.User}
+	if mutate {
+		opts.Expect = expect
+	}
+	out, err := t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
 	if errors.Is(err, hub.ErrNoSession) && call.ProjectID == "" {
 		// An MCP client named a closed project: open it in a background tab
 		// of the user's window and run the command there.
 		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false); oerr == nil {
-			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author)
+			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
+		}
+	}
+	if err == nil || isCommandError(err) {
+		if extra := t.afterCall(ctx, p, call); extra != "" {
+			if err != nil {
+				var cmdErr *hub.CommandError
+				errors.As(err, &cmdErr)
+				cmdErr.Message += extra
+			} else {
+				res := toResult(out)
+				res.Text += extra
+				return res, nil
+			}
 		}
 	}
 	if err != nil {
@@ -460,6 +551,37 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 	}
 
 	return toResult(out), nil
+}
+
+// OpenProposal opens a new proposal branch in its own background tab of
+// the caller's Ket window, so the agent can work on it while the project's
+// tab stays on the design.
+func (t *Tools) OpenProposal(ctx context.Context, projectID string, b *store.Branch) {
+	p, err := t.store.GetProject(ctx, projectID)
+	if err != nil {
+		return
+	}
+	_, _ = t.hub.OpenProject(ctx, t.subject(ctx), p, false, b.ID)
+}
+
+func isCommandError(err error) bool {
+	var cmdErr *hub.CommandError
+	return errors.As(err, &cmdErr)
+}
+
+// afterCall tells the agent what others did since its last call.
+func (t *Tools) afterCall(ctx context.Context, p *store.Project, call Call) string {
+	if t.store == nil {
+		return ""
+	}
+	branch := branchOr(p, call.BranchID)
+	st, err := t.store.BranchState(ctx, branch)
+	if err != nil {
+		return ""
+	}
+	prev := t.hub.SeenHead(p.ID, call.Author, branch, st.Head)
+
+	return t.whileAway(ctx, p, call.Author, call.BranchID, prev, st.Head)
 }
 
 func jsonResult(v any) (Result, error) {

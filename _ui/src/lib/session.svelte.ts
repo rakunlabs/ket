@@ -4,13 +4,20 @@
 //
 // The document is always the replay of ops 1..head. A local edit is applied
 // optimistically, then committed; when the server refuses (someone else
-// committed first), the session reloads and re-applies the op on top.
+// committed first), the session reloads and re-applies the op on top once,
+// unless the op was computed from the old design (a prepared command, or a
+// change that named the revision it expects).
+//
+// Several people and agents can work on one project: the session keeps who
+// is there (presence), their notes and claims, and lets each one undo only
+// their own changes and cancel only their own queued commands.
 
 import { type Doc, type Op, applyOp, command, emptyDoc, mutationReport, parseArgs, prepareOperation, replayOperations } from '../engine'
 import type { BuildResult, MeshData, SketchLines } from '../engine/kernel'
 import type { BoardRenderOptions, Ctx, RenderOptions, Services } from '../engine/registry'
 import type { BoardState } from '../engine/pcb/state'
-import { api, base, type StoredOp, wsURL } from './api'
+import { api, base, type Claim, type Note, type Presence, type StoredOp, wsURL } from './api'
+import { isAgent, ownedBy, rebaseOps, retryable } from './collab'
 import { type Built, KernelClient } from './kernel-client'
 
 export interface LogEntry {
@@ -23,8 +30,22 @@ export interface LogEntry {
 
 export interface Activity {
   author: string
+  /** The agent's name (set_status), when it has one. */
+  name?: string
   text: string
   at: number
+}
+
+/** An undo or redo the server refused because the change is someone else's. */
+export class NotYoursError extends Error {
+  constructor(message: string, readonly op: { seq: number; cmd: string; author: string; message?: string }, readonly redo: boolean) {
+    super(message)
+  }
+}
+
+interface Job {
+  author: string
+  cancelled: boolean
 }
 
 /** Revisions whose document is kept, and how many of the last ones a replay leaves behind for the next undo. */
@@ -35,15 +56,23 @@ export type Renderer = (opts: RenderOptions) => Promise<{ images: { mime: string
 export type BoardRenderer = (opts: BoardRenderOptions) => Promise<{ images: { mime: string; data: string }[] }>
 
 type Frame =
-  | { t: 'hello'; session: string; head: number; top: number }
+  | { t: 'hello'; session: string; head: number; top: number; user?: string }
   | { t: 'ack'; id: string; seq: number }
-  | { t: 'nack'; id: string; error: string; head?: number }
+  | { t: 'nack'; id: string; error: string; head?: number; not_yours?: { seq: number; cmd: string; author: string; message?: string } }
   | { t: 'op'; seq: number; op: Op; author: string; message: string }
   | { t: 'head'; head: number; top: number }
-  | { t: 'call'; id: string; cmd: string; args: unknown; author: string }
-  | { t: 'activity'; author: string; text: string }
-  | { t: 'branch'; event: 'proposed' | 'accepted' | 'rejected'; branch: string; name?: string; head?: number }
+  | { t: 'call'; id: string; cmd: string; args: unknown; author: string; expect?: number }
+  | { t: 'activity'; author: string; name?: string; text: string }
+  | { t: 'branch'; event: 'proposed' | 'accepted' | 'rejected'; branch: string; name?: string; head?: number; by?: string }
+  | { t: 'presence'; people: Presence[]; agents: Presence[]; claims: Claim[] }
+  | { t: 'note'; event: 'added' | 'resolved'; note: Note }
   | { t: 'pong' }
+
+export interface Proposal {
+  id: string
+  name: string
+  by?: string
+}
 
 export class Session {
   recovery = $state<import('../engine/operations').ReplayFailure>()
@@ -80,24 +109,45 @@ export class Session {
 
   private kernel = new KernelClient()
   private ws: WebSocket | undefined
-  private waiters = new Map<string, { resolve: (seq: number) => void; reject: (e: Error) => void }>()
+  private waiters = new Map<string, { resolve: (seq: number) => void; reject: (e: Error & { notYours?: NotYoursError['op'] }) => void }>()
   private frameId = 0
   private closed = false
   /** Ops 1..top as stored, to move the head without refetching. */
   private ops: StoredOp[] = []
   /** Commands run one at a time so ops keep their order. */
   private chain: Promise<unknown> = Promise.resolve()
-  private operationEpoch = 0
+  /** Queued commands, and the one running, by who sent them: a cancel stops only the caller's. */
+  private queued = new Set<Job>()
+  private current: Job | undefined
   private pingTimer: ReturnType<typeof setInterval> | undefined
 
   /** The branch this session shows; undefined = main. */
   branch = $state<string | undefined>(undefined)
-  /** A proposal waiting for review (shown as a banner on main). */
-  proposal = $state<{ id: string; name: string } | undefined>(undefined)
+  /** Proposals waiting for review (a banner on main; each opens in its own tab). */
+  proposals = $state<Proposal[]>([])
+  /** The proposal this tab shows. */
+  proposal = $state<Proposal | undefined>(undefined)
   /** Main's document while viewing a proposal, for the diff. */
   mainDoc = $state.raw<Doc | undefined>(undefined)
+  /** Main's revision mainDoc is at. */
+  mainHead = 0
+  /** The proposal was accepted or rejected: its tab closes. */
+  ended = $state<'accepted' | 'rejected' | undefined>(undefined)
 
-  constructor(readonly projectID: string) {}
+  /** Who is signed in on this tab ("user:ana"; "user" without accounts). */
+  me = $state('user')
+  people = $state.raw<Presence[]>([])
+  agents = $state.raw<Presence[]>([])
+  claims = $state.raw<Claim[]>([])
+  notes = $state.raw<Note[]>([])
+  /** Notes that arrived for me while the panel was closed. */
+  unreadNotes = $state(0)
+
+  constructor(
+    readonly projectID: string,
+    /** A proposal tab shows this branch for good. */
+    readonly fixedBranch?: string,
+  ) {}
 
   /** Switch to a branch (or main) and reconnect. */
   async switchBranch(branch: string | undefined) {
@@ -124,43 +174,91 @@ export class Session {
       const main = await api.ops(this.projectID, 0, false)
       const replay = replayOperations(main.ops.map((o) => ({ seq: o.seq, op: o.op as Op })), main.head)
       this.mainDoc = replay.failure ? undefined : replay.doc
+      this.mainHead = main.head
     } else {
       this.mainDoc = undefined
     }
   }
 
-  async accept() {
+  /**
+   * Accepts the proposal this tab shows. When the design changed since the
+   * proposal was made, confirm(n) is asked whether to replay its changes on
+   * top of the current design; they are checked to still apply first.
+   */
+  async accept(confirm: (others: number, mine: number) => boolean = () => true) {
     if (!this.branch) return
     const id = this.branch
-    await api.acceptBranch(id)
-    this.proposal = undefined
-    await this.switchBranch(undefined)
+    try {
+      await api.acceptBranch(id)
+    } catch (e) {
+      if (!/changed since the proposal/.test((e as Error).message)) throw e
+      const branches = await api.branches(this.projectID)
+      const b = branches.find((x) => x.id === id)
+      if (!b) throw new Error('the proposal is gone; it was accepted or rejected meanwhile')
+      const main = await api.ops(this.projectID, 0, false)
+      const head = this.head
+      const own = this.ops.filter((o) => o.seq > b.base_seq && o.seq <= head).map((o) => o.op as Op)
+      const stale = own.find((op) => !retryable(op))
+      if (stale) throw new Error(`the design changed since the proposal was made, and its "${stale.cmd}" was computed from the old design (routes, imports, fetched parts), so it cannot go on top. Reject it and ask for the proposal again.`)
+      if (!confirm(Math.abs(main.head - b.base_seq), own.length)) return
+      // Throws, naming the step, when a change no longer applies.
+      rebaseOps(main.ops.map((o) => ({ seq: o.seq, op: o.op as Op })), main.head, own)
+      await api.rebaseBranch(id, main.head, head)
+    }
+    this.ended = 'accepted'
   }
 
   async reject() {
-    const id = this.branch ?? this.proposal?.id
+    const id = this.branch
     if (!id) return
     await api.rejectBranch(id)
-    this.proposal = undefined
-    await this.switchBranch(undefined)
+    this.ended = 'rejected'
   }
 
   async open() {
-    // Resume a pending proposal (newest first).
-    try {
+    if (this.fixedBranch) {
+      // A network error throws (the tab shows it); only a proposal that is gone closes the tab.
       const branches = await api.branches(this.projectID)
-      const p = branches.filter((b) => b.parent_id).at(-1)
-      if (p) {
-        this.proposal = { id: p.id, name: p.name }
-        await this.switchBranch(p.id)
+      const b = branches.find((x) => x.id === this.fixedBranch)
+      if (!b) {
+        this.ended = 'rejected'
         return
       }
-    } catch {
-      // older servers
+      this.proposal = { id: b.id, name: b.name }
+      await this.switchBranch(b.id)
+      void this.loadNotes()
+      return
     }
+    void this.loadProposals()
+    void this.loadNotes()
     await this.reload()
     this.connect()
   }
+
+  private async loadProposals() {
+    try {
+      const branches = await api.branches(this.projectID)
+      this.proposals = branches.filter((b) => b.parent_id).map((b) => ({ id: b.id, name: b.name }))
+    } catch {
+      // older servers
+    }
+  }
+
+  async loadNotes() {
+    try {
+      this.notes = await api.notes(this.projectID)
+    } catch {
+      // older servers
+    }
+  }
+
+  /** Tells the others what this tab has selected and which view it shows. */
+  announce(selected: string | undefined, view: string) {
+    this.presenceState = { selected: selected ?? '', view }
+    this.sendFrame({ t: 'presence', ...this.presenceState })
+  }
+
+  private presenceState = { selected: '', view: '3d' }
 
   close() {
     this.closed = true
@@ -256,6 +354,8 @@ export class Session {
     switch (f.t) {
       case 'hello':
         this.connected = true
+        if (f.user) this.me = f.user
+        this.sendFrame({ t: 'presence', ...this.presenceState })
         if (f.head !== this.head || f.top !== this.top) await this.reload()
         break
       case 'ack':
@@ -263,7 +363,7 @@ export class Session {
         this.waiters.delete(f.id)
         break
       case 'nack':
-        this.waiters.get(f.id)?.reject(new Error(f.error))
+        this.waiters.get(f.id)?.reject(Object.assign(new Error(f.error), { notYours: f.not_yours }))
         this.waiters.delete(f.id)
         break
       case 'op':
@@ -287,19 +387,59 @@ export class Session {
         void this.serveCall(f)
         break
       case 'branch':
+        // A proposal opens in its own tab (the server asks the window to);
+        // this one keeps its design and lists the proposal.
         if (f.event === 'proposed') {
-          this.proposal = { id: f.branch, name: f.name ?? 'proposal' }
-          // Follow the agent so the user watches it work.
-          await this.switchBranch(f.branch)
-        } else if (f.branch === this.branch || f.branch === this.proposal?.id) {
-          this.proposal = undefined
-          await this.switchBranch(undefined)
+          if (!this.proposals.some((p) => p.id === f.branch)) this.proposals = [...this.proposals, { id: f.branch, name: f.name ?? 'proposal', by: f.by }]
+        } else {
+          this.proposals = this.proposals.filter((p) => p.id !== f.branch)
+          if (f.branch === this.branch) this.ended = f.event
+          else if (!this.branch && f.event === 'accepted') await this.reload()
+          else if (this.branch && this.mainDoc) void this.refreshMain()
         }
         break
       case 'activity':
-        this.activity = { author: f.author, text: f.text, at: Date.now() }
+        this.activity = { author: f.author, name: f.name, text: f.text, at: Date.now() }
+        break
+      case 'presence':
+        this.people = f.people
+        this.agents = f.agents
+        this.claims = f.claims
+        break
+      case 'note':
+        if (f.event === 'added') {
+          this.notes = [...this.notes.filter((n) => n.id !== f.note.id), f.note]
+          if (f.note.author !== this.me && (!f.note.to || this.isMe(f.note.to))) this.unreadNotes++
+        } else {
+          this.notes = this.notes.filter((n) => n.id !== f.note.id && n.reply_to !== f.note.id)
+        }
         break
     }
+  }
+
+  /** Whether a name or author id is the person on this tab. */
+  isMe(who: string) {
+    return who === this.me || who === this.me.replace(/^user:/, '')
+  }
+
+  /** How an author shows in the UI: you, a person's name, an agent's name. */
+  nameOf(author: string): string {
+    if (author === this.me || author === 'user') return 'you'
+    const agent = this.agents.find((a) => a.id === author)
+    if (agent) return agent.name
+    if (author.startsWith('user:')) return author.slice(5)
+    const at = author.lastIndexOf('@')
+    const kind = author.startsWith('ai:') ? 'assistant' : 'agent'
+    if (at > 0 && this.isMe(author.slice(at + 1))) return `your ${kind}`
+    return at > 0 ? `${kind} of ${author.slice(at + 1)}` : kind
+  }
+
+  /** Main moved while this tab shows a proposal: refresh the diff base. */
+  private async refreshMain() {
+    const main = await api.ops(this.projectID, 0, false)
+    const replay = replayOperations(main.ops.map((o) => ({ seq: o.seq, op: o.op as Op })), main.head)
+    this.mainDoc = replay.failure ? undefined : replay.doc
+    this.mainHead = main.head
   }
 
   private applyLocal(op: Op, seq: number, author: string, message?: string) {
@@ -382,27 +522,37 @@ export class Session {
    * tells what changed and how the build went, so a model can go on
    * without another call. Queries return their answer.
    */
-  run(cmd: string, args: unknown, author = 'user'): Promise<unknown> {
+  run(cmd: string, args: unknown, author = 'user', opts: { expect?: number } = {}): Promise<unknown> {
+    const job: Job = { author, cancelled: false }
     // Interruption cannot wait behind the task it is meant to stop.
-    if (cmd === 'cancel_operation') return this.exec(cmd, args, author)
-    const epoch = this.operationEpoch
+    if (cmd === 'cancel_operation') return this.exec(cmd, args, author, opts, job)
+    this.queued.add(job)
     const p = this.chain.then(() => {
-      if (epoch !== this.operationEpoch) throw new Error('queued command cancelled; read get_document before retrying')
-      return this.exec(cmd, args, author)
+      this.queued.delete(job)
+      if (job.cancelled) throw new Error('queued command cancelled; read get_document before retrying')
+      this.current = job
+      return this.exec(cmd, args, author, opts, job).finally(() => {
+        if (this.current === job) this.current = undefined
+      })
     })
     this.chain = p.catch(() => undefined)
     return p
   }
 
-  private async exec(cmd: string, args: unknown, author: string): Promise<unknown> {
+  private async exec(cmd: string, args: unknown, author: string, opts: { expect?: number }, job: Job): Promise<unknown> {
     const def = command(cmd)
     if (!def) throw new Error(`unknown command "${cmd}" in this Ket tab; if the server offers it, the tab runs an older build: call reload_ui (or ask the user to reload the page)`)
     let parsed = parseArgs(def, args)
-    const startDoc = this.doc, startHead = this.head, epoch = this.operationEpoch
+    const startDoc = this.doc, startHead = this.head
+    const expectHead = () => {
+      if (opts.expect !== undefined && this.head !== opts.expect)
+        throw new Error(`not changed: the design is at revision ${this.head}, and this change was based on revision ${opts.expect}; someone else changed it meanwhile. Read get_document (and get_history for what changed), then retry with expect_revision ${this.head}.`)
+    }
 
     const ctx = {
       doc: this.doc,
       projectOps: this.ops.filter((o) => o.seq <= this.head).map((o) => o.op as Op),
+      projectLog: this.ops.filter((o) => o.seq <= this.head).map((o) => ({ author: o.author, name: this.nameOf(o.author), at: o.created_at, message: o.message || undefined })),
       kernel: this.kernel.api(this.doc),
       render: this.renderer,
       renderSheet: this.scene3d?.renderSheet,
@@ -416,22 +566,23 @@ export class Session {
       focus: (target: import('../engine/registry').FocusTarget) => { this.focusTarget = target },
       kernelFor: (doc: Doc) => this.kernel.api(doc),
       revision: this.head,
-      interrupt: () => this.interruptOperation(),
+      interrupt: () => this.interruptOperation(author),
     }
 
     if (def.kind === 'query') return def.run!(ctx, parsed as never)
     if (this.recovery) throw new Error(`design recovery required at operation ${this.recovery.seq}: ${this.recovery.error}. No edits were saved. Reload with a compatible Ket build, or undo to operation ${this.recovery.last_good_seq}; use get_history to inspect the stored log.`)
+    expectHead()
 
     parsed = (await prepareOperation(ctx, { cmd, args: parsed }, (doc) => this.kernel.api(doc))).args
-    if (epoch !== this.operationEpoch) throw new Error('operation cancelled before commit; nothing was saved')
+    if (job.cancelled) throw new Error('operation cancelled before commit; nothing was saved')
     if (this.doc !== startDoc || this.head !== startHead) throw new Error('the design changed while this operation was being prepared; nothing was saved. Read get_document and retry against the current design.')
 
     const op: Op = { cmd, args: parsed }
     const out = applyOp(this.doc, op)
-    return this.commitAndBuild(op, out.doc, out.summary, author)
+    return this.commitAndBuild(op, out.doc, out.summary, author, opts.expect === undefined && retryable(op))
   }
 
-  private async commitAndBuild(op: Op, next: Doc, summary: string, author: string) {
+  private async commitAndBuild(op: Op, next: Doc, summary: string, author: string, retry = false): Promise<unknown> {
     this.focusTarget = undefined
     const prev = this.doc
     const base = this.head
@@ -444,6 +595,19 @@ export class Session {
       // A peer may have committed while we waited for the acknowledgement.
       // Prefer server history over overwriting that peer's change with prev.
       try { await this.reload() } catch { this.doc = prev; void this.rebuild() }
+      const conflict = /branch is at \d+/.test((e as Error).message)
+      if (conflict && retry && !this.recovery) {
+        // The op does not depend on the old design: put it on top of the new one.
+        let again: ReturnType<typeof applyOp>
+        try {
+          again = applyOp(this.doc, op)
+        } catch (err) {
+          throw new Error(`not saved: someone else changed the design meanwhile, and this change no longer applies to it: ${(err as Error).message}. Read get_document and retry.`)
+        }
+        const report = (await this.commitAndBuild(op, again.doc, again.summary, author, false)) as Record<string, unknown>
+        return { ...report, note: 'someone else changed the design meanwhile; this change was applied on top of theirs' }
+      }
+      if (conflict) throw new Error(`not saved: someone else changed the design meanwhile (${(e as Error).message}). Read get_document and retry against the current design.`)
       throw new Error(`not saved: ${(e as Error).message}`)
     }
     this.ops = this.ops.filter((o) => o.seq < seq)
@@ -466,31 +630,70 @@ export class Session {
     return this.kernel.api(this.doc).board({ drc })
   }
 
-  async interruptOperation() {
-    this.operationEpoch++
+  /**
+   * Stops queued and running commands: an agent's cancel stops only its
+   * own, the person at this tab stops everything. The kernel restarts only
+   * when the running command is one of those.
+   */
+  async interruptOperation(author = 'user') {
+    const agent = isAgent(author)
+    const stops = (j: Job) => !agent || j.author === author
+    let cancelled = 0
+    for (const j of this.queued) if (stops(j)) { j.cancelled = true; cancelled++ }
+    const running = this.current
+    // An agent leaves the others' running command alone; the person at the
+    // tab stops anything, also a rebuild that is no command at all.
+    if (agent && running && !stops(running)) return { cancelled, kept: `the running command of ${this.nameOf(running.author)} keeps running` }
+    if (agent && !running && !this.building) return { cancelled, kept: 'nothing was running' }
+    if (running) running.cancelled = true
     this.kernel.restart()
-    this.chain = Promise.resolve()
+    // A command stuck outside the kernel (a network prepare) must not hold up the queue.
+    if (!agent) this.chain = Promise.resolve()
     // Answer at once: a cold rebuild of a large board takes long enough for the caller to give up
     // on the cancel too. The rebuild goes on, and the next command waits for it in the queue.
     const rebuilt = this.rebuild()
-    this.chain = rebuilt.then(() => undefined, () => undefined)
+    this.chain = this.chain.then(() => rebuilt).then(() => undefined, () => undefined)
     const quick = await Promise.race([rebuilt, new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))])
     return quick?.build
   }
 
-  undo() {
-    this.sendFrame({ t: 'undo', id: `u${++this.frameId}` })
+  /**
+   * Undoes the last change when it is mine (or one of my agents'). force
+   * undoes anyone's: the caller asked the user first. Rejects with a
+   * NotYoursError otherwise.
+   */
+  undo(force = false) {
+    return this.moveHead('undo', force)
   }
 
-  redo() {
-    this.sendFrame({ t: 'redo', id: `r${++this.frameId}` })
+  redo(force = false) {
+    return this.moveHead('redo', force)
+  }
+
+  private moveHead(t: 'undo' | 'redo', force: boolean): Promise<number> {
+    if (!this.connected) return Promise.reject(new Error('not connected to the server'))
+    const id = `${t[0]}${++this.frameId}`
+    const p = new Promise<number>((resolve, reject) =>
+      this.waiters.set(id, {
+        resolve,
+        reject: (e) => reject(e.notYours ? new NotYoursError(e.message, e.notYours, t === 'redo') : e),
+      }),
+    )
+    this.sendFrame({ t, id, base: this.head, ...(force ? { force: true } : {}) })
+    return p
+  }
+
+  /** Whether the last change (the one undo would remove) is mine. */
+  get lastChangeMine(): boolean {
+    const last = this.ops.find((o) => o.seq === this.head)
+    return !last || ownedBy(this.me)(last.author)
   }
 
   /** Answers a call from the server (MCP or the agent). */
   private async serveCall(f: Extract<Frame, { t: 'call' }>) {
-    this.activity = { author: f.author, text: f.cmd, at: Date.now() }
+    this.activity = { author: f.author, name: this.agents.find((a) => a.id === f.author)?.name, text: f.cmd, at: Date.now() }
     try {
-      const result = await this.run(f.cmd, f.args, f.author)
+      const result = await this.run(f.cmd, f.args, f.author, { expect: f.expect })
       this.sendFrame({ t: 'result', id: f.id, ok: true, result: result ?? null })
     } catch (e) {
       this.sendFrame({ t: 'result', id: f.id, ok: false, error: (e as Error).message })

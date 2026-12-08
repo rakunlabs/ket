@@ -203,6 +203,13 @@ func (s *Server) routes(api *ada.Mux) {
 	api.GET("/branches/{id}", s.branchOps, read)
 	api.POST("/branches/{id}/accept", s.acceptBranch, write)
 	api.POST("/branches/{id}/reject", s.rejectBranch, write)
+	api.POST("/branches/{id}/rebase", s.rebaseBranch, write)
+
+	api.GET("/projects/{id}/activity", s.activity, read)
+	api.GET("/projects/{id}/notes", s.listNotes, read)
+	api.POST("/projects/{id}/notes", s.addNote, write)
+	api.POST("/projects/{id}/notes/{note}/resolve", s.resolveNote, write)
+	api.DELETE("/projects/{id}/claims/{object}", s.releaseClaim, write)
 
 	api.GET("/projects/{id}/conversations", s.listConversations, ai)
 	api.POST("/projects/{id}/conversations", s.createConversation, ai)

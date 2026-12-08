@@ -231,3 +231,20 @@ func articled(l Level) string {
 
 	return "a " + l.String()
 }
+
+// AuthorName is the name a signed-in identity goes by in authors ("user:<name>",
+// "mcp:<session>@<name>"): its username, else its display name, else its subject.
+// The web and MCP sides use it alike, so a person owns their agents' changes.
+func AuthorName(id *identity.Identity) string {
+	if id == nil {
+		return ""
+	}
+	if u, ok := id.Claims["username"].(string); ok && u != "" {
+		return u
+	}
+	if id.Name != "" {
+		return id.Name
+	}
+
+	return id.Subject
+}

@@ -11,7 +11,8 @@
 // Wire format (JSON text frames), browser → server:
 //
 //	{"t":"commit","id":"c1","base":12,"op":{...},"message":"..."}
-//	{"t":"undo","id":"u1"} / {"t":"redo","id":"r1"}
+//	{"t":"undo","id":"u1","base":13} / {"t":"redo","id":"r1","base":12}
+//	    base: the head the tab saw; "force":true undoes another author's change
 //	{"t":"result","id":"<call id>","ok":true,"result":{...}}
 //	{"t":"ping"}
 //
@@ -21,8 +22,9 @@
 //	{"t":"ack","id":"c1","seq":13} / {"t":"nack","id":"c1","error":"...","head":13}
 //	{"t":"op","seq":13,"op":{...},"author":"..."}      another session's op
 //	{"t":"head","head":11,"top":13}                    after undo/redo
-//	{"t":"call","id":"k1","cmd":"box","args":{...},"author":"ai:..."}
+//	{"t":"call","id":"k1","cmd":"box","args":{...},"author":"ai:...","expect":12}
 //	{"t":"activity","author":"ai:...","text":"..."}   what an agent is doing
+//	{"t":"presence",...} / {"t":"note",...}           see presence.go
 package hub
 
 import (
@@ -31,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +54,8 @@ type Hub struct {
 	projects map[string]*project
 	// clients are the open Ket windows by user id.
 	clients map[string][]*Client
+	// agents are the agents working on each project, by author.
+	agents map[string]map[string]*agentState
 
 	nextID atomic.Uint64
 
@@ -72,15 +77,17 @@ func (h *Hub) CurrentBuild() string {
 }
 
 type project struct {
-	id       string
-	branch   string
+	id     string
+	branch string
+	// main: the branch is the project's main branch, not a proposal.
+	main     bool
 	sessions []*Session
 	// writeMu serializes op log writes of the project so seq stays dense.
 	writeMu sync.Mutex
 }
 
 func New(st *store.Store, cfg config.Hub) *Hub {
-	return &Hub{store: st, cfg: cfg, projects: map[string]*project{}, clients: map[string][]*Client{}}
+	return &Hub{store: st, cfg: cfg, projects: map[string]*project{}, clients: map[string][]*Client{}, agents: map[string]map[string]*agentState{}}
 }
 
 // Conn is the transport of one session (a websocket in production).
@@ -97,9 +104,14 @@ type Session struct {
 	// Viewer sessions never execute calls and cannot commit (read-only
 	// users, embeds).
 	Viewer bool
-	// User is who is signed in on this tab; it is the author of the
-	// changes made in the UI. Empty without auth.
+	// User is who is signed in on this tab ("user:<name>"); it is the
+	// author of the changes made in the UI. "user" without accounts.
 	User string
+
+	joined time.Time
+	// selected and view are what the tab shows (presence).
+	selected string
+	view     string
 
 	sendMu  sync.Mutex
 	pending sync.Map // call id → chan callResult
@@ -188,10 +200,10 @@ func (h *Hub) Join(ctx context.Context, p *store.Project, branchID string, conn 
 	k := key(p.ID, branchID)
 	pr := h.projects[k]
 	if pr == nil {
-		pr = &project{id: p.ID, branch: branchID}
+		pr = &project{id: p.ID, branch: branchID, main: branchID == p.MainBranch}
 		h.projects[k] = pr
 	}
-	s := &Session{ID: h.id("s"), project: pr, hub: h, conn: conn, Viewer: viewer, User: user}
+	s := &Session{ID: h.id("s"), project: pr, hub: h, conn: conn, Viewer: viewer, User: user, joined: time.Now()}
 	s.start()
 	pr.sessions = append(pr.sessions, s)
 	h.mu.Unlock()
@@ -202,10 +214,11 @@ func (h *Hub) Join(ctx context.Context, p *store.Project, branchID string, conn 
 		return nil, err
 	}
 
-	if err := s.send(ctx, map[string]any{"t": "hello", "session": s.ID, "head": st.Head, "top": st.Top}); err != nil {
+	if err := s.send(ctx, map[string]any{"t": "hello", "session": s.ID, "head": st.Head, "top": st.Top, "user": user}); err != nil {
 		h.Leave(s)
 		return nil, err
 	}
+	h.BroadcastPresence(ctx, p.ID)
 
 	return s, nil
 }
@@ -241,6 +254,8 @@ func (h *Hub) Leave(s *Session) {
 		}
 		return true
 	})
+
+	go h.BroadcastPresence(context.Background(), pr.id)
 }
 
 // authorOf trusts an agent author only while that agent has a call
@@ -321,15 +336,19 @@ func (h *Hub) Sessions(projectID string) int {
 func (s *Session) Branch() string { return s.project.branch }
 
 type inbound struct {
-	T       string          `json:"t"`
-	ID      string          `json:"id"`
-	Base    int64           `json:"base"`
-	Op      json.RawMessage `json:"op"`
-	Message string          `json:"message"`
-	Author  string          `json:"author"`
-	OK      bool            `json:"ok"`
-	Result  json.RawMessage `json:"result"`
-	Error   string          `json:"error"`
+	T    string `json:"t"`
+	ID   string `json:"id"`
+	Base int64  `json:"base"`
+	// Force undoes or redoes another author's change (the user confirmed it).
+	Force    bool            `json:"force"`
+	Selected string          `json:"selected"`
+	View     string          `json:"view"`
+	Op       json.RawMessage `json:"op"`
+	Message  string          `json:"message"`
+	Author   string          `json:"author"`
+	OK       bool            `json:"ok"`
+	Result   json.RawMessage `json:"result"`
+	Error    string          `json:"error"`
 }
 
 // Handle processes one frame from the session's browser.
@@ -363,11 +382,37 @@ func (s *Session) Handle(ctx context.Context, frame []byte) error {
 		if in.T == "redo" {
 			delta = 1
 		}
-		st, err := s.hub.moveHead(ctx, s.project, delta)
+		var raw struct {
+			Base *int64 `json:"base"`
+		}
+		_ = json.Unmarshal(frame, &raw)
+		opts := store.MoveOptions{Base: raw.Base}
+		// A signed-in person undoes their own changes and those of their
+		// agents; force (after asking) undoes anyone's. Without accounts
+		// ("user") there is one person and every change is theirs.
+		if s.User != "" && s.User != "user" && !in.Force {
+			opts.Author = s.User
+			opts.Owns = OwnedBy(s.User)
+		}
+		st, err := s.hub.moveHead(ctx, s.project, delta, opts)
 		if err != nil {
-			return s.send(ctx, map[string]any{"t": "nack", "id": in.ID, "error": err.Error()})
+			nack := map[string]any{"t": "nack", "id": in.ID, "error": err.Error()}
+			var ny *store.NotYoursError
+			if errors.As(err, &ny) {
+				nack["not_yours"] = ny.Op
+			}
+			return s.send(ctx, nack)
 		}
 		return s.send(ctx, map[string]any{"t": "ack", "id": in.ID, "seq": st.Head})
+	case "presence":
+		s.hub.mu.Lock()
+		changed := s.selected != in.Selected || s.view != in.View
+		s.selected, s.view = in.Selected, in.View
+		s.hub.mu.Unlock()
+		if changed {
+			s.hub.BroadcastPresence(ctx, s.project.id)
+		}
+		return nil
 	case "result":
 		if ch, ok := s.pending.LoadAndDelete(in.ID); ok {
 			deliver(ch, callResult{OK: in.OK, Result: in.Result, Error: in.Error})
@@ -396,9 +441,9 @@ func (h *Hub) commit(ctx context.Context, from *Session, base int64, op json.Raw
 	return o.Seq, nil
 }
 
-func (h *Hub) moveHead(ctx context.Context, pr *project, delta int64) (store.BranchState, error) {
+func (h *Hub) moveHead(ctx context.Context, pr *project, delta int64, opts store.MoveOptions) (store.BranchState, error) {
 	pr.writeMu.Lock()
-	st, err := h.store.MoveHead(ctx, pr.branch, delta)
+	st, err := h.store.MoveHead(ctx, pr.branch, delta, opts)
 	pr.writeMu.Unlock()
 	if err != nil {
 		return st, err
@@ -410,13 +455,26 @@ func (h *Hub) moveHead(ctx context.Context, pr *project, delta int64) (store.Bra
 }
 
 // Undo and Redo move a branch's head (main when branchID is empty) and
-// tell every session on it.
-func (h *Hub) Undo(ctx context.Context, p *store.Project, branchID string) (store.BranchState, error) {
-	return h.moveHead(ctx, h.projectOf(p, branchID), -1)
+// tell every session on it. opts limit them to the caller's own change.
+func (h *Hub) Undo(ctx context.Context, p *store.Project, branchID string, opts store.MoveOptions) (store.BranchState, error) {
+	return h.moveHead(ctx, h.projectOf(p, branchID), -1, opts)
 }
 
-func (h *Hub) Redo(ctx context.Context, p *store.Project, branchID string) (store.BranchState, error) {
-	return h.moveHead(ctx, h.projectOf(p, branchID), 1)
+func (h *Hub) Redo(ctx context.Context, p *store.Project, branchID string, opts store.MoveOptions) (store.BranchState, error) {
+	return h.moveHead(ctx, h.projectOf(p, branchID), 1, opts)
+}
+
+// OwnedBy tells which authors a signed-in person ("user:ana") speaks for:
+// themself and the agents working for them ("mcp:<session>@ana",
+// "ai:<conversation>@ana"). Without accounts ("user") every author is.
+func OwnedBy(user string) func(author string) bool {
+	if user == "" || user == "user" {
+		return func(string) bool { return true }
+	}
+	name := strings.TrimPrefix(user, "user:")
+	return func(author string) bool {
+		return author == user || (name != "" && strings.HasSuffix(author, "@"+name))
+	}
 }
 
 // projectOf returns the live branch, or a detached one when no browser has
@@ -432,42 +490,47 @@ func (h *Hub) projectOf(p *store.Project, branchID string) *project {
 		return pr
 	}
 
-	return &project{id: p.ID, branch: branchID}
+	return &project{id: p.ID, branch: branchID, main: branchID == p.MainBranch}
 }
 
-// executor picks the session that runs calls on a branch: the most
-// recently joined non-viewer session there. With branchID empty any branch
-// of the project will do, preferring main.
-func (h *Hub) executor(p *store.Project, branchID string) *Session {
+// executor picks the session that runs calls on a branch (main when
+// branchID is empty): the most recently joined non-viewer session there,
+// preferring one of user (an agent's calls run in its own person's
+// browser, not a colleague's).
+func (h *Hub) executor(p *store.Project, branchID string, user ...string) *Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	owner := ""
+	if len(user) > 0 {
+		owner = user[0]
+	}
 	pick := func(pr *project) *Session {
 		if pr == nil {
 			return nil
 		}
+		var any *Session
 		for i := len(pr.sessions) - 1; i >= 0; i-- {
-			if s := pr.sessions[i]; !s.Viewer {
+			s := pr.sessions[i]
+			if s.Viewer {
+				continue
+			}
+			if owner == "" || s.User == owner {
 				return s
 			}
-		}
-		return nil
-	}
-	if branchID != "" {
-		return pick(h.projects[key(p.ID, branchID)])
-	}
-	if s := pick(h.projects[key(p.ID, p.MainBranch)]); s != nil {
-		return s
-	}
-	for _, pr := range h.projects {
-		if pr.id == p.ID {
-			if s := pick(pr); s != nil {
-				return s
+			if any == nil {
+				any = s
 			}
 		}
+		return any
+	}
+	// Main's calls run only in a tab on main: a proposal tab would put
+	// them on the proposal.
+	if branchID == "" {
+		branchID = p.MainBranch
 	}
 
-	return nil
+	return pick(h.projects[key(p.ID, branchID)])
 }
 
 // BranchFollowTimeout bounds how long a call on a proposal branch waits
@@ -524,11 +587,24 @@ func callBudget(base time.Duration, args json.RawMessage) time.Duration {
 	return min(base+time.Duration(asked*float64(time.Second)), max(base, maxCallBudget))
 }
 
+// CallOptions tune where and how a command runs.
+type CallOptions struct {
+	// User is the person the agent works for; their tab runs the command.
+	User string
+	// Expect, when set, is the revision the agent based a change on: the
+	// tab refuses the change when the design is at another one.
+	Expect *int64
+}
+
 // Call runs a command in a browser that has the branch open and waits for
 // its result. The result is the command's JSON answer; a failed command
 // returns its error message as err.
-func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, args json.RawMessage, author string) (json.RawMessage, error) {
-	s := h.executor(p, branchID)
+func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, args json.RawMessage, author string, opts ...CallOptions) (json.RawMessage, error) {
+	var o CallOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	s := h.executor(p, branchID, o.User)
 	proposal := branchID != "" && branchID != p.MainBranch
 	if s == nil && proposal {
 		// The browser follows a new proposal by itself, a moment after
@@ -537,7 +613,7 @@ func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, 
 	}
 	if s == nil {
 		if proposal {
-			return nil, errors.New("the proposal branch is not open in a browser; open the project in Ket (it follows the agent's proposal automatically)")
+			return nil, errors.New("the proposal branch is not open in a browser: ask the user to open its tab in Ket (the proposal banner on the project lists it)")
 		}
 		return nil, ErrNoSession
 	}
@@ -559,7 +635,11 @@ func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, 
 		}
 	}()
 
-	if err := s.send(ctx, map[string]any{"t": "call", "id": id, "cmd": cmd, "args": args, "author": author}); err != nil {
+	frame := map[string]any{"t": "call", "id": id, "cmd": cmd, "args": args, "author": author}
+	if o.Expect != nil {
+		frame["expect"] = *o.Expect
+	}
+	if err := s.send(ctx, frame); err != nil {
 		return nil, fmt.Errorf("send to browser; %w", err)
 	}
 
@@ -585,7 +665,25 @@ func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, 
 
 // Activity shows what an agent is doing to everyone with the project open.
 func (h *Hub) Activity(ctx context.Context, projectID, author, text string) {
-	h.Notify(ctx, projectID, map[string]any{"t": "activity", "author": author, "text": text})
+	h.Notify(ctx, projectID, map[string]any{"t": "activity", "author": author, "name": h.AgentName(projectID, author), "text": text})
+}
+
+// BranchOpen reports whether a browser (not read-only) has the branch open.
+func (h *Hub) BranchOpen(p *store.Project, branchID string) bool {
+	if branchID == "" {
+		branchID = p.MainBranch
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if pr := h.projects[key(p.ID, branchID)]; pr != nil {
+		for _, s := range pr.sessions {
+			if !s.Viewer {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // Notify sends a frame to every session of a project, on any branch.
