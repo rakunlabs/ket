@@ -636,10 +636,15 @@ it changes, so every dimension can be an expression over parameters.
 - Selectors pick faces/edges by meaning (">Z" top, "|Z" vertical edges).
   Check them with list_faces / list_edges when unsure.
 - To change a size the user points at ("make this wall thicker", "this
-  hole 4 mm"): get_dimensions name lists every number the body is made
-  from with an id, measure_element reads a face or edge by index (hole
-  diameter, wall thickness), set_dimension id changes it (the parameter
-  when it is one). render dimensions: true draws the sizes on the image.
+  hole 4 mm"): measure_element reads a face or edge by index (hole
+  diameter, wall thickness) and says made_by, the feature that made that
+  face; with other it measures between two (hole to hole, axis to edge,
+  plane gap, angle); on an STL/3MF mesh give point instead (face size and
+  wall). get_dimensions name lists every number the body is made from with
+  an id (failing: the failing checks it can fix); preview_dimension shows
+  what a change would break, set_dimension id makes it (the parameter when
+  it is one). render dimensions: true and drawing draw the sizes; lengths
+  show in set_display_units (mm or inch; the design stays in mm).
 - Make cutting tools overlap the material they cut by at least 0.5 mm on
   each open side, and avoid coplanar faces between tool and target.
 - Prefer one shell over many cuts for enclosures; add clearance (0.2-0.5 mm)

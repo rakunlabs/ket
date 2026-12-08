@@ -99,6 +99,7 @@
   --view-sel: var(--yellow);
   --view-hl: var(--yellow);
   --view-dim: #1d4ed8;
+  --view-dim-2: #7c3aed;
   --board-bg: #171714;
   --sch-bg: #fdfdfb;
   --sch-grid: #e6e6e0;
@@ -168,6 +169,7 @@
   --view-sel: var(--yellow);
   --view-hl: var(--yellow);
   --view-dim: #7aa7ff;
+  --view-dim-2: #b69cff;
   --board-bg: #121210;
   --sch-bg: #171714;
   --sch-grid: #262623;
@@ -227,6 +229,7 @@
     --view-sel: var(--yellow);
     --view-hl: var(--yellow);
     --view-dim: #7aa7ff;
+    --view-dim-2: #b69cff;
     --board-bg: #121210;
     --sch-bg: #171714;
     --sch-grid: #262623;

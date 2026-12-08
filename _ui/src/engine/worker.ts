@@ -69,6 +69,9 @@ export type WorkerRequest =
   | { id: number; type: 'connectors'; name: string; selector?: Selector; limit?: number }
   | { id: number; type: 'measure'; name: string; other?: string }
   | { id: number; type: 'element'; name: string; kind: 'face' | 'edge'; index: number }
+  | { id: number; type: 'dimension_context'; sketches: string[]; mated: string[] }
+  | { id: number; type: 'mesh_facet'; name: string; point: [number, number, number] }
+  | { id: number; type: 'elements_between'; a: { name: string; face?: number; edge?: number }; b: { name: string; face?: number; edge?: number } }
   | { id: number; type: 'checks' }
   | { id: number; type: 'mass'; items: { name: string; density?: number; from?: string }[] }
   | { id: number; type: 'solids'; name: string }
@@ -156,6 +159,15 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'element':
         result = k.element(req.name, req.kind, req.index)
+        break
+      case 'dimension_context':
+        result = k.dimensionContext(req.sketches, req.mated)
+        break
+      case 'mesh_facet':
+        result = k.meshFacet(req.name, req.point)
+        break
+      case 'elements_between':
+        result = k.elementsBetween(req.a, req.b)
         break
       case 'sketch':
         result = k.sketchReport(req.name)

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { applyOp, command, emptyDoc, localKernel, parseArgs, prepareOperation, type Doc } from '../src/engine'
 import { Kernel } from '../src/engine/kernel'
+import { facetAt } from '../src/engine/mesh-facets'
 import { type TriMesh, mergeMeshes, paintFilament, read3MF, unzip, write3MF, writeSTL, zipFiles } from '../src/engine/model-files'
 import './setup'
 
@@ -348,5 +349,34 @@ describe('mesh bodies (STL, 3MF)', () => {
     await k.loadImport(url, await buf(writeSTL([open])))
     const doc = run(emptyDoc(), 'import', { name: 'broken', url })
     expect(k.build(doc).features[0].error).toMatch(/do not close into a solid/)
+  }, 60_000)
+})
+
+describe('mesh faces (measure_element point)', () => {
+  it('finds the flat patch at a point and the wall behind it', () => {
+    // A 40 × 20 × 6 box (12 triangles): its top is 2 triangles, the box is 6 thick there.
+    const top = facetAt(boxMesh([0, 0, 0], [40, 20, 6]), [10, 5, 6])!
+    expect(top).toMatchObject({ triangles: 2, normal: [0, 0, 1], area: 800, size: [40, 20, 0], wall: 6 })
+    // A side: 40 × 6, the box 20 deep behind it.
+    expect(facetAt(boxMesh([0, 0, 0], [40, 20, 6]), [10, 0, 3])).toMatchObject({ normal: [0, -1, 0], size: [40, 0, 6], wall: 20 })
+    // A dense mesh: every small triangle of the face joins the patch.
+    expect(facetAt(denseBox([0, 0, 0], [100, 20, 10], 10), [50, 10, 10])).toMatchObject({ triangles: 200, size: [100, 20, 0], wall: 10 })
+    expect(facetAt(boxMesh([0, 0, 0], [40, 20, 6]), [10, 5, 9])).toBeUndefined()
+  })
+
+  it('measures a mesh body at a point after a pocket is cut', async () => {
+    const k = new Kernel()
+    const url = 'ket:asset/f/plate.stl'
+    let doc = run(emptyDoc(), 'import', { name: 'plate', url })
+    doc = run(doc, 'box', { name: 'pocket', size: [20, 10, 10], translate: [50, 10, 4] })
+    doc = run(doc, 'boolean', { name: 'cut', op: 'cut', target: 'plate', tools: ['pocket'] })
+    await k.loadImport(url, await buf(writeSTL([denseBox([0, 0, 0], [100, 20, 10], 60)])))
+    k.build(doc)
+    const def = command('measure_element')!
+    const q = (args: unknown) => def.run!({ doc, kernel: localKernel(k, doc) }, parseArgs(def, args) as never) as Promise<any>
+    // The pocket floor at z = 4: 4 mm of material under it.
+    expect(await q({ name: 'cut', point: [50, 10, 4] })).toMatchObject({ kind: 'facet', normal: [0, 0, 1], size: [20, 10, 0], wall: 4 })
+    await expect(q({ name: 'cut', face: 0 })).rejects.toThrow(/give point/)
+    await expect(q({ name: 'cut', point: [50, 10, 40] })).rejects.toThrow(/no face of "cut"/)
   }, 60_000)
 })

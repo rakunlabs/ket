@@ -34,6 +34,12 @@ export interface KernelAPI {
   /** Connector frames of a body's faces (flat: center + normal; cylinder: axis, radius), its std_part connectors and its mate. */
   connectors(name: string, selector?: Selector, limit?: number): Promise<Record<string, unknown>>
   measure(name: string, other?: string): Promise<Record<string, unknown>>
+  /** The flat patch of a triangle-mesh body at a surface point: size, area, normal, wall. */
+  meshFacet(name: string, point: [number, number, number]): Promise<Record<string, unknown>>
+  /** Distance, angle and axis spacing between two faces or edges (by index). */
+  elementsBetween(a: { name: string; face?: number; edge?: number }, b: { name: string; face?: number; edge?: number }): Promise<Record<string, unknown>>
+  /** Where sketch dimensions sit and how mated features moved (get_dimensions, render dimensions). */
+  dimensionContext(sketches: string[], mated: string[]): Promise<import('./dimensions').DimensionContext>
   /** Sizes of one face or edge of a body by index (as list_faces / list_edges number them). */
   element(name: string, kind: 'face' | 'edge', index: number): Promise<Record<string, unknown>>
   between(a: string | [number, number, number], b: string | [number, number, number]): Promise<Record<string, unknown>>
@@ -145,6 +151,9 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     connectors: async (n, s, l) => (await build(), kernel.connectors(n, s, l ?? 60)),
     measure: async (n, o) => (await build(), kernel.measure(n, o)),
     element: async (n, kind, i) => (await build(), kernel.element(n, kind, i)),
+    dimensionContext: async (s, m) => (await build(), kernel.dimensionContext(s, m)),
+    elementsBetween: async (a, b) => (await build(), kernel.elementsBetween(a, b)),
+    meshFacet: async (n, p) => (await build(), kernel.meshFacet(n, p)),
     between: async (a, b) => (await build(), kernel.between(a, b)),
     checks: async () => (await build(), kernel.checks(doc)),
     massProps: async (items) => (await build(), kernel.massProps(items)),

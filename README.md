@@ -188,12 +188,20 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   (features or points).
 - **Dimensions on the model** (D cycles off / selected / all): dimension
   lines with values on the selected body (or every body): overall size and
-  the feature sizes that sit on it (box width, radius). Click a value, or
-  one in the panel's Dimensions list (every number in the body's features
-  and sketches), to change it: the parameter it names, or only that field.
-  Clicking a face or edge shows its size on the model (hole Ø, wall
-  thickness, edge length, arc radius) and which dimensions set it. Agents:
-  `get_dimensions`, `measure_element`, `set_dimension`, `render dimensions`.
+  the feature and sketch sizes that sit on it (box width, hole radius,
+  sketch length), also on moved, mated, instanced and mirrored parts. Click
+  a value, or one in the panel's Dimensions list, to change it (the
+  parameter it names, or only that field); the editor previews what the
+  change would break and completes parameter names. Drag a value along its
+  line to change it (0.5 mm steps, Alt 0.1). Sizes a failing check is about
+  are red. Clicking a face or edge shows its size on the model (hole Ø,
+  wall or gap, edge length, arc radius), the feature that made it and the
+  dimensions that set it; Shift+click a second one to measure between them
+  (hole to hole, axis to face, plane gap, angle). STL/3MF meshes: the flat
+  face at the click and the wall behind it. mm/inch toggle (display only).
+  Drawings carry the feature sizes too. Agents: `get_dimensions`,
+  `measure_element` (`other`, `point`), `preview_dimension`,
+  `set_dimension`, `set_display_units`, `render dimensions`.
 - **BOM check** (`check_bom`, BOM button in the PCB view): LCSC stock and
   price for N boards, order rounding, basic/extended parts and their fees,
   stock problems; prices refresh daily.

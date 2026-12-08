@@ -769,7 +769,7 @@ export class Scene3D {
     this.fitStudio()
     if (this.gizmoTarget) this.inspect(this.gizmoTarget)
     // A rebuilt body object dropped the marker with it.
-    if (this.element && this.elementMarker?.parent?.parent !== this.model) this.highlightElement(this.element)
+    if (this.elements.length && this.elementMarkers.some((m) => m.parent?.parent !== this.model)) this.highlightElements(this.elements)
     if (!this.framed && meshes.length) {
       // A hidden tab has no size yet: frame once it is laid out.
       if (this.canvas.clientWidth && this.canvas.clientHeight) this.frame()
@@ -1110,85 +1110,67 @@ export class Scene3D {
     // An edge behind the surface under the cursor (the far side of the body) is not the one clicked.
     const depth = this.camera.position.distanceTo(new THREE.Vector3(...base.point))
     const slack = Math.max(depth * 0.01, 0.05)
-    const wa = new THREE.Vector3()
-    const wb = new THREE.Vector3()
     const r = this.canvas.getBoundingClientRect()
-    const mx = clientX - r.left
-    const my = clientY - r.top
     const o = this.model.children.find((c) => c.userData.name === base.name)
     o?.updateMatrixWorld()
     const v = new THREE.Vector3()
-    const screen = (i: number) => {
-      v.set(m.edges[i * 3], m.edges[i * 3 + 1], m.edges[i * 3 + 2])
-      if (o) v.applyMatrix4(o.matrixWorld)
-      v.project(this.camera)
+    const toWorld = (p: V3): V3 => {
+      if (!o) return p
+      v.set(...p).applyMatrix4(o.matrixWorld)
+      return [v.x, v.y, v.z]
+    }
+    const project = (p: V3) => {
+      v.set(...p).project(this.camera)
       return { x: ((v.x + 1) / 2) * r.width, y: ((1 - v.y) / 2) * r.height, z: v.z }
     }
-    let best: { edge: number; d: number } | undefined
-    for (let g = 0; g < m.edgeGroups.length / 2; g++) {
-      const start = m.edgeGroups[g * 2]
-      const count = m.edgeGroups[g * 2 + 1]
-      for (let i = start; i + 1 < start + count; i += 2) {
-        const a = screen(i)
-        const b = screen(i + 1)
-        if (a.z > 1 || b.z > 1) continue
-        const abx = b.x - a.x
-        const aby = b.y - a.y
-        const len2 = abx * abx + aby * aby || 1
-        const t = Math.max(0, Math.min(1, ((mx - a.x) * abx + (my - a.y) * aby) / len2))
-        const d = Math.hypot(a.x + abx * t - mx, a.y + aby * t - my)
-        if (d > px || (best && d >= best.d)) continue
-        wa.set(m.edges[i * 3], m.edges[i * 3 + 1], m.edges[i * 3 + 2])
-        wb.set(m.edges[i * 3 + 3], m.edges[i * 3 + 4], m.edges[i * 3 + 5])
-        if (o) {
-          wa.applyMatrix4(o.matrixWorld)
-          wb.applyMatrix4(o.matrixWorld)
-        }
-        if (this.camera.position.distanceTo(wa.lerp(wb, t)) > depth + slack) continue
-        best = { edge: g, d }
-      }
-    }
-    return best ? { name: base.name, edge: best.edge } : undefined
+    const cam = this.camera.position
+    const edge = nearestEdge(m, { x: clientX - r.left, y: clientY - r.top }, toWorld, project, [cam.x, cam.y, cam.z], depth + slack, px)
+    return edge === undefined ? undefined : { name: base.name, edge }
   }
 
-  private elementMarker: THREE.Object3D | undefined
-  private element: { name: string; face?: number; edge?: number } | undefined
+  private elementMarkers: THREE.Object3D[] = []
+  private elements: { name: string; face?: number; edge?: number }[] = []
 
-  /** Highlights one face or edge of a body (the element being measured), or nothing. */
-  highlightElement(e: { name: string; face?: number; edge?: number } | undefined) {
-    this.element = e
-    if (this.elementMarker) {
-      this.elementMarker.parent?.remove(this.elementMarker)
-      disposeTree(this.elementMarker)
-      this.elementMarker = undefined
+  /** Highlights faces or edges of bodies (what is being measured: one, or two to measure between), or nothing. */
+  highlightElements(list: { name: string; face?: number; edge?: number }[]) {
+    this.elements = list
+    // Markers on a body object that was rebuilt went (and were freed) with it.
+    for (const m of this.elementMarkers) {
+      if (m.parent?.parent !== this.model) continue
+      m.parent.remove(m)
+      disposeTree(m)
     }
-    if (!e) return
-    const m = this.meshes.find((x) => x.name === e.name)
-    const o = this.model.children.find((c) => c.userData.name === e.name)
-    if (!m || !o) return
-    let marker: THREE.Object3D | undefined
-    if (e.face !== undefined && e.face * 2 < m.faceGroups.length) {
-      const start = m.faceGroups[e.face * 2]
-      const count = m.faceGroups[e.face * 2 + 1]
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.BufferAttribute(m.vertices, 3))
-      geo.setIndex(new THREE.BufferAttribute(m.triangles.slice(start, start + count), 1))
-      const mat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45, depthTest: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: this.clip })
-      marker = new THREE.Mesh(geo, mat)
-    } else if (e.edge !== undefined && e.edge * 2 < m.edgeGroups.length) {
-      const start = m.edgeGroups[e.edge * 2]
-      const count = m.edgeGroups[e.edge * 2 + 1]
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.BufferAttribute(m.edges.slice(start * 3, (start + count) * 3), 3))
-      marker = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false }))
-    }
-    if (!marker) return
-    marker.renderOrder = 9
-    // Display only: clicks go through it to the body, and AO and shadows leave it out.
-    marker.raycast = () => {}
-    marker.userData.noAO = true
-    o.add(marker)
-    this.elementMarker = marker
+    this.elementMarkers = []
+    list.forEach((e, i) => {
+      const m = this.meshes.find((x) => x.name === e.name)
+      const o = this.model.children.find((c) => c.userData.name === e.name)
+      if (!m || !o) return
+      // The first pick blue, the second (measured against) violet.
+      const color = i === 0 ? 0x3b82f6 : 0x8b5cf6
+      let marker: THREE.Object3D | undefined
+      if (e.face !== undefined && e.face * 2 < m.faceGroups.length) {
+        const start = m.faceGroups[e.face * 2]
+        const count = m.faceGroups[e.face * 2 + 1]
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.BufferAttribute(m.vertices, 3))
+        geo.setIndex(new THREE.BufferAttribute(m.triangles.slice(start, start + count), 1))
+        const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthTest: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: this.clip })
+        marker = new THREE.Mesh(geo, mat)
+      } else if (e.edge !== undefined && e.edge * 2 < m.edgeGroups.length) {
+        const start = m.edgeGroups[e.edge * 2]
+        const count = m.edgeGroups[e.edge * 2 + 1]
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.BufferAttribute(m.edges.slice(start * 3, (start + count) * 3), 3))
+        marker = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, depthTest: false }))
+      }
+      if (!marker) return
+      marker.renderOrder = 9
+      // Display only: clicks go through it to the body, and AO and shadows leave it out.
+      marker.raycast = () => {}
+      marker.userData.noAO = true
+      o.add(marker)
+      this.elementMarkers.push(marker)
+    })
   }
 
   /** Marks the point the cursor would snap to (or nothing). */
@@ -1861,6 +1843,40 @@ function bodyObject(
   }
 
   return g
+}
+
+/**
+ * The B-rep edge of a body nearest to a screen point within px pixels, by
+ * index (edgeGroups): its segments are moved to the world (toWorld),
+ * projected (project gives px and NDC z), and a segment farther from the
+ * camera than maxDepth at the nearest point (behind the surface clicked) is
+ * not taken.
+ */
+export function nearestEdge(m: { edges: Float32Array; edgeGroups: Uint32Array }, at: { x: number; y: number }, toWorld: (p: V3) => V3, project: (p: V3) => { x: number; y: number; z: number }, cam: V3, maxDepth: number, px = 7): number | undefined {
+  const E = m.edges
+  const pt = (i: number): V3 => toWorld([E[i * 3], E[i * 3 + 1], E[i * 3 + 2]])
+  let best: { edge: number; d: number } | undefined
+  for (let g = 0; g < m.edgeGroups.length / 2; g++) {
+    const start = m.edgeGroups[g * 2]
+    const count = m.edgeGroups[g * 2 + 1]
+    for (let i = start; i + 1 < start + count; i += 2) {
+      const wa = pt(i)
+      const wb = pt(i + 1)
+      const a = project(wa)
+      const b = project(wb)
+      if (a.z > 1 || b.z > 1) continue
+      const abx = b.x - a.x
+      const aby = b.y - a.y
+      const len2 = abx * abx + aby * aby || 1
+      const t = Math.max(0, Math.min(1, ((at.x - a.x) * abx + (at.y - a.y) * aby) / len2))
+      const d = Math.hypot(a.x + abx * t - at.x, a.y + aby * t - at.y)
+      if (d > px || (best && d >= best.d)) continue
+      const w: V3 = [wa[0] + (wb[0] - wa[0]) * t, wa[1] + (wb[1] - wa[1]) * t, wa[2] + (wb[2] - wa[2]) * t]
+      if (dist(w, cam) > maxDepth) continue
+      best = { edge: g, d }
+    }
+  }
+  return best?.edge
 }
 
 /** Ends, midpoints and arc centers of a body's B-rep edges. */

@@ -3,6 +3,9 @@
 // third-angle order with overall dimensions, written as SVG, PDF or DXF.
 // Everything here is plain geometry and text: no canvas, deterministic.
 
+import type { DisplayUnits } from './doc'
+import { fmtValue } from './dimensions'
+
 export type P2 = [number, number]
 /** One polyline of a view, in view coordinates (mm, y up). */
 export type Line = P2[]
@@ -22,6 +25,8 @@ export interface Dimension {
   /** Offset of the dimension line from a–b, perpendicular, on the sheet (mm). */
   offset: number
   text: string
+  /** A radius: a leader from the center a to the arc at b, one arrow at b, no extension lines. */
+  radius?: boolean
 }
 
 export interface Sheet {
@@ -34,6 +39,8 @@ export interface Sheet {
   views: (View & { at: P2 })[]
   dimensions: Dimension[]
   notes: string[]
+  /** The unit the dimension texts are in (default mm). */
+  unit?: 'mm' | 'in'
 }
 
 /** Parses replicad's SVG path data ("M x y L x y ... Z", "A" arcs sampled) into polylines; y flipped to point up. */
@@ -133,7 +140,8 @@ const SCALES = [10, 5, 4, 2, 1, 0.5, 0.25, 0.2, 0.1, 0.05, 0.02, 0.01]
  * scale that fits, and adds overall dimensions of front (width, height)
  * and top or right (depth).
  */
-export function layoutSheet(views: View[], opts: { title: string; paper?: keyof typeof PAPER; scale?: number; notes?: string[] }): Sheet {
+export function layoutSheet(views: View[], opts: { title: string; paper?: keyof typeof PAPER; scale?: number; notes?: string[]; display?: DisplayUnits }): Sheet {
+  const len = (v: number) => (opts.display?.unit === 'in' ? fmtValue(v, 'mm', opts.display).replace(/"$/, '') : fmt(v))
   const [W, H] = PAPER[opts.paper ?? 'A4']
   const margin = 15
   const titleH = 18
@@ -182,16 +190,95 @@ export function layoutSheet(views: View[], opts: { title: string; paper?: keyof 
   const sheetPt = (v: View, p: P2): P2 => [at(v)[0] + p[0] * scale, at(v)[1] + p[1] * scale]
   if (front) {
     const [lo, hi] = front.box
-    dims.push({ a: sheetPt(front, [lo[0], lo[1]]), b: sheetPt(front, [hi[0], lo[1]]), offset: -8, text: fmt(hi[0] - lo[0]) })
-    dims.push({ a: sheetPt(front, [lo[0], lo[1]]), b: sheetPt(front, [lo[0], hi[1]]), offset: 8, text: fmt(hi[1] - lo[1]) })
+    dims.push({ a: sheetPt(front, [lo[0], lo[1]]), b: sheetPt(front, [hi[0], lo[1]]), offset: -8, text: len(hi[0] - lo[0]) })
+    dims.push({ a: sheetPt(front, [lo[0], lo[1]]), b: sheetPt(front, [lo[0], hi[1]]), offset: 8, text: len(hi[1] - lo[1]) })
   }
   const depthView = right ?? top
   if (depthView) {
     const [lo, hi] = depthView.box
-    if (depthView === right) dims.push({ a: sheetPt(right, [lo[0], lo[1]]), b: sheetPt(right, [hi[0], lo[1]]), offset: -8, text: fmt(hi[0] - lo[0]) })
-    else dims.push({ a: sheetPt(top!, [hi[0], lo[1]]), b: sheetPt(top!, [hi[0], hi[1]]), offset: -8, text: fmt(hi[1] - lo[1]) })
+    if (depthView === right) dims.push({ a: sheetPt(right, [lo[0], lo[1]]), b: sheetPt(right, [hi[0], lo[1]]), offset: -8, text: len(hi[0] - lo[0]) })
+    else dims.push({ a: sheetPt(top!, [hi[0], lo[1]]), b: sheetPt(top!, [hi[0], hi[1]]), offset: -8, text: len(hi[1] - lo[1]) })
   }
-  return { title: opts.title, width: W, height: H, scale, views: placed, dimensions: dims, notes: opts.notes ?? [] }
+  return { title: opts.title, width: W, height: H, scale, views: placed, dimensions: dims, notes: opts.notes ?? [], ...(opts.display?.unit === 'in' ? { unit: 'in' as const } : {}) }
+}
+
+/** How each named view maps a world point to its own (u, v), as replicad projects them. */
+export const VIEW_MAP: Record<string, (p: [number, number, number]) => P2> = {
+  front: (p) => [p[0], p[2]],
+  back: (p) => [-p[0], p[2]],
+  top: (p) => [p[0], -p[1]],
+  bottom: (p) => [p[0], p[1]],
+  right: (p) => [-p[1], p[2]],
+  left: (p) => [p[1], p[2]],
+}
+/** The world direction each view looks along (toward the model). */
+const VIEW_LOOK: Record<string, [number, number, number]> = { front: [0, 1, 0], back: [0, -1, 0], top: [0, 0, -1], bottom: [0, 0, 1], right: [-1, 0, 0], left: [1, 0, 0] }
+
+export interface DrawingDim {
+  /** World ends of the measured span and where its line sits (as get_dimensions anchors). */
+  kind: 'linear' | 'radius'
+  a: [number, number, number]
+  b: [number, number, number]
+  dir: [number, number, number]
+  text: string
+}
+
+/**
+ * Adds feature dimensions to a laid-out sheet: each goes on the first
+ * orthographic view (front, top, right, ...) that sees it full length (its
+ * line across the look direction), not on a view where it would repeat an
+ * overall dimension already drawn there, and not twice. Radii get a leader
+ * with "R". Returns how many were placed.
+ */
+export function addFeatureDimensions(sheet: Sheet, dims: DrawingDim[]): number {
+  const order = ['front', 'top', 'right', 'left', 'back', 'bottom']
+  const views = order.map((n) => sheet.views.find((v) => v.name === n)).filter((v): v is Sheet['views'][number] => !!v)
+  const sheetPt = (v: Sheet['views'][number], p: P2): P2 => [v.at[0] + p[0] * sheet.scale, v.at[1] + p[1] * sheet.scale]
+  const seen = new Set(sheet.dimensions.map((d) => key(d.a, d.b, d.text)))
+  let placed = 0
+  for (const d of dims) {
+    const w = [d.b[0] - d.a[0], d.b[1] - d.a[1], d.b[2] - d.a[2]] as const
+    const len = Math.hypot(w[0], w[1], w[2])
+    if (len < 1e-6) continue
+    for (const v of views) {
+      const look = VIEW_LOOK[v.name]
+      // Only where the measured span lies across the view (full length on paper).
+      if (Math.abs(w[0] * look[0] + w[1] * look[1] + w[2] * look[2]) / len > 1e-3) continue
+      // A radius only where its circle shows as a circle: looking along its axis.
+      if (d.kind === 'radius' && Math.abs(d.dir[0] * look[0] + d.dir[1] * look[1] + d.dir[2] * look[2]) < 0.999) continue
+      const map = VIEW_MAP[v.name]
+      const a = sheetPt(v, map(d.a))
+      const b = sheetPt(v, map(d.b))
+      // Too small to read on the sheet.
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 3) continue
+      if (d.kind === 'linear') {
+        // Off the span on the side its line sits (dir, on paper), beyond the overall dimensions.
+        const o = map(d.dir)
+        const ax = b[0] - a[0]
+        const ay = b[1] - a[1]
+        const al = Math.hypot(ax, ay)
+        const side = Math.sign((-ay / al) * o[0] + (ax / al) * o[1]) || 1
+        const k = key(a, b, d.text)
+        if (seen.has(k)) break
+        seen.add(k)
+        sheet.dimensions.push({ a, b, offset: side * 15, text: d.text.replace(/"$/, '') })
+      } else {
+        const k = key(a, b, d.text)
+        if (seen.has(k)) break
+        seen.add(k)
+        // A radius: leader from the center out (offset 0 draws it on the span), arrow at the arc.
+        sheet.dimensions.push({ a, b, offset: 0, text: d.text.replace(/"$/, ''), radius: true })
+      }
+      placed++
+      break
+    }
+  }
+  return placed
+}
+
+const key = (a: P2, b: P2, text: string) => {
+  const [p, q] = a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]) ? [a, b] : [b, a]
+  return `${p.map((x) => x.toFixed(2))}|${q.map((x) => x.toFixed(2))}|${text}`
 }
 
 const scaleText = (s: number) => (s >= 1 ? `${fmt(s)}:1` : `1:${fmt(1 / s)}`)
@@ -219,6 +306,14 @@ export function sheetGeometry(s: Sheet): SheetGeometry {
     const len = Math.hypot(dx, dy) || 1
     const nx = -dy / len
     const ny = dx / len
+    if (d.radius) {
+      const ux = dx / len
+      const uy = dy / len
+      g.thin.push([d.a, d.b], [[d.b[0] - ux * 2.5 + nx * 0.7, d.b[1] - uy * 2.5 + ny * 0.7], d.b, [d.b[0] - ux * 2.5 - nx * 0.7, d.b[1] - uy * 2.5 - ny * 0.7]])
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI
+      g.texts.push({ at: [(d.a[0] + d.b[0]) / 2 + nx * 1.2, (d.a[1] + d.b[1]) / 2 + ny * 1.2], size: 3, text: d.text, anchor: 'middle', angle: Math.abs(angle) > 90 ? angle - 180 : angle })
+      continue
+    }
     const a: P2 = [d.a[0] + nx * d.offset, d.a[1] + ny * d.offset]
     const b: P2 = [d.b[0] + nx * d.offset, d.b[1] + ny * d.offset]
     const ext = Math.sign(d.offset) * 1.5
@@ -242,7 +337,7 @@ export function sheetGeometry(s: Sheet): SheetGeometry {
   g.visible.push([[W - m - bw, m], [W - m - bw, m + bh], [W - m, m + bh]])
   g.thin.push([[W - m - bw, m + bh / 2], [W - m, m + bh / 2]], [[W - m - 30, m], [W - m - 30, m + bh / 2]])
   g.texts.push({ at: [W - m - bw + 3, m + bh / 2 + 3], size: 5, text: s.title, anchor: 'start' })
-  g.texts.push({ at: [W - m - bw + 3, m + 3], size: 3, text: 'Dimensions in mm. Third-angle projection. Ket', anchor: 'start' })
+  g.texts.push({ at: [W - m - bw + 3, m + 3], size: 3, text: `Dimensions in ${s.unit === 'in' ? 'inch' : 'mm'}. Third-angle projection. Ket`, anchor: 'start' })
   g.texts.push({ at: [W - m - 15, m + 3], size: 3.5, text: scaleText(s.scale), anchor: 'middle' })
   s.notes.forEach((n, i) => g.texts.push({ at: [m + 4, m + 4 + i * 5], size: 3, text: n, anchor: 'start' }))
   return g

@@ -30,11 +30,13 @@ import { type ZoneFill, fillZones } from './pcb/zones'
 import { teardrops } from './pcb/teardrops'
 import type { BoardState } from './pcb/state'
 import { type SolvedSketch, solveSketch } from './sketch'
+import { type SketchAnchor, sketchDimensionAnchors, sketchToWorld } from './sketch-anchors'
+import { facetAt } from './mesh-facets'
 import { drawSection } from './section-draw'
 import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
 import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
-import { between, distanceOf, elementFacts, measure, overlapOf } from './kernel/measure'
+import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
 import { simulateMotion, sweepMotion } from './kernel/motion-run'
@@ -43,7 +45,9 @@ import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
-import { linkKey, linkModel, listConnectors, mateInfos, solveBuiltLinks } from './kernel/assembly'
+import { linkKey, linkModel, listConnectors, mateInfos, matePoseOf, solveBuiltLinks } from './kernel/assembly'
+import type { Pose } from './mates'
+import type { DimensionContext } from './dimensions'
 import { type FastenerPart, type HoleAxisInfo, fastenerParts, holeAxes, listHoles } from './kernel/holes'
 import { massProps } from './kernel/mass'
 import { flatReport } from './kernel/sheetmetal'
@@ -455,8 +459,12 @@ export class Kernel {
     const appearance = this.appearanceStatus(doc)
     if (appearance.length) result.appearance = appearance
 
+    this.lastBuild = result
     return result
   }
+
+  /** The result of the last build (queries that need parameters and boxes as built). */
+  lastBuild: BuildResult | undefined
 
   private board: ResolvedBoard | undefined
   private boardKey = ''
@@ -1099,10 +1107,7 @@ export class Kernel {
           continue
         }
       }
-      const to3 = (u: number, v: number): V3 =>
-        frame
-          ? [frame.origin[0] + frame.u[0] * u + frame.v[0] * v, frame.origin[1] + frame.u[1] * u + frame.v[1] * v, frame.origin[2] + frame.u[2] * u + frame.v[2] * v]
-          : s.plane === 'XY' ? [u, v, off] : s.plane === 'XZ' ? [u, off, v] : [off, u, v]
+      const to3 = sketchToWorld(s.plane, off, frame)
       const lines: number[] = []
       const construction: number[] = []
       const seg = (dst: number[], a: V3, b: V3) => dst.push(...a, ...b)
@@ -1129,6 +1134,38 @@ export class Kernel {
       }
       const used = doc.features.some((f) => sketchesOf(f).includes(s.name))
       out.push({ name: s.name, ok: sk.ok, dof: sk.dof, used, lines: new Float32Array(lines), construction: new Float32Array(construction) })
+    }
+    return out
+  }
+
+  /**
+   * What get_dimensions needs from the build to place dimensions on the
+   * model: where each sketch dimension sits (sketch → field → anchor, in the
+   * sketch's own world) and the rigid move of each mated feature.
+   */
+  dimensionContext(sketches: string[], mated: string[]): DimensionContext {
+    const poses: Record<string, Pose> = {}
+    for (const name of mated) {
+      const p = matePoseOf(this, name)
+      if (p) poses[name] = p
+    }
+    return { sketchAnchors: this.sketchAnchors(sketches), poses }
+  }
+
+  /** Where each sketch dimension (length, distance, radius) sits in the world; sketches that do not solve or place are left out. */
+  private sketchAnchors(names: string[]): Record<string, Record<string, SketchAnchor>> {
+    const out: Record<string, Record<string, SketchAnchor>> = {}
+    for (const name of names) {
+      const s = this.doc?.sketches.find((x) => x.name === name)
+      if (!s) continue
+      try {
+        const sk = this.sketch(name)
+        if (!sk.ok) continue
+        const frame = s.on ? this.sketchFrame(s) : undefined
+        out[name] = sketchDimensionAnchors(s, sk, sketchToWorld(s.plane, num(s.offset, this.params, 'offset', 0), frame))
+      } catch {
+        // Unsolved or unplaced: its dimensions stay in the list only.
+      }
     }
     return out
   }
@@ -1292,6 +1329,24 @@ export class Kernel {
 
   measure(a: string, b?: string): Record<string, unknown> {
     return measure(this, a, b)
+  }
+
+  /** Distance, angle and axis spacing between two faces or edges (measure_element with other). */
+  elementsBetween(a: ElementRef, b: ElementRef): Record<string, unknown> {
+    return elementsBetween(this, a, b)
+  }
+
+  /** The flat patch of a triangle-mesh body at a point on its surface: size, area, normal and the wall behind it. */
+  meshFacet(name: string, point: V3): Record<string, unknown> {
+    if (!this.isMeshBody(name)) throw new Error(`"${name}" is not a triangle mesh; give face or edge (list_faces / list_edges) for a B-rep body`)
+    const m = this.meshOf(name)
+    try {
+      const f = facetAt(m.triMesh(), point)
+      if (!f) throw new Error(`no face of "${name}" at [${point.join(', ')}]: give a point on its surface (the viewport's pick, or section to find one)`)
+      return { kind: 'facet', type: 'plane', ...f }
+    } finally {
+      m.delete()
+    }
   }
 
   /** Sizes of one face or edge by index (measure_element). */

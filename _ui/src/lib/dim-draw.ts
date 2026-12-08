@@ -3,9 +3,9 @@
 // arrows between them, and the value in the middle. Radii are a line from
 // the center out with "R". Geometry is world mm; the drawing is in screen px.
 
-import type { DimLine } from '../engine/dimensions'
+import { type DimLine, fmtValue } from '../engine/dimensions'
 
-export { type DimLine, fmtValue } from '../engine/dimensions'
+export { type DimLine, fmtValue }
 
 type V3 = [number, number, number]
 
@@ -84,14 +84,19 @@ export function arrowPoints(x: number, y: number, angle: number, size = 7): [num
   ]
 }
 
-/** Draws laid-out dimensions onto a 2D canvas (rendered images). */
+const DIM = '#1d4ed8'
+/** A dimension a failing check is about. */
+const FAILING = '#c4372f'
+
+/** Draws laid-out dimensions onto a 2D canvas (rendered images); those of failing checks in red. */
 export function drawDims(ctx: CanvasRenderingContext2D, shapes: DimShape[], scale = 1) {
   const font = Math.max(11, Math.round(12 * scale))
   ctx.save()
   ctx.lineWidth = Math.max(1, scale)
-  ctx.strokeStyle = '#1d4ed8'
-  ctx.fillStyle = '#1d4ed8'
   for (const s of shapes) {
+    const color = s.line.failing?.length ? FAILING : DIM
+    ctx.strokeStyle = color
+    ctx.fillStyle = color
     ctx.beginPath()
     for (const [x1, y1, x2, y2] of s.segs) {
       ctx.moveTo(x1, y1)
@@ -110,13 +115,14 @@ export function drawDims(ctx: CanvasRenderingContext2D, shapes: DimShape[], scal
   }
   ctx.font = `600 ${font}px ui-monospace, monospace`
   for (const s of shapes) {
+    const color = s.line.failing?.length ? FAILING : DIM
     const w = ctx.measureText(s.line.text).width + 8
     const h = font + 4
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
     ctx.fillRect(s.label.x - w / 2, s.label.y - h / 2, w, h)
-    ctx.strokeStyle = '#1d4ed8'
+    ctx.strokeStyle = color
     ctx.strokeRect(s.label.x - w / 2, s.label.y - h / 2, w, h)
-    ctx.fillStyle = '#1d4ed8'
+    ctx.fillStyle = color
     ctx.fillText(s.line.text, s.label.x - w / 2 + 4, s.label.y + font / 2 - 2)
   }
   ctx.restore()
@@ -134,4 +140,34 @@ export function faceCamera(l: DimLine, cam: V3): DimLine {
   if (l.axis === 'X') return { ...l, a: [lo[0], nearY, lo[2]], b: [hi[0], nearY, lo[2]], dir: [0, sy, 0] }
   if (l.axis === 'Y') return { ...l, a: [nearX, lo[1], lo[2]], b: [nearX, hi[1], lo[2]], dir: [sx, 0, 0] }
   return { ...l, a: [nearX, farY, lo[2]], b: [nearX, farY, hi[2]], dir: [sx, 0, 0] }
+}
+
+/**
+ * Dragging a dimension: the pointer's move (px) along the dimension line on
+ * screen, turned into mm with the line's scale (its world length over its
+ * screen length). Moving toward the arrow end makes it longer.
+ */
+export function dragDelta(s: DimShape, dx: number, dy: number, worldLength: number): number {
+  const [x1, y1, x2, y2] = s.line.kind === 'radius' ? s.segs[0] : s.segs[s.segs.length - 1]
+  const sx = x2 - x1
+  const sy = y2 - y1
+  const screen = Math.hypot(sx, sy)
+  if (screen < 1e-6) return 0
+  const along = (dx * sx + dy * sy) / screen
+  return (along * worldLength) / screen
+}
+
+/** A dragged value rounded to step (default: 0.5 mm, fine: 0.1 mm), never below min. */
+export function snapValue(v: number, step = 0.5, min = step): number {
+  const r = Math.round(v / step) * step
+  return Math.max(min, Math.round(r * 1e6) / 1e6)
+}
+
+/** The line drawn at a new value while it is dragged: the same start, the end moved to the new length. */
+export function scaleLine(l: DimLine, value: number, old: number): DimLine {
+  if (!(old > 0)) return l
+  const k = value / old
+  const b: V3 = [l.a[0] + (l.b[0] - l.a[0]) * k, l.a[1] + (l.b[1] - l.a[1]) * k, l.a[2] + (l.b[2] - l.a[2]) * k]
+  const { box: _box, axis: _axis, ...rest } = l
+  return { ...rest, b, text: l.kind === 'radius' ? `R${fmtValue(value)}` : fmtValue(value) }
 }

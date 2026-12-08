@@ -20,8 +20,9 @@
   import { type Pick, type Shading, type SnapKind, Scene3D } from '../lib/scene'
   import type { Session } from '../lib/session.svelte'
   import { toasts } from '../lib/toasts'
-  import { type DimShape, arrowPoints, dropOverlaps, faceCamera, fmtValue, layoutDims } from '../lib/dim-draw'
-  import { type BodyDimensions, type DimLine, type Dimension, dimLines } from '../engine/dimensions'
+  import { type DimShape, arrowPoints, dragDelta, dropOverlaps, faceCamera, fmtValue, layoutDims, scaleLine, snapValue } from '../lib/dim-draw'
+  import { elementSources, elementText, pairLine } from '../lib/element-info'
+  import { type BodyDimensions, type DimLine, type Dimension, dimLines, fromDocValue, toDocValue } from '../engine/dimensions'
 
   let { session, active = true }: { session: Session; active?: boolean } = $props()
   const access = projectAccess()
@@ -312,6 +313,14 @@
   const chartsShown = $derived(tour.playing ? chartData.filter((c) => tour.charts?.includes(c.name)) : showCharts ? chartData : [])
   const chartCursor = $derived(player.param && (player.playing || player.paused) ? player.value : params.get(chartData[0]?.param ?? ''))
   // ── Dimensions: lines with values on the model, click one to change it ──
+  /** How lengths are shown (set_display_units): mm or inch, decimals. The document is always mm. */
+  const display = $derived(session.doc.meta.display)
+  const inch = $derived(display?.unit === 'in')
+  /** A value as shown (lengths in the display unit). */
+  const fmt = (v: number | undefined, unit = 'mm') => fmtValue(v, unit, display)
+  /** A length with its unit ("12.5 mm", "0.492\""). */
+  const len = (v: number | undefined) => (inch ? fmt(v) : `${fmt(v)} mm`)
+  const area = (v: number | undefined) => (inch ? `${fmtValue(v === undefined ? undefined : v / 645.16, '', display)} in²` : `${fmt(v, '')} mm²`)
   const DIMS_KEY = 'ket.dims'
   type DimsMode = 'off' | 'selected' | 'all'
   function savedDims(): DimsMode {
@@ -358,14 +367,60 @@
   const dimSource = $derived.by((): DimLine[] => {
     if (dimsMode === 'off') return []
     const list = dimsMode === 'all' ? bodyDims : bodyDims.filter((d) => d.name === session.selected)
-    return list.flatMap((d) => dimLines(d))
+    return list.flatMap((d) => dimLines(d, display))
   })
+  /**
+   * Dragging a dimension's label along its line changes the value live on
+   * screen (0.5 mm steps, Alt 0.1 mm); letting go sets it once (one undo
+   * step), Esc puts it back. A click without a drag opens the editor.
+   */
+  let drag = $state<{ key: string; line: DimLine; shape: DimShape; start: { x: number; y: number }; old: number; value: number; moved: boolean; pointer: number }>()
+  function lengthOf(l: DimLine) {
+    return Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1], l.b[2] - l.a[2])
+  }
+  function startDrag(e: PointerEvent, s: DimShape) {
+    e.stopPropagation()
+    if (!s.line.id || !access.canEdit || e.button !== 0) return
+    const old = lengthOf(s.line)
+    // Only where the line is the value (a signed sketch distance or a line that is not its own size is edited by typing).
+    if (!(old > 0) || s.line.value === undefined || Math.abs(s.line.value - old) > 1e-3 * Math.max(1, old)) return
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    dimEdit = undefined
+    drag = { key: s.key, line: s.line, shape: s, start: { x: e.clientX, y: e.clientY }, old, value: old, moved: false, pointer: e.pointerId }
+  }
+  function moveDrag(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointer) return
+    const dx = e.clientX - drag.start.x
+    const dy = e.clientY - drag.start.y
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return
+    // Steps in the display unit: 0.5 / 0.1 mm, or 1/32" / 0.001" in inch.
+    const step = inch ? (e.altKey ? 0.0254 : 25.4 / 32) : e.altKey ? 0.1 : 0.5
+    const value = snapValue(drag.old + dragDelta(drag.shape, dx, dy, drag.old), step)
+    drag = { ...drag, moved: true, value }
+  }
+  async function endDrag(e: PointerEvent, s: DimShape) {
+    if (!drag || e.pointerId !== drag.pointer) return
+    const d = drag
+    drag = undefined
+    if (!d.moved) return editDim({ id: s.line.id, label: s.line.id, expr: s.line.expr, parameter: s.line.parameter }, s.label)
+    if (Math.abs(d.value - d.old) < 1e-9 || !d.line.id) return
+    try {
+      await session.run('set_dimension', { id: d.line.id, value: d.value })
+    } catch (err) {
+      toasts.show((err as Error).message)
+    }
+  }
+  /** Lines as drawn now: the one being dragged at its new length. */
+  const dimSourceNow = $derived(drag?.moved ? dimSource.map((l) => (l.key === drag!.key ? scaleLine(l, drag!.value, drag!.old) : l)) : dimSource)
+
   let dimShapes = $state<DimShape[]>([])
   /** Dimensions follow the model as built: hidden while bodies are moved for viewing (play, explode, inspect, tour). */
   const dimsHidden = $derived(tour.playing || player.playing || player.paused || inspecting || explode > 0)
   let dimsFrame: { lines: DimLine[]; view: string } | undefined
+  // While a label is dragged its line must not be dropped for covering another.
+  const keepKey = $derived(drag?.key)
   function updateDims() {
-    if (!scene || !dimSource.length || dimsHidden) {
+    if (!scene || !dimSourceNow.length || dimsHidden) {
       dimsFrame = undefined
       if (dimShapes.length) dimShapes = []
       return
@@ -373,17 +428,18 @@
     const s = scene
     // Laid out again only when the lines or the view changed, not on every frame.
     const view = s.viewKey()
-    if (dimsFrame?.lines === dimSource && dimsFrame.view === view) return
-    dimsFrame = { lines: dimSource, view }
+    if (dimsFrame?.lines === dimSourceNow && dimsFrame.view === view) return
+    dimsFrame = { lines: dimSourceNow, view }
     const cam = s.camera.position
     const size = new Map(bodyDims.map((d) => [d.name, d.bbox ? Math.hypot(d.bbox[1][0] - d.bbox[0][0], d.bbox[1][1] - d.bbox[0][1], d.bbox[1][2] - d.bbox[0][2]) : 20]))
     const shapes = layoutDims(
-      dimSource.map((l) => faceCamera(l, [cam.x, cam.y, cam.z])),
+      dimSourceNow.map((l) => faceCamera(l, [cam.x, cam.y, cam.z])),
       (p) => s.projectVisible(p),
       // About 22 px off the body at any zoom, never more than a third of the body.
       (l) => Math.min(s.worldPerPixel(l.a, 22), (size.get(l.body) ?? 20) / 3),
     )
-    dimShapes = dropOverlaps(shapes)
+    const kept = keepKey ? shapes.filter((x) => x.key === keepKey) : []
+    dimShapes = [...kept, ...dropOverlaps(shapes.filter((x) => x.key !== keepKey))]
   }
 
   /** The dimension being edited in place (from a label on the model or the list). */
@@ -396,15 +452,56 @@
     // Below the label, kept inside the viewport (the editor is 256 × ~190 px).
     const pos = at ? { x: Math.max(8, Math.min(at.x - 128, host.clientWidth - 264)), y: Math.max(48, Math.min(at.y + 14, host.clientHeight - 200)) } : {}
     dimEdit = { id: d.id, label: d.label ?? d.id, expr: String(d.expr ?? ''), parameter: d.parameter, ...pos }
-    dimValue = d.parameter ? String(effectiveParameters(session.doc).find((p) => p.name === d.parameter)?.expr ?? d.expr) : String(d.expr ?? '')
+    const shown = d.parameter ? (effectiveParameters(session.doc).find((p) => p.name === d.parameter)?.expr ?? d.expr) : d.expr
+    // A number in the display unit; an expression as written (it is in mm: the editor says so).
+    dimValue = shown === undefined ? '' : fromDocValue(shown, display)
     dimTo = 'auto'
     dimError = ''
   }
+  /** What the typed value would do (preview_dimension), a moment after typing stops. */
+  type Preview = { ok?: boolean; built?: boolean; parameter?: string; used_by?: { parameters: string[]; features: string[]; sketches: string[]; checks: string[] }; failed_features?: { name: string; error?: string }[]; checks_failing?: { name: string; detail: string }[]; checks_fixed?: string[]; parameter_error?: string }
+  let dimPreview = $state<{ for: string; r?: Preview; error?: string }>()
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => {
+    const e = dimEdit
+    const v = dimValue.trim()
+    const to = dimTo
+    clearTimeout(previewTimer)
+    if (!e || !v) return void (dimPreview = undefined)
+    const key = `${e.id}|${v}|${to}`
+    if (untrack(() => dimPreview?.for) === key) return
+    const value = toDocValue(v, display)
+    // What was shown is for another value until this one answers.
+    if (untrack(() => dimPreview) && untrack(() => dimPreview!.for) !== key) dimPreview = undefined
+    previewTimer = setTimeout(() => {
+      session
+        .run('preview_dimension', { id: e.id, value, ...(to === 'field' ? { to: 'field' } : {}) })
+        .then((r) => {
+          if (dimEdit === e) dimPreview = { for: key, r: r as Preview }
+        })
+        .catch((err) => {
+          if (dimEdit === e) dimPreview = { for: key, error: (err as Error).message }
+        })
+    }, 350)
+    return () => clearTimeout(previewTimer)
+  })
+  onDestroy(() => clearTimeout(previewTimer))
+  /** Parameter names that complete the word being typed. */
+  const dimSuggest = $derived.by(() => {
+    const m = /([A-Za-z_]\w*)$/.exec(dimValue)
+    if (!m || !dimEdit) return []
+    const w = m[1]
+    return session.doc.parameters.map((p) => p.name).filter((n) => n.startsWith(w) && n !== w).slice(0, 6)
+  })
+  function completeDim(name: string) {
+    dimValue = dimValue.replace(/([A-Za-z_]\w*)$/, name)
+  }
+
   async function saveDim() {
     if (!dimEdit) return
     const v = dimValue.trim()
     if (!v) return
-    const value = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v
+    const value = toDocValue(v, display)
     dimError = ''
     try {
       await session.run('set_dimension', { id: dimEdit.id, value, ...(dimTo === 'field' ? { to: 'field' } : {}) })
@@ -424,67 +521,91 @@
     return [...groups.entries()]
   })
 
-  // ── Picked face or edge: its sizes, and the dimensions that may set them ──
-  let element = $state<{ name: string; face?: number; edge?: number; point: [number, number, number]; facts?: Record<string, unknown>; error?: string }>()
+  // ── Picked face or edge: its sizes, and the dimensions that may set them; Shift adds a second to measure between ──
+  type Picked = { name: string; face?: number; edge?: number; point: [number, number, number]; facts?: Record<string, unknown>; error?: string }
+  let element = $state<Picked>()
   let elementAt = $state<{ x: number; y: number }>()
+  /** The second pick (Shift+click) and what lies between the two. */
+  let second = $state<Picked>()
+  let pair = $state<{ facts?: Record<string, unknown>; error?: string }>()
+  const pairShown = $derived(pairLine(pair?.facts, fmt))
+  let pairAt = $state<{ a: { x: number; y: number }; b: { x: number; y: number } }>()
+  function clearElements() {
+    element = undefined
+    second = undefined
+    pair = undefined
+  }
   $effect(() => {
     void session.build
     // A rebuild renumbers faces and edges: what was picked is gone.
-    element = undefined
+    clearElements()
   })
   $effect(() => {
-    if (untrack(() => element) && session.selected !== untrack(() => element?.name)) element = undefined
+    // Selecting another body ends the pick, unless it is the second one.
+    const sel = session.selected
+    untrack(() => {
+      if (element && sel !== element.name && sel !== second?.name) clearElements()
+    })
   })
   $effect(() => {
-    scene?.highlightElement(element && !dimsHidden ? { name: element.name, face: element.face, edge: element.edge } : undefined)
+    scene?.highlightElements(dimsHidden ? [] : [element, second].filter((x): x is Picked => !!x).map(({ name, face, edge }) => ({ name, face, edge })))
   })
-  async function measureElement(name: string, pick: { face?: number; edge?: number }, point: [number, number, number]) {
-    // Triangle meshes (STL, 3MF) and board parts have no faces or edges to measure.
+  /** Faces and edges exist on B-rep bodies; a triangle mesh (STL, 3MF) is measured at the picked point; board parts are not features. */
+  function measurable(name: string) {
     const st = session.build?.features.find((f) => f.name === name)
-    if (!st?.ok || st.triangles !== undefined) return void (element = undefined)
-    const e = { name, ...pick, point }
+    return !!st?.ok && st.triangles === undefined
+  }
+  function isMesh(name: string) {
+    const st = session.build?.features.find((f) => f.name === name)
+    return !!st?.ok && st.triangles !== undefined
+  }
+  async function measureFacet(name: string, point: [number, number, number]) {
+    second = undefined
+    pair = undefined
+    const e: Picked = { name, point }
+    element = e
+    try {
+      const facts = (await session.run('measure_element', { name, point })) as Record<string, unknown>
+      if (element === e) element = { ...e, facts }
+    } catch (err) {
+      if (element === e) element = { ...e, error: (err as Error).message }
+    }
+  }
+  async function measureElement(name: string, pick: { face?: number; edge?: number }, point: [number, number, number]) {
+    second = undefined
+    pair = undefined
+    if (!measurable(name)) return void (element = undefined)
+    const e: Picked = { name, ...pick, point }
     element = e
     try {
       const facts = (await session.run('measure_element', { name, ...pick })) as Record<string, unknown>
-      if (element?.name === name && element.face === pick.face && element.edge === pick.edge && element.point === point) element = { ...e, facts }
+      if (element === e) element = { ...e, facts }
     } catch (err) {
-      if (element?.name === name && element.point === point) element = { ...e, error: (err as Error).message }
+      if (element === e) element = { ...e, error: (err as Error).message }
     }
   }
-  /** The main number of a picked element, for the chip on the model. */
-  function elementText(f: Record<string, unknown> | undefined): string {
-    if (!f) return '…'
-    const n = (k: string) => f[k] as number
-    if (f.kind === 'edge') {
-      if (f.radius !== undefined) return `R${fmtValue(n('radius'))} · Ø${fmtValue(n('diameter'))}${n('arc_angle') < 359.99 ? ` · ${fmtValue(n('arc_angle'), '°')}` : ''}`
-      return `${fmtValue(n('length'))} mm`
+  async function measureSecond(name: string, pick: { face?: number; edge?: number }, point: [number, number, number]) {
+    const first = element
+    if (!first || !measurable(name)) return
+    const e: Picked = { name, ...pick, point }
+    second = e
+    pair = {}
+    try {
+      const facts = (await session.run('measure_element', { name: first.name, face: first.face, edge: first.edge, other: { name, ...pick } })) as Record<string, unknown>
+      if (second === e) pair = { facts }
+    } catch (err) {
+      if (second === e) pair = { error: (err as Error).message }
     }
-    if (f.type === 'cylinder') return `Ø${fmtValue(n('diameter'))} ${f.hole ? 'hole' : 'shaft'} · L ${fmtValue(n('length'))}`
-    if (f.type === 'sphere') return `Ø${fmtValue(n('diameter'))} sphere`
-    if (f.type === 'plane') {
-      const size = (f.size as number[]).filter((v) => v > 1e-6).map((v) => fmtValue(v))
-      const opp = f.opposite as { distance: number } | undefined
-      return `${size.join(' × ')}${opp ? ` · ↔ ${fmtValue(opp.distance)}` : ''}`
-    }
-    return `${fmtValue(n('area'))} mm²`
   }
-  /** Dimensions of the selected body whose value matches what was picked: what to change to change it. */
-  const elementSources = $derived.by(() => {
-    const f = element?.facts
-    if (!f || !selectedDims) return []
-    const want: number[] = []
-    for (const k of ['radius', 'diameter', 'length']) if (typeof f[k] === 'number') want.push(f[k] as number)
-    const opp = f.opposite as { distance: number } | undefined
-    if (opp) want.push(opp.distance)
-    if (f.type === 'plane') for (const v of f.size as number[]) if (v > 1e-6) want.push(v)
-    const close = (a: number, b: number) => Math.abs(a - b) <= 1e-3 * Math.max(1, Math.abs(a))
-    // Sizes only: positions and offsets happen to match numbers too often to mean anything.
-    const placement = /^(translate|rotate|mate|offset|profile\.center)\b/
-    return selectedDims.dimensions.filter((d) => d.unit === 'mm' && d.value !== undefined && d.value > 0 && !placement.test(d.field) && want.some((w) => close(w, d.value!))).slice(0, 4)
-  })
+  const elementSourcesNow = $derived(elementSources(element?.facts, selectedDims?.dimensions))
+  const pairSources = $derived(elementSources(pair?.facts, selectedDims?.dimensions, 3))
   function updateElementChip() {
     const at = element && scene && !dimsHidden ? scene.projectVisible(element.point) : undefined
     if (at?.x !== elementAt?.x || at?.y !== elementAt?.y) elementAt = at
+    const pa = pairShown && scene && !dimsHidden ? scene.projectVisible(pairShown.a) : undefined
+    const pb = pairShown && scene && !dimsHidden ? scene.projectVisible(pairShown.b) : undefined
+    const next = pa && pb ? { a: pa, b: pb } : undefined
+    if (next?.a.x !== pairAt?.a.x || next?.a.y !== pairAt?.a.y || next?.b.x !== pairAt?.b.x || next?.b.y !== pairAt?.b.y) pairAt = next
   }
 
   function startTour() {
@@ -552,8 +673,10 @@
     } else poke()
     if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
+    if (e.key === 'Escape' && drag) return void (drag = undefined)
     if (e.key === 'Escape' && dimEdit) return void (dimEdit = undefined)
-    if (e.key === 'Escape' && element && !ruler && !inspecting) return void (element = undefined)
+    if (e.key === 'Escape' && second && !ruler && !inspecting) return void ((second = undefined), (pair = undefined))
+    if (e.key === 'Escape' && element && !ruler && !inspecting) return void clearElements()
     if (e.key === 'Escape' && ruler) {
       if (points.length) clearRuler()
       else ruler = false
@@ -685,14 +808,16 @@
       scene?.inspect(name)
       return
     }
-    session.selected = name
     dimEdit = undefined
-    if (!hit) return void (element = undefined)
     // The edge under the cursor when there is one, else the face: its sizes show on the model and in the panel.
-    const edge = scene?.pickEdge(e.clientX, e.clientY)
-    if (edge && edge.name === hit.name) void measureElement(hit.name, { edge: edge.edge }, hit.point)
-    else if (hit.face >= 0) void measureElement(hit.name, { face: hit.face }, hit.point)
-    else element = undefined
+    const edge = hit ? scene?.pickEdge(e.clientX, e.clientY) : undefined
+    const pick = edge && hit && edge.name === hit.name ? { edge: edge.edge } : hit && hit.face >= 0 ? { face: hit.face } : undefined
+    // Shift: a second face or edge (this body or another) to measure against the first; the selection stays.
+    if (e.shiftKey && element && (element.face !== undefined || element.edge !== undefined) && hit && pick && !isMesh(hit.name)) return void measureSecond(hit.name, pick, hit.point)
+    session.selected = name
+    if (hit && isMesh(hit.name)) return void measureFacet(hit.name, hit.point)
+    if (!hit || !pick) return void clearElements()
+    void measureElement(hit.name, pick, hit.point)
   }
 
   function onMove(e: PointerEvent) {
@@ -830,6 +955,14 @@
       {#each [['off', 'off', 'No dimension lines (D)'], ['selected', 'sel', 'Dimensions of the selected body (D)'], ['all', 'all', 'Dimensions of every body (D)']] as const as [id, label, title] (id)}
         <button role="radio" aria-checked={dimsMode === id} class={['px-1.5 py-1 text-[11px]', dimsMode === id ? 'bg-sel text-sel-ink' : 'text-ink-2 hover:bg-hover hover:text-ink']} {title} onclick={() => setDims(id)}>{label}</button>
       {/each}
+      {#if dimsMode !== 'off'}
+        <button
+          class="border-l border-line px-1.5 py-1 font-mono text-[11px] text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-60"
+          disabled={!access.canEdit}
+          title={access.canEdit ? `Lengths shown in ${inch ? 'inch' : 'mm'}: click for ${inch ? 'mm' : 'inch'} (the design stays in mm)` : `Lengths shown in ${inch ? 'inch' : 'mm'}`}
+          onclick={() => session.run('set_display_units', { unit: inch ? 'mm' : 'in' }).catch((e) => toasts.show((e as Error).message))}
+        >{inch ? 'in' : 'mm'}</button>
+      {/if}
     </div>
     {#if ruler}
       <span class="self-center border border-line bg-surface/90 px-2 py-0.5 text-[11px] text-ink-2">snaps to corners, midpoints, centers and edges · <kbd>Alt</kbd> free point · <kbd>Esc</kbd> clear</span>
@@ -940,22 +1073,25 @@
     <svg class="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
       {#each dimShapes as s (s.key)}
         {#each s.segs as [x1, y1, x2, y2], i (i)}
-          <line {x1} {y1} {x2} {y2} stroke="var(--view-dim)" stroke-width="1" />
+          <line {x1} {y1} {x2} {y2} stroke={s.line.failing ? 'var(--danger)' : 'var(--view-dim)'} stroke-width="1" />
         {/each}
         {#each s.arrows as a, i (i)}
-          <polygon points={arrowPoints(a.x, a.y, a.angle).map((p) => p.join(',')).join(' ')} fill="var(--view-dim)" />
+          <polygon points={arrowPoints(a.x, a.y, a.angle).map((p) => p.join(',')).join(' ')} fill={s.line.failing ? 'var(--danger)' : 'var(--view-dim)'} />
         {/each}
       {/each}
     </svg>
     {#each dimShapes as s (s.key)}
       {@const editable = !!s.line.id && access.canEdit}
       <button
-        class={['dim-label num absolute -translate-x-1/2 -translate-y-1/2 px-1 font-mono text-[11px] leading-4 whitespace-nowrap', editable ? 'editable' : 'pointer-events-none']}
+        class={['dim-label num absolute -translate-x-1/2 -translate-y-1/2 px-1 font-mono text-[11px] leading-4 whitespace-nowrap', editable ? 'editable' : 'pointer-events-none', drag?.key === s.key && drag.moved && 'dragging', s.line.failing && 'failing']}
         style="left: {s.label.x}px; top: {s.label.y}px"
-        title={s.line.id ? `${s.line.id} = ${s.line.expr}${s.line.parameter ? ` (parameter ${s.line.parameter})` : ''}${editable ? ' · click to change' : ''}` : 'overall size (measured)'}
+        title={`${s.line.id ? `${s.line.id} = ${s.line.expr}${s.line.parameter ? ` (parameter ${s.line.parameter})` : ''}${editable ? ' · click to change, drag along the line (Alt: 0.1 mm)' : ''}` : 'overall size (measured)'}${s.line.failing ? ` · failing: ${s.line.failing.join(', ')}` : ''}`}
         tabindex={editable ? 0 : -1}
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={() => editDim({ id: s.line.id, label: s.line.id, expr: s.line.expr, parameter: s.line.parameter }, s.label)}
+        onpointerdown={(e) => startDrag(e, s)}
+        onpointermove={moveDrag}
+        onpointerup={(e) => void endDrag(e, s)}
+        onpointercancel={() => (drag = undefined)}
+        onkeydown={(e) => e.key === 'Enter' && editDim({ id: s.line.id, label: s.line.id, expr: s.line.expr, parameter: s.line.parameter }, s.label)}
       >
         {s.line.text}
       </button>
@@ -964,7 +1100,18 @@
 
   {#if element && elementAt}
     <div class="dim-chip num pointer-events-none absolute translate-x-3 -translate-y-1/2 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap shadow-[var(--shadow-pop)]" style="left: {elementAt.x}px; top: {elementAt.y}px">
-      {element.error ? 'cannot measure' : elementText(element.facts)}
+      {element.error ? 'cannot measure' : elementText(element.facts, fmt)}
+    </div>
+  {/if}
+
+  {#if pairAt && pairShown}
+    {@const { a, b } = pairAt}
+    <svg class="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--view-dim-2)" stroke-width="1.5" stroke-dasharray="5 3" />
+      {#each [a, b] as p, i (i)}<circle cx={p.x} cy={p.y} r="3" fill="var(--view-dim-2)" />{/each}
+    </svg>
+    <div class="dim-chip pair num pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap shadow-[var(--shadow-pop)]" style="left: {(a.x + b.x) / 2}px; top: {(a.y + b.y) / 2}px">
+      {pairShown.text}
     </div>
   {/if}
 
@@ -992,6 +1139,32 @@
         </div>
       {:else if dimEdit.expr && !/^-?[\d.]+$/.test(dimEdit.expr)}
         <p class="mt-1 text-[11px] text-ink-3">now <span class="font-mono">{dimEdit.expr}</span>; a number or an expression over parameters</p>
+      {/if}
+      {#if inch}<p class="mt-1 text-[10px] text-ink-3">numbers in inch; expressions over parameters are in mm</p>{/if}
+      {#if dimSuggest.length}
+        <div class="mt-1 flex flex-wrap gap-1" role="listbox" aria-label="Parameters">
+          {#each dimSuggest as n (n)}
+            <button type="button" role="option" aria-selected="false" class="rounded border border-line px-1 font-mono text-[10px] text-ink-2 hover:bg-hover" onclick={() => completeDim(n)}>{n}</button>
+          {/each}
+        </div>
+      {/if}
+      {#if dimPreview?.error}
+        <p class="mt-1 text-[11px] text-danger">{dimPreview.error}</p>
+      {:else if dimPreview?.r}
+        {@const r = dimPreview.r}
+        {@const u = r.used_by}
+        <div class="mt-1.5 space-y-0.5 text-[11px]">
+          {#if u && (u.features.length > 1 || u.parameters.length || u.sketches.length)}
+            <p class="text-ink-2" title={[...u.parameters.map((x) => `parameter ${x}`), ...u.features, ...u.sketches.map((x) => `sketch ${x}`)].join(', ')}>
+              changes {u.features.length} feature{u.features.length === 1 ? '' : 's'}{u.sketches.length ? `, ${u.sketches.length} sketch${u.sketches.length === 1 ? '' : 'es'}` : ''}{u.parameters.length ? ` (also ${u.parameters.join(', ')})` : ''}
+            </p>
+          {/if}
+          {#if r.parameter_error}<p class="text-danger">{r.parameter_error}</p>{/if}
+          {#each r.failed_features ?? [] as f (f.name)}<p class="text-danger" title={f.error}>✕ {f.name} would not build</p>{/each}
+          {#each r.checks_failing ?? [] as c (c.name)}<p class="text-warn" title={c.detail}>⚠ check {c.name} would fail</p>{/each}
+          {#each r.checks_fixed ?? [] as c (c)}<p class="text-ok">✓ check {c} would pass</p>{/each}
+          {#if r.ok && r.built}<p class="text-ink-3">builds, checks pass</p>{/if}
+        </div>
       {/if}
       {#if dimError}<p class="mt-1 text-danger">{dimError}</p>{/if}
       <div class="mt-1.5 flex justify-end gap-1">
@@ -1061,34 +1234,70 @@
         {@const f = element.facts}
         <div class="mt-2.5 border-t border-line pt-2">
           <div class="mb-1 flex items-center gap-1 text-ink-3">
-            <RulerDimensionLine size={12} /> {f.kind} {f.index} · {f.type}
+            <RulerDimensionLine size={12} /> {f.kind === 'facet' ? `mesh face · ${f.triangles} triangles` : `${f.kind} ${f.index} · ${f.type}`}
             <button class="btn btn-ghost ml-auto px-1 py-0" onclick={() => (element = undefined)} aria-label="Clear the picked face or edge"><X size={12} /></button>
           </div>
           <div class="num grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-[11px]">
-            {#if f.diameter !== undefined}<span class="text-ink-3">diameter</span><span>Ø{fmtValue(f.diameter as number)} (R{fmtValue(f.radius as number)})</span>{/if}
-            {#if f.length !== undefined}<span class="text-ink-3">length</span><span>{fmtValue(f.length as number)} mm</span>{/if}
-            {#if f.arc_angle !== undefined && (f.arc_angle as number) < 359.99}<span class="text-ink-3">arc</span><span>{fmtValue(f.arc_angle as number, '°')}</span>{/if}
+            {#if f.diameter !== undefined}<span class="text-ink-3">diameter</span><span>Ø{fmt(f.diameter as number)} (R{fmt(f.radius as number)})</span>{/if}
+            {#if f.length !== undefined}<span class="text-ink-3">length</span><span>{len(f.length as number)}</span>{/if}
+            {#if f.arc_angle !== undefined && (f.arc_angle as number) < 359.99}<span class="text-ink-3">arc</span><span>{fmt(f.arc_angle as number, '°')}</span>{/if}
             {#if f.hole !== undefined}<span class="text-ink-3">is</span><span>{f.hole ? 'a hole (bore)' : 'a shaft'}</span>{/if}
-            {#if f.kind === 'face' && f.type === 'plane'}<span class="text-ink-3">size</span><span>{(f.size as number[]).filter((v) => v > 1e-6).map((v) => fmtValue(v)).join(' × ')} mm</span>{/if}
+            {#if f.wall !== undefined}<span class="text-ink-3">wall</span><span title="material behind the picked point, along the face's inward normal">{len(f.wall as number)}</span>{/if}
+            {#if (f.kind === 'face' || f.kind === 'facet') && f.type === 'plane'}<span class="text-ink-3">size</span><span>{(f.size as number[]).filter((v) => v > 1e-6).map((v) => fmt(v)).join(' × ')}{inch ? '' : ' mm'}</span>{/if}
             {#if f.opposite}
               {@const opp = f.opposite as { face: number; distance: number; across: 'material' | 'gap' }}
-              <span class="text-ink-3">{opp.across === 'material' ? 'wall' : 'gap'}</span><span title="to face {opp.face}, the nearest parallel face facing back">{fmtValue(opp.distance)} mm</span>
+              <span class="text-ink-3">{opp.across === 'material' ? 'wall' : 'gap'}</span><span title="to face {opp.face}, the nearest parallel face facing back">{len(opp.distance)}</span>
             {/if}
-            {#if f.kind === 'face'}<span class="text-ink-3">area</span><span>{fmtValue(f.area as number)} mm²</span>{/if}
+            {#if f.kind === 'face' || f.kind === 'facet'}<span class="text-ink-3">area</span><span>{area(f.area as number)}</span>{/if}
             {#if f.center}<span class="text-ink-3">center</span><span>[{(f.center as number[]).join(', ')}]</span>{/if}
+            {#if f.made_by}<span class="text-ink-3">made by</span><span class="truncate">{f.made_by}</span>{/if}
           </div>
-          {#if elementSources.length}
+          {#if elementSourcesNow.length}
             <div class="mt-1.5 text-[11px] text-ink-3">set by</div>
-            {#each elementSources as d (d.id)}
+            {#each elementSourcesNow as d (d.id)}
               <button class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] hover:bg-hover" disabled={!access.canEdit} onclick={() => editDim({ ...d, label: `${d.feature ?? d.sketch} · ${d.label}` })}>
                 <span class="truncate">{d.feature ?? d.sketch} · {d.label}</span>
-                <span class="ml-auto shrink-0 font-mono">{d.parameter ?? fmtValue(d.value, d.unit)}</span>
+                <span class="ml-auto shrink-0 font-mono">{d.parameter ?? fmt(d.value, d.unit)}</span>
               </button>
             {/each}
           {/if}
         </div>
       {:else if element?.error}
         <p class="mt-2 text-[11px] text-ink-3">{element.error}</p>
+      {/if}
+      {#if element?.facts && !second && element.facts.kind !== 'facet'}
+        <p class="mt-1 text-[10px] text-ink-3"><kbd>Shift</kbd>+click another face or edge to measure between them</p>
+      {/if}
+      {#if second}
+        {@const r = pair?.facts}
+        <div class="mt-2.5 border-t border-line pt-2">
+          <div class="mb-1 flex items-center gap-1 text-ink-3">
+            <RulerDimensionLine size={12} /> to {second.name === element?.name ? '' : `${second.name} · `}{second.face !== undefined ? `face ${second.face}` : `edge ${second.edge}`}
+            <button class="btn btn-ghost ml-auto px-1 py-0" onclick={() => ((second = undefined), (pair = undefined))} aria-label="Clear the second pick"><X size={12} /></button>
+          </div>
+          {#if pair?.error}
+            <p class="text-[11px] text-danger">{pair.error}</p>
+          {:else if !r}
+            <p class="text-[11px] text-ink-3">measuring…</p>
+          {:else}
+            <div class="num grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-[11px]">
+              {#if r.axis_distance !== undefined}<span class="text-ink-3">center to center</span><span>{len(r.axis_distance as number)}</span>{/if}
+              {#if r.axis_to_plane !== undefined}<span class="text-ink-3">axis to face</span><span>{len(r.axis_to_plane as number)}</span>{/if}
+              {#if r.plane_gap !== undefined}<span class="text-ink-3">between planes</span><span>{len(r.plane_gap as number)}</span>{/if}
+              {#if r.distance !== undefined}<span class="text-ink-3">closest</span><span>{len(r.distance as number)}</span>{/if}
+              {#if r.angle !== undefined}<span class="text-ink-3">angle</span><span>{fmt(r.angle as number, '°')}{r.parallel ? ' (parallel)' : ''}</span>{/if}
+            </div>
+            {#if pairSources.length}
+              <div class="mt-1.5 text-[11px] text-ink-3">may be set by</div>
+              {#each pairSources as d (d.id)}
+                <button class="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] hover:bg-hover" disabled={!access.canEdit} onclick={() => editDim({ ...d, label: `${d.feature ?? d.sketch} · ${d.label}` })}>
+                  <span class="truncate">{d.feature ?? d.sketch} · {d.label}</span>
+                  <span class="ml-auto shrink-0 font-mono">{d.parameter ?? fmt(d.value, d.unit)}</span>
+                </button>
+              {/each}
+            {/if}
+          {/if}
+        </div>
       {/if}
       {#if featureDims.length}
         <details class="mt-2.5 border-t border-line pt-2" open>
@@ -1102,8 +1311,8 @@
                 title={`${d.id} = ${d.expr}`}
                 onclick={() => editDim({ ...d, label: `${d.feature ?? d.sketch} · ${d.label}` })}
               >
-                <span class="truncate text-ink-2">{d.label}</span>
-                <span class="num ml-auto shrink-0 font-mono">{fmtValue(d.value, d.unit)}</span>
+                <span class={['truncate', d.failing ? 'text-danger' : 'text-ink-2']} title={d.failing ? `failing: ${d.failing.join(', ')}` : undefined}>{d.failing ? '⚠ ' : ''}{d.label}</span>
+                <span class="num ml-auto shrink-0 font-mono">{fmt(d.value, d.unit)}</span>
                 {#if typeof d.expr === 'string'}<span class="max-w-20 shrink-0 truncate font-mono text-[10px] text-ink-3">{d.expr}</span>{/if}
               </button>
             {/each}
@@ -1185,7 +1394,17 @@
     border: 1px solid color-mix(in srgb, var(--view-dim) 55%, transparent);
   }
   .dim-label.editable {
-    cursor: text;
+    cursor: grab;
+    touch-action: none;
+  }
+  .dim-label.failing {
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+  }
+  .dim-label.dragging {
+    cursor: grabbing;
+    color: var(--view-bg);
+    background: var(--view-dim);
   }
   .dim-label.editable:hover,
   .dim-label.editable:focus-visible {
@@ -1195,6 +1414,10 @@
   }
   .dim-chip {
     border-color: var(--view-dim);
+  }
+  .dim-chip.pair {
+    color: var(--view-dim-2);
+    border-color: var(--view-dim-2);
   }
   .tour-caption {
     animation: caption-in 0.6s cubic-bezier(0.16, 1, 0.3, 1);

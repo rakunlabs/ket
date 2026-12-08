@@ -3,7 +3,8 @@
 
 import { z } from 'zod'
 
-import { layoutSheet, PAPER, sheetDXF, sheetPDF, sheetSVG, writeDXF } from './drawing'
+import { addFeatureDimensions, layoutSheet, PAPER, sheetDXF, sheetPDF, sheetSVG, writeDXF } from './drawing'
+import { bodyDimensions, dimLines, dimensionInputs } from './dimensions'
 import { define } from './registry'
 import { featureRef, selector } from './schema'
 import { requireHealthyHistory } from './operations'
@@ -15,7 +16,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Make a 2D technical drawing of bodies: hidden-line views (default front, top, right and iso; third-angle projection: top above front, right beside it), visible edges solid and hidden edges dashed, overall dimensions, a standard scale that fits the paper, and a title block. Returns the scale, view sizes and dimensions to check, and downloads the sheet as SVG, PDF or DXF (format). Default bodies: every visible B-rep body except the board parts. For a cut-away use section; for a laser-cut outline use export_dxf.',
+    'Make a 2D technical drawing of bodies: hidden-line views (default front, top, right and iso; third-angle projection: top above front, right beside it), visible edges solid and hidden edges dashed, overall dimensions and the feature sizes (hole radii, box and sketch lengths, each once, on the first view that shows it full length; dimensions: "overall" for only the overall ones), a standard scale that fits the paper, and a title block. Returns the scale, view sizes and dimensions to check, and downloads the sheet as SVG, PDF or DXF (format). Default bodies: every visible B-rep body except the board parts. For a cut-away use section; for a laser-cut outline use export_dxf.',
   args: z.object({
     names: z.array(featureRef).optional().describe('Bodies to draw (default: all visible bodies except board parts)'),
     views: z.array(z.enum(VIEWS)).min(1).max(7).optional(),
@@ -24,6 +25,7 @@ define({
     scale: z.number().positive().optional().describe('Sheet mm per model mm, e.g. 0.5 for 1:2 (default: the largest standard scale that fits)'),
     title: z.string().max(80).optional(),
     filename: z.string().optional(),
+    dimensions: z.enum(['overall', 'features']).optional().describe('overall: only the overall sizes; features (default): also the feature and sketch sizes that sit on the model (a box width, a hole radius, a sketch length), each once, on the first view that shows it full length'),
   }),
   async run(ctx, a) {
     requireHealthyHistory(ctx)
@@ -32,7 +34,15 @@ define({
     const views = await ctx.kernel.views(names, a.views ?? ['front', 'top', 'right', 'iso'])
     const empty = views.filter((v) => !v.visible.length).map((v) => v.name)
     const title = a.title ?? (ctx.doc.meta.description?.split(/[.\n]/)[0]?.slice(0, 60) || names.join(', '))
-    const sheet = layoutSheet(views, { title, paper: a.paper, scale: a.scale, notes: ctx.doc.configuration ? [`Configuration: ${ctx.doc.configuration}`] : [] })
+    const sheet = layoutSheet(views, { title, paper: a.paper, scale: a.scale, notes: ctx.doc.configuration ? [`Configuration: ${ctx.doc.configuration}`] : [], display: ctx.doc.meta.display })
+    if ((a.dimensions ?? 'features') === 'features') {
+      const named = names.filter((n) => ctx.doc.features.some((f) => f.name === n))
+      const need = dimensionInputs(ctx.doc, named)
+      const dc = await ctx.kernel.dimensionContext(need.sketches, need.mated)
+      // Overall sizes are on the sheet already; the feature lines that sit on the model are added.
+      const lines = named.flatMap((n) => dimLines(bodyDimensions(ctx.doc, build, n, dc), ctx.doc.meta.display)).filter((l) => l.level === 2)
+      addFeatureDimensions(sheet, lines)
+    }
     const format = a.format ?? 'svg'
     const svg = sheetSVG(sheet)
     const size = (v: (typeof views)[number]) => [v.box[1][0] - v.box[0][0], v.box[1][1] - v.box[0][1]].map((x) => Math.round(x * 100) / 100)

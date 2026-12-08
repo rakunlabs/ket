@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { type Ctx, type Doc, applyOp, command, emptyDoc, localKernel, parseArgs } from '../src/engine'
-import { layoutSheet, pathsToLines, sheetDXF, sheetPDF, sheetSVG } from '../src/engine/drawing'
+import { addFeatureDimensions, layoutSheet, pathsToLines, sheetDXF, sheetPDF, sheetSVG } from '../src/engine/drawing'
 import { Kernel } from '../src/engine/kernel'
 import './setup'
 
@@ -46,7 +46,13 @@ describe('drawing', () => {
     ])
     // The bore shows as hidden lines in front and right, and as a circle in top.
     expect(out.views.find((v: any) => v.name === 'front').hidden_lines).toBeGreaterThan(0)
-    expect(out.dimensions).toEqual(['60', '20', '40'])
+    // Overall 60 × 20 × 40, then the bore's radius once (where it is a circle: the top view).
+    expect(out.dimensions).toEqual(['60', '20', '40', 'R5'])
+    expect((await query(part(), 'drawing', { dimensions: 'overall' })).out.dimensions).toEqual(['60', '20', '40'])
+    // In inch: the sizes on the sheet and its title block say so.
+    const inch = await query(run(part(), 'set_display_units', { unit: 'in' }), 'drawing', { format: 'svg' })
+    expect(inch.out.dimensions).toEqual(['2.362', '0.787', '1.575', 'R0.197'])
+    expect(await inch.files[0].blob.text()).toContain('Dimensions in inch')
     // Front + top stacked (60 + 40 high) beside right + iso fits A4 at 1:1, not 2:1.
     expect(out.scale).toBe('1:1')
     expect(files[0].name).toBe('drawing.svg')
@@ -55,6 +61,26 @@ describe('drawing', () => {
     expect(svg).toContain('class="h"')
     expect(svg).toContain('>FRONT<')
   }, 60_000)
+
+  it('places each feature dimension on the view that shows it', () => {
+    const view = (name: string) => ({ name, visible: [], hidden: [], box: [[-50, -50], [50, 50]] as [[number, number], [number, number]] })
+    const sheet = layoutSheet([view('front'), view('top'), view('right')], { title: 't', scale: 1 })
+    const before = sheet.dimensions.length
+    const n = addFeatureDimensions(sheet, [
+      // A hole radius on a Z axis: a circle only from the top.
+      { kind: 'radius', a: [0, 0, 10], b: [5, 0, 10], dir: [0, 0, 1], text: 'R5' },
+      // A length along Y: not in the front view (it points at the viewer), first in top.
+      { kind: 'linear', a: [0, -10, 0], b: [0, 10, 0], dir: [1, 0, 0], text: '20' },
+      // Along Z: front.
+      { kind: 'linear', a: [0, 0, 0], b: [0, 0, 30], dir: [1, 0, 0], text: '30' },
+      // The same again: not twice.
+      { kind: 'linear', a: [0, 0, 0], b: [0, 0, 30], dir: [1, 0, 0], text: '30' },
+    ])
+    expect(n).toBe(3)
+    const added = sheet.dimensions.slice(before)
+    const viewOf = (d: { a: [number, number] }) => sheet.views.find((v) => Math.abs(d.a[0] - v.at[0]) < 60 && Math.abs(d.a[1] - v.at[1]) < 60)!.name
+    expect(added.map((d) => [d.text, viewOf(d), !!d.radius])).toEqual([['R5', 'top', true], ['20', 'top', false], ['30', 'front', false]])
+  })
 
   it('writes PDF and DXF', async () => {
     const pdf = await query(part(), 'drawing', { format: 'pdf', paper: 'A3' })

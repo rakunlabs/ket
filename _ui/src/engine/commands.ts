@@ -1051,6 +1051,24 @@ define({
 })
 
 define({
+  name: 'set_display_units',
+  group: 'project',
+  kind: 'mutate',
+  description:
+    'How lengths are shown in this project (display only; the design and every command stay in mm): unit "mm" or "in" (inch) and decimals. Dimension lines, the dimension editor, picked sizes, renders and drawings use it; values typed in the viewport editor are in this unit and are stored in mm.',
+  args: z.object({ unit: z.enum(['mm', 'in']).optional(), decimals: z.number().int().min(0).max(6).optional() }),
+  examples: [{ unit: 'in', decimals: 3 }, { unit: 'mm', decimals: 1 }],
+  apply(doc, a) {
+    const next = cloneDoc(doc)
+    const d = { ...next.meta.display, ...compact({ unit: a.unit, decimals: a.decimals }) }
+    if (d.unit === 'mm') delete d.unit
+    next.meta = { ...next.meta, ...(Object.keys(d).length ? { display: d } : {}) }
+    if (!Object.keys(d).length) delete next.meta.display
+    return { doc: next, summary: `lengths shown in ${a.unit ?? doc.meta.display?.unit ?? 'mm'}${d.decimals !== undefined ? `, ${d.decimals} decimals` : ''}` }
+  },
+})
+
+define({
   name: 'set_description',
   group: 'project',
   kind: 'mutate',

@@ -628,7 +628,19 @@ export interface Doc {
   configuration?: string
   /** LDraw library files the brick features use, by library path ("parts/3001.dat", "p/stud.dat"); fetched once when a part is added. */
   ldraw?: { files: Record<string, string> }
-  meta: { description?: string }
+  meta: {
+    description?: string
+    /** How lengths are shown (display only: the design is always in mm). */
+    display?: DisplayUnits
+  }
+}
+
+/** How lengths are shown and typed in the viewport, dimension lines and drawings; the document stays in mm. */
+export interface DisplayUnits {
+  /** mm (default) or inch. */
+  unit?: 'mm' | 'in'
+  /** Decimals shown (default 2 for mm, 3 for inch). */
+  decimals?: number
 }
 
 /** A named set of parameter values (a variant: "ESP32-S3", "large"). */

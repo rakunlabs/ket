@@ -174,6 +174,9 @@ export class KernelClient {
       connectors: (name: string, selector?: Selector, limit?: number) => query<Record<string, unknown>>({ type: 'connectors', name, selector, limit }),
       measure: (name: string, other?: string) => query<Record<string, unknown>>({ type: 'measure', name, other }),
       element: (name: string, kind: 'face' | 'edge', index: number) => query<Record<string, unknown>>({ type: 'element', name, kind, index }),
+      meshFacet: (name: string, point: [number, number, number]) => query<Record<string, unknown>>({ type: 'mesh_facet', name, point }),
+      elementsBetween: (a: { name: string; face?: number; edge?: number }, b: { name: string; face?: number; edge?: number }) => query<Record<string, unknown>>({ type: 'elements_between', a, b }),
+      dimensionContext: (sketches: string[], mated: string[]) => query<import('../engine/dimensions').DimensionContext>({ type: 'dimension_context', sketches, mated }),
       between: async (a: string | [number, number, number], b: string | [number, number, number]) =>
         query<Record<string, unknown>>({ type: 'between', a, b }),
       checks: () => query<CheckResult[]>({ type: 'checks' }),

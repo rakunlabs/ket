@@ -16,7 +16,7 @@ import { num } from './expr'
 import { type Ctx, type KernelAPI, command, configKernel, define } from './registry'
 import { featureRef, selector } from './schema'
 import { requireHealthyHistory } from './operations'
-import { bodyDimensions, dimLines, dimensionBodies } from './dimensions'
+import { bodyDimensions, dimLines, dimensionBodies, dimensionInputs, markFailing } from './dimensions'
 
 /** Compact, readable view of the document and its build state. */
 export function summarize(doc: Doc, build: BuildResult, detail: 'summary' | 'full' = 'summary') {
@@ -314,6 +314,9 @@ define({
         if (e) offsets[name] = [e[0] * a.explode, e[1] * a.explode, e[2] * a.explode]
       }
     }
+    const dimBodies = a.dimensions ? (Array.isArray(a.dimensions) ? a.dimensions : dimensionBodies(ctx.doc, build)) : []
+    const need = dimensionInputs(ctx.doc, dimBodies)
+    const dc = dimBodies.length ? await ctx.kernel.dimensionContext(need.sketches, need.mated) : undefined
     const out = await ctx.render({
       views: a.views ?? ['iso', 'top'],
       size: a.size ?? 512,
@@ -330,7 +333,7 @@ define({
       traces: a.traces ? await renderTraces(ctx, new Map(Object.entries(build.parameters)), offsets) : undefined,
       ...(a.charts ? await renderCharts(ctx, a.charts, new Map(Object.entries(build.parameters))) : {}),
       labels: a.labels,
-      dims: a.dimensions ? (Array.isArray(a.dimensions) ? a.dimensions : dimensionBodies(ctx.doc, build)).flatMap((n) => dimLines(bodyDimensions(ctx.doc, build, n))) : undefined,
+      dims: dimBodies.length ? await renderDims(ctx, build, dimBodies, dc) : undefined,
     })
     const shown = a.board_only ? build.bodies.filter(isBoardBody) : build.bodies
     const [lo, hi] = overallBox(build, a.board_only ? isBoardBody : undefined)
@@ -340,6 +343,13 @@ define({
     }
   },
 })
+
+/** Dimension lines for render, the failing checks' ones marked. */
+async function renderDims(ctx: Ctx, build: BuildResult, names: string[], dc: Awaited<ReturnType<KernelAPI['dimensionContext']>> | undefined) {
+  const bodies = names.map((n) => bodyDimensions(ctx.doc, build, n, dc))
+  if (ctx.doc.checks.length) markFailing(ctx.doc, bodies, (await ctx.kernel.checks()).filter((c) => !c.ok))
+  return bodies.flatMap((b) => dimLines(b, ctx.doc.meta.display))
+}
 
 /** Charts for render: sampled, with the cursor at the parameter's current value; a chart that cannot be sampled is an error. */
 async function renderCharts(ctx: Ctx, names: string[], params: Map<string, number>) {
