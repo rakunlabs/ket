@@ -11,6 +11,7 @@
 // The list is kept per browser tab (sessionStorage), so a reload keeps it
 // and two windows do not fight over it.
 
+import { sleepVictim } from './collab'
 import { router } from './router.svelte'
 
 const KEY = 'ket.tabs'
@@ -84,10 +85,7 @@ class Tabs {
     tab.live = true
     const others = this.list.filter((t) => t.live && t !== tab)
     if (others.length < MAX_LIVE) return
-    // Never the tab on screen; tabs an agent works in only as a last resort.
-    const candidates = others.filter((t) => t !== this.active)
-    const idle = candidates.filter((t) => !t.agent)
-    const victim = (idle.length ? idle : candidates).sort((a, b) => a.used - b.used)[0]
+    const victim = sleepVictim(others, this.active)
     if (victim) victim.live = false
   }
 

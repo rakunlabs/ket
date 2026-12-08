@@ -38,6 +38,9 @@
       {changes.length} change{changes.length === 1 ? '' : 's'}
     </button>
     <a class="hover:underline" href={`#/p/${session.projectID}`}>view current design</a>
+    {#if session.mainHead && session.mainHead !== session.baseSeq}
+      <span class="badge shrink-0" title="Others changed the design since this proposal was made; accepting puts the proposal's changes on top of theirs (checked first)">design changed since</span>
+    {/if}
     {#if error}<span class="truncate text-danger">{error}</span>{/if}
     <span class="ml-auto"></span>
     <button class="btn btn-danger bg-surface" disabled={busy} onclick={() => act(() => session.reject())}><X size={13} /> Reject</button>

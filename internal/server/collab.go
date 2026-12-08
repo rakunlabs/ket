@@ -116,7 +116,7 @@ func (s *Server) releaseClaim(c *ada.Context) error {
 	if _, err := s.Store.ReleaseClaims(ctx, p.ID, "", []string{c.Request.PathValue("object")}, true); err != nil {
 		return httpErr(err)
 	}
-	s.Hub.BroadcastPresence(ctx, p.ID)
+	s.Hub.ClaimsChanged(ctx, p.ID)
 
 	return c.SendNoContent()
 }

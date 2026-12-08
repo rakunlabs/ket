@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { applyOp, command, emptyDoc, parseArgs, type Op } from '../src/engine'
-import { isAgent, ownedBy, rebaseOps, retryable } from '../src/lib/collab'
+import { isAgent, ownedBy, rebaseOps, retryable, sleepVictim } from '../src/lib/collab'
 import './setup'
 
 const op = (cmd: string, args: unknown): Op => ({ cmd, args: parseArgs(command(cmd)!, args) })
@@ -66,5 +66,19 @@ describe('get_history', () => {
     const lid = run({ author: 'lid-agent' })
     expect(lid.total).toBe(1)
     expect(lid.operations[0].seq).toBe(2)
+  })
+})
+
+describe('tabs', () => {
+  it('puts a proposal tab or an agent\'s tab to sleep only as a last resort', () => {
+    const t = (id: string, used: number, extra: { agent?: boolean; branch?: string } = {}) => ({ id, used, agent: false, ...extra })
+    const shown = t('shown', 0)
+    const proposal = t('p@b', 1, { branch: 'b' })
+    const busy = t('busy', 2, { agent: true })
+    const old = t('old', 3)
+    expect(sleepVictim([shown, proposal, busy, old], shown)?.id).toBe('old')
+    expect(sleepVictim([shown, proposal, busy], shown)?.id).toBe('p@b')
+    expect(sleepVictim([shown, busy], shown)?.id).toBe('busy')
+    expect(sleepVictim([shown], shown)).toBeUndefined()
   })
 })

@@ -311,21 +311,76 @@ func (h *Hub) Presence(projectID string) []Member {
 	return out
 }
 
-// Claims are the project's unexpired claims (none without a store).
+// PresenceDelay gathers presence changes (selections, joins, calls) that
+// come close together into one broadcast.
+var PresenceDelay = 250 * time.Millisecond
+
+// claimsTTL bounds how long cached claims are used: claims also end by time.
+const claimsTTL = 30 * time.Second
+
+type cachedClaims struct {
+	list []store.Claim
+	at   time.Time
+}
+
+// Claims are the project's unexpired claims (none without a store), from a
+// short cache that ClaimsChanged clears.
 func (h *Hub) Claims(ctx context.Context, projectID string) []store.Claim {
 	if h.store == nil {
 		return []store.Claim{}
+	}
+	now := time.Now()
+	h.mu.Lock()
+	c, ok := h.claims[projectID]
+	h.mu.Unlock()
+	if ok && now.Sub(c.at) < claimsTTL {
+		live := make([]store.Claim, 0, len(c.list))
+		for _, cl := range c.list {
+			if cl.Until.After(now) {
+				live = append(live, cl)
+			}
+		}
+		return live
 	}
 	list, err := h.store.Claims(ctx, projectID)
 	if err != nil {
 		return []store.Claim{}
 	}
+	h.mu.Lock()
+	h.claims[projectID] = cachedClaims{list: list, at: now}
+	h.mu.Unlock()
 
 	return list
 }
 
-// BroadcastPresence sends the project's presence and claims to its tabs.
-func (h *Hub) BroadcastPresence(ctx context.Context, projectID string) {
+// ClaimsChanged drops the cached claims of a project and tells its tabs.
+func (h *Hub) ClaimsChanged(ctx context.Context, projectID string) {
+	h.mu.Lock()
+	delete(h.claims, projectID)
+	h.mu.Unlock()
+	h.BroadcastPresence(ctx, projectID)
+}
+
+// BroadcastPresence sends the project's presence and claims to its tabs, a
+// moment later: changes that arrive meanwhile share the one broadcast.
+func (h *Hub) BroadcastPresence(_ context.Context, projectID string) {
+	h.mu.Lock()
+	if h.pendingPresence[projectID] {
+		h.mu.Unlock()
+		return
+	}
+	h.pendingPresence[projectID] = true
+	h.mu.Unlock()
+
+	time.AfterFunc(PresenceDelay, func() {
+		h.mu.Lock()
+		delete(h.pendingPresence, projectID)
+		h.mu.Unlock()
+		h.sendPresence(context.Background(), projectID)
+	})
+}
+
+func (h *Hub) sendPresence(ctx context.Context, projectID string) {
 	members := h.Presence(projectID)
 	people, agents := []Member{}, []Member{}
 	for _, m := range members {

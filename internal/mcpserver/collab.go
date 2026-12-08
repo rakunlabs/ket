@@ -128,6 +128,7 @@ func (t *Tools) collab(ctx context.Context, name string, args json.RawMessage, p
 				return Result{}, err
 			}
 			t.hub.LeaveAgent(ctx, p.ID, call.Author)
+			t.hub.ClaimsChanged(ctx, p.ID)
 			return jsonResult(map[string]any{"ok": true, "note": "You are no longer shown on the project; your claims are released."})
 		}
 		m, err := t.hub.SetAgentStatus(ctx, p.ID, info, in.Name, in.Status, in.Objects)
@@ -220,7 +221,7 @@ func (t *Tools) collab(ctx context.Context, name string, args json.RawMessage, p
 		if len(held) > 0 {
 			return Result{}, fmt.Errorf("not claimed: %s; work on something else, add_note to them, or wait", describeClaims(held))
 		}
-		t.hub.BroadcastPresence(ctx, p.ID)
+		t.hub.ClaimsChanged(ctx, p.ID)
 		return jsonResult(map[string]any{"ok": true, "claimed": objects, "until": time.Now().Add(ttl).UTC().Format(time.RFC3339), "note": "Release them when you are done (release); claim again to extend."})
 	case toolRelease:
 		var in struct {
@@ -233,7 +234,7 @@ func (t *Tools) collab(ctx context.Context, name string, args json.RawMessage, p
 		if err != nil {
 			return Result{}, err
 		}
-		t.hub.BroadcastPresence(ctx, p.ID)
+		t.hub.ClaimsChanged(ctx, p.ID)
 		return jsonResult(map[string]any{"ok": true, "released": n})
 	}
 

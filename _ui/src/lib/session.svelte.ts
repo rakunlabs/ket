@@ -66,6 +66,7 @@ type Frame =
   | { t: 'branch'; event: 'proposed' | 'accepted' | 'rejected'; branch: string; name?: string; head?: number; by?: string }
   | { t: 'presence'; people: Presence[]; agents: Presence[]; claims: Claim[] }
   | { t: 'note'; event: 'added' | 'resolved'; note: Note }
+  | { t: 'main'; head: number }
   | { t: 'pong' }
 
 export interface Proposal {
@@ -130,7 +131,9 @@ export class Session {
   /** Main's document while viewing a proposal, for the diff. */
   mainDoc = $state.raw<Doc | undefined>(undefined)
   /** Main's revision mainDoc is at. */
-  mainHead = 0
+  mainHead = $state(0)
+  /** Main's revision when the proposal this tab shows was made. */
+  baseSeq = $state(0)
   /** The proposal was accepted or rejected: its tab closes. */
   ended = $state<'accepted' | 'rejected' | undefined>(undefined)
 
@@ -225,6 +228,7 @@ export class Session {
         return
       }
       this.proposal = { id: b.id, name: b.name }
+      this.baseSeq = b.base_seq
       await this.switchBranch(b.id)
       void this.loadNotes()
       return
@@ -262,6 +266,7 @@ export class Session {
 
   close() {
     this.closed = true
+    clearTimeout(this.mainTimer)
     clearInterval(this.pingTimer)
     this.ws?.close()
     this.kernel.dispose()
@@ -401,6 +406,10 @@ export class Session {
       case 'activity':
         this.activity = { author: f.author, name: f.name, text: f.text, at: Date.now() }
         break
+      case 'main':
+        // The design changed while this tab shows a proposal: compare with the current one.
+        if (this.branch && f.head !== this.mainHead) this.scheduleMainRefresh()
+        break
       case 'presence':
         this.people = f.people
         this.agents = f.agents
@@ -432,6 +441,13 @@ export class Session {
     const kind = author.startsWith('ai:') ? 'assistant' : 'agent'
     if (at > 0 && this.isMe(author.slice(at + 1))) return `your ${kind}`
     return at > 0 ? `${kind} of ${author.slice(at + 1)}` : kind
+  }
+
+  private mainTimer: ReturnType<typeof setTimeout> | undefined
+  /** A burst of changes on main refreshes the diff base once. */
+  private scheduleMainRefresh() {
+    clearTimeout(this.mainTimer)
+    this.mainTimer = setTimeout(() => void this.refreshMain().catch(() => {}), 500)
   }
 
   /** Main moved while this tab shows a proposal: refresh the diff base. */

@@ -49,3 +49,16 @@ export function rebaseOps(main: { seq: number; op: Op }[], head: number, own: Op
   }
   return doc
 }
+
+/**
+ * The tab to put to sleep: never the one on screen. Tabs an agent works in
+ * and proposal tabs (an agent works there between calls) only as a last
+ * resort: the server wakes a sleeping one when the agent calls again, which
+ * costs a reload. Least recently used first.
+ */
+export function sleepVictim<T extends { agent: boolean; branch?: string; used: number }>(live: T[], active: T | undefined): T | undefined {
+  const candidates = live.filter((t) => t !== active)
+  const idle = candidates.filter((t) => !t.agent && !t.branch)
+  const quiet = candidates.filter((t) => !t.agent)
+  return [...(idle.length ? idle : quiet.length ? quiet : candidates)].sort((a, b) => a.used - b.used)[0]
+}

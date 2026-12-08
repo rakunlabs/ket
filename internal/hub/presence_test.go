@@ -25,8 +25,8 @@ func TestPresence(t *testing.T) {
 	if a.Name != "claude-code-cdef" || a.User != "user:ana" || a.Command != "box" {
 		t.Fatalf("agent = %+v", a)
 	}
-	if f := conn.last(); f["t"] != "presence" {
-		t.Fatalf("a new agent must be announced: %v", f)
+	if !h.pendingPresence["p1"] {
+		t.Fatal("a new agent must be announced")
 	}
 	h.TouchAgent(ctx, "p1", AgentInfo{Author: "ai:conv1234"}, "")
 	if _, err := h.SetAgentStatus(ctx, "p1", AgentInfo{Author: "ai:conv1234"}, ptr("Claude-Code-cdef"), nil, nil); err == nil {
@@ -130,3 +130,66 @@ func TestPresenceFrame(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// Presence changes that come close together share one broadcast.
+func TestPresenceDebounced(t *testing.T) {
+	old := PresenceDelay
+	PresenceDelay = 50 * time.Millisecond
+	defer func() { PresenceDelay = old }()
+
+	h := New(nil, config.Hub{})
+	pr := &project{id: "p1", branch: "main", main: true}
+	conn := &fakeConn{}
+	s := &Session{ID: "s1", project: pr, hub: h, conn: conn, User: "user:ana"}
+	pr.sessions = []*Session{s}
+	h.projects[key("p1", "main")] = pr
+
+	for _, sel := range []string{"a", "b", "c", "d"} {
+		_ = s.Handle(context.Background(), []byte(`{"t":"presence","selected":"`+sel+`","view":"3d"}`))
+	}
+	time.Sleep(200 * time.Millisecond)
+	conn.mu.Lock()
+	n := 0
+	var last map[string]any
+	for _, f := range conn.frames {
+		if f["t"] == "presence" {
+			n++
+			last = f
+		}
+	}
+	conn.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d presence frames for 4 quick selections, want 1", n)
+	}
+	people := last["people"].([]any)
+	if objs := people[0].(map[string]any)["objects"].([]any); len(objs) != 1 || objs[0] != "d" {
+		t.Fatalf("the broadcast must carry the latest selection: %v", objs)
+	}
+}
+
+// A change on main tells the project's proposal tabs, not main's own.
+func TestMainMovedReachesProposalTabs(t *testing.T) {
+	h := New(nil, config.Hub{})
+	main := &project{id: "p1", branch: "main", main: true}
+	prop := &project{id: "p1", branch: "b1"}
+	other := &project{id: "p2", branch: "b2"}
+	mc, pc, oc := &fakeConn{}, &fakeConn{}, &fakeConn{}
+	main.sessions = []*Session{{ID: "s1", project: main, hub: h, conn: mc}}
+	prop.sessions = []*Session{{ID: "s2", project: prop, hub: h, conn: pc}}
+	other.sessions = []*Session{{ID: "s3", project: other, hub: h, conn: oc}}
+	h.projects[key("p1", "main")] = main
+	h.projects[key("p1", "b1")] = prop
+	h.projects[key("p2", "b2")] = other
+
+	h.mainMoved(context.Background(), main, 7)
+	if f := pc.last(); f["t"] != "main" || f["head"] != float64(7) {
+		t.Fatalf("proposal tab got %v", f)
+	}
+	if len(mc.frames) != 0 || len(oc.frames) != 0 {
+		t.Fatal("only the project's proposal tabs are told")
+	}
+	h.mainMoved(context.Background(), prop, 9)
+	if len(pc.frames) != 1 {
+		t.Fatal("a proposal's own changes are not news to it")
+	}
+}

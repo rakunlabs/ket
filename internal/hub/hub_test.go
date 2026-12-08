@@ -31,7 +31,7 @@ func TestCallWaitsForProposalBranch(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.Call(ctx, p, "b1", "box", nil, "mcp")
+		_, err := h.Call(ctx, p, "b1", "box", nil, "mcp", CallOptions{Wait: true})
 		done <- err
 	}()
 
@@ -71,7 +71,7 @@ func TestCallOnProposalWithoutBrowser(t *testing.T) {
 
 	h := New(nil, config.Hub{CallTimeout: time.Second})
 	p := &store.Project{ID: "p1", MainBranch: "main"}
-	if _, err := h.Call(context.Background(), p, "b1", "box", nil, "mcp"); err == nil {
+	if _, err := h.Call(context.Background(), p, "b1", "box", nil, "mcp", CallOptions{Wait: true}); err == nil {
 		t.Fatal("a call on a branch nobody has open must fail")
 	}
 }

@@ -56,6 +56,10 @@ type Hub struct {
 	clients map[string][]*Client
 	// agents are the agents working on each project, by author.
 	agents map[string]map[string]*agentState
+	// claims caches each project's claims; pendingPresence marks projects
+	// with a presence broadcast on its way.
+	claims          map[string]cachedClaims
+	pendingPresence map[string]bool
 
 	nextID atomic.Uint64
 
@@ -87,7 +91,7 @@ type project struct {
 }
 
 func New(st *store.Store, cfg config.Hub) *Hub {
-	return &Hub{store: st, cfg: cfg, projects: map[string]*project{}, clients: map[string][]*Client{}, agents: map[string]map[string]*agentState{}}
+	return &Hub{store: st, cfg: cfg, projects: map[string]*project{}, clients: map[string][]*Client{}, agents: map[string]map[string]*agentState{}, claims: map[string]cachedClaims{}, pendingPresence: map[string]bool{}}
 }
 
 // Conn is the transport of one session (a websocket in production).
@@ -255,7 +259,7 @@ func (h *Hub) Leave(s *Session) {
 		return true
 	})
 
-	go h.BroadcastPresence(context.Background(), pr.id)
+	h.BroadcastPresence(context.Background(), pr.id)
 }
 
 // authorOf trusts an agent author only while that agent has a call
@@ -437,6 +441,7 @@ func (h *Hub) commit(ctx context.Context, from *Session, base int64, op json.Raw
 	}
 
 	h.broadcast(ctx, pr, from, map[string]any{"t": "op", "seq": o.Seq, "op": o.Op, "author": author, "message": message})
+	h.mainMoved(ctx, pr, o.Seq)
 
 	return o.Seq, nil
 }
@@ -450,8 +455,28 @@ func (h *Hub) moveHead(ctx context.Context, pr *project, delta int64, opts store
 	}
 
 	h.broadcast(ctx, pr, nil, map[string]any{"t": "head", "head": st.Head, "top": st.Top})
+	h.mainMoved(ctx, pr, st.Head)
 
 	return st, nil
+}
+
+// mainMoved tells the project's proposal tabs that the design changed, so
+// they compare the proposal with the current design.
+func (h *Hub) mainMoved(ctx context.Context, pr *project, head int64) {
+	if !pr.main {
+		return
+	}
+	h.mu.Lock()
+	var targets []*project
+	for _, other := range h.projects {
+		if other.id == pr.id && other != pr {
+			targets = append(targets, other)
+		}
+	}
+	h.mu.Unlock()
+	for _, t := range targets {
+		h.broadcast(ctx, t, nil, map[string]any{"t": "main", "head": head})
+	}
 }
 
 // Undo and Redo move a branch's head (main when branchID is empty) and
@@ -594,6 +619,9 @@ type CallOptions struct {
 	// Expect, when set, is the revision the agent based a change on: the
 	// tab refuses the change when the design is at another one.
 	Expect *int64
+	// Wait for a proposal's tab to connect (it is opening) instead of
+	// failing at once with ErrNoSession.
+	Wait bool
 }
 
 // Call runs a command in a browser that has the branch open and waits for
@@ -606,14 +634,13 @@ func (h *Hub) Call(ctx context.Context, p *store.Project, branchID, cmd string, 
 	}
 	s := h.executor(p, branchID, o.User)
 	proposal := branchID != "" && branchID != p.MainBranch
-	if s == nil && proposal {
-		// The browser follows a new proposal by itself, a moment after
-		// start_proposal (it leaves main and joins the branch): wait for it.
+	if s == nil && proposal && o.Wait {
+		// A new proposal's tab opens a moment after start_proposal: wait for it.
 		s = h.waitExecutor(ctx, p, branchID, BranchFollowTimeout)
 	}
 	if s == nil {
 		if proposal {
-			return nil, errors.New("the proposal branch is not open in a browser: ask the user to open its tab in Ket (the proposal banner on the project lists it)")
+			return nil, fmt.Errorf("the proposal branch is not open in a browser: ask the user to open its tab in Ket (the proposal banner on the project lists it); %w", ErrNoSession)
 		}
 		return nil, ErrNoSession
 	}

@@ -516,10 +516,16 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		opts.Expect = expect
 	}
 	out, err := t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
-	if errors.Is(err, hub.ErrNoSession) && call.ProjectID == "" {
-		// An MCP client named a closed project: open it in a background tab
-		// of the user's window and run the command there.
-		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false); oerr == nil {
+	if errors.Is(err, hub.ErrNoSession) {
+		// Nothing has the project (or the agent's proposal) open, or its tab
+		// was put to sleep: open or wake it in a background tab of the
+		// user's window and run the command there.
+		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false, call.BranchID); oerr == nil {
+			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
+		} else if call.BranchID != "" {
+			// No Ket window to open it in (the built-in assistant's user
+			// closed theirs): a just-made proposal tab may still connect.
+			opts.Wait = true
 			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
 		}
 	}
