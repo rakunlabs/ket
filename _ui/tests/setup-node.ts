@@ -11,6 +11,7 @@ import Manifold from 'manifold-3d'
 import { FONT_FILES, registerFont } from '../src/engine/fonts'
 import { setManifoldLib } from '../src/engine/mesh-body'
 import { setGcs } from '../src/engine/sketch'
+import { setSoftWeights } from '../src/engine/soft-world'
 
 const require = createRequire(import.meta.url)
 
@@ -24,6 +25,7 @@ export async function setupNode() {
   manifold.setup()
   setManifoldLib(manifold)
   setGcs(new GcsWrapper(new gcs.GcsSystem()))
+  setSoftWeights(new Uint8Array(readFileSync(require.resolve('nedo-web-sim/assets/weights/nedo-2026-12-05.fp32.nedw'))))
   for (const [name, file] of Object.entries(FONT_FILES)) {
     const b = readFileSync(require.resolve(file))
     await registerFont(name as keyof typeof FONT_FILES, b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer)

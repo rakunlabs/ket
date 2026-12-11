@@ -121,7 +121,7 @@ func (s *Service) Asset(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a zip, so #%s cannot be taken out of it", u, inner)
 	}
 	if !strings.EqualFold(path.Ext(u.Path), ".3mf") && !looksLikeModel(data) {
-		return nil, fmt.Errorf("%s is not a STEP or STL file", rawURL)
+		return nil, fmt.Errorf("%s is not a STEP, STL or GLB file", rawURL)
 	}
 
 	if err := s.store.SaveAsset(ctx, key, data); err != nil {
@@ -133,7 +133,7 @@ func (s *Service) Asset(ctx context.Context, rawURL string) ([]byte, error) {
 
 func isModelName(n string) bool {
 	switch strings.ToLower(path.Ext(n)) {
-	case ".step", ".stp", ".stl", ".3mf":
+	case ".step", ".stp", ".stl", ".3mf", ".glb":
 		return true
 	}
 
@@ -189,7 +189,7 @@ func CleanUploadName(raw string) (string, error) {
 // CheckUploadName says whether a file name is one import can read.
 func CheckUploadName(name string) error {
 	if !isModelName(name) {
-		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step or .stp", name)
+		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step, .stp or .glb (glTF binary from Blender, a game engine or a 3D generator)", name)
 	}
 
 	return nil
@@ -234,7 +234,7 @@ func CheckUpload(name string, data []byte) ([]ThreeMFObject, error) {
 		return objs, nil
 	}
 	if !looksLikeModel(data) {
-		return nil, fmt.Errorf("%s is not a STEP or STL file", name)
+		return nil, fmt.Errorf("%s is not a STEP, STL or GLB file", name)
 	}
 
 	return nil, nil
@@ -282,6 +282,10 @@ func fromZip(raw []byte, inner string) ([]byte, error) {
 }
 
 func looksLikeModel(b []byte) bool {
+	// glTF binary: "glTF", version 2, total length.
+	if len(b) >= 12 && string(b[:4]) == "glTF" {
+		return int(b[8])|int(b[9])<<8|int(b[10])<<16|int(b[11])<<24 == len(b)
+	}
 	head := string(b[:min(len(b), 512)])
 	if strings.Contains(head, "ISO-10303-21") {
 		return true

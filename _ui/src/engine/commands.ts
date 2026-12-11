@@ -276,6 +276,56 @@ featureCommand(
 
 featureCommand('sphere', 'sphere', 'Add a sphere centered on the origin.', { r: expr, ...placement }, [{ name: 'knob', r: 5, translate: [0, 0, 20] }])
 
+const blobPos = vec3
+const blobShared = {
+  op: z.enum(['union', 'cut', 'intersect']).optional().describe('union adds (default); cut carves it out of what came before (an eye socket, a mouth); intersect keeps the overlap'),
+  blend: expr.optional().describe('Blend radius with the parts before it, mm: how far the join is smoothed (a neck into a head: 10-30% of the smaller size; 0 = a sharp join)'),
+  mirror: z.enum(['X', 'Y', 'Z']).optional().describe('Also add the part mirrored across the plane through the origin normal to this axis: both arms, both ears, both eyes'),
+}
+featureCommand(
+  'blob',
+  'blob',
+  'An organic shape: spheres, ellipsoids, capsules (tapered with r2), rounded boxes and tori joined with smooth blends, as a sculptor blocks a figure: characters, animals, plants, trees, rocks, food, cushions, terrain props. Parts join in order; blend sets how softly each melts into what came before; op cut carves; mirror adds the other side. The field is meshed into a closed mesh body (boolean, transform, checks, export_game all work on it; fillet/shell need B-rep bodies). noise roughens the surface (bark, stone). Build big masses first, then limbs and details; check with render from several sides. Moving parts (a jaw, a door, wheels) must be separate bodies.',
+  {
+    parts: z
+      .array(
+        z.discriminatedUnion('shape', [
+          z.object({ shape: z.literal('sphere'), at: blobPos, r: expr, ...blobShared }),
+          z.object({ shape: z.literal('ellipsoid'), at: blobPos, radii: vec3.describe('Half sizes along X, Y, Z, mm'), rotate: vec3.optional(), ...blobShared }),
+          z.object({ shape: z.literal('capsule'), a: blobPos, b: blobPos, r: expr.describe('Radius at a'), r2: expr.optional().describe('Radius at b (tapered: a limb, a horn, a branch)'), ...blobShared }),
+          z.object({ shape: z.literal('box'), at: blobPos.describe('Center'), size: vec3, round: expr.optional().describe('Edge radius, mm'), rotate: vec3.optional(), ...blobShared }),
+          z.object({ shape: z.literal('torus'), at: blobPos, R: expr.describe('Ring radius'), r: expr.describe('Tube radius'), rotate: vec3.optional().describe('Default: the ring lies in XY'), ...blobShared }),
+        ]),
+      )
+      .min(1)
+      .describe('Primitives in order; positions in mm'),
+    resolution: expr.optional().describe('Mesh edge length, mm (default about 1/60 of the size); smaller is finer and slower'),
+    noise: z.object({ amp: expr.describe('Bumps up to this many mm'), scale: expr.describe('Feature size of the bumps, mm'), seed: z.number().int().optional() }).optional().describe('Roughen the surface: bark, rock, skin'),
+    ...placement,
+  },
+  [
+    {
+      name: 'snowman',
+      parts: [
+        { shape: 'sphere', at: [0, 0, 60], r: 60 },
+        { shape: 'sphere', at: [0, 0, 150], r: 42, blend: 15 },
+        { shape: 'sphere', at: [0, 0, 215], r: 30, blend: 10 },
+        { shape: 'capsule', a: [0, -28, 215], b: [0, -60, 212], r: 6, r2: 1.5, blend: 3 },
+        { shape: 'sphere', at: [12, -25, 225], r: 4, op: 'cut', blend: 1, mirror: 'X' },
+      ],
+    },
+    {
+      name: 'tree',
+      parts: [
+        { shape: 'capsule', a: [0, 0, 0], b: [0, 0, 900], r: 90, r2: 50 },
+        { shape: 'capsule', a: [0, 0, 600], b: [350, 0, 1000], r: 45, r2: 20, blend: 60 },
+        { shape: 'ellipsoid', at: [0, 0, 1350], radii: [650, 600, 500], blend: 120 },
+      ],
+      noise: { amp: 30, scale: 180 },
+    },
+  ],
+)
+
 featureCommand(
   'extrude',
   'extrude',
@@ -684,9 +734,9 @@ featureCommand(
 featureCommand(
   'import',
   'import',
-  'Bring in a real 3D model as a solid body you can place, check (inside, no_overlap, min_distance) and cut with. STEP (vendor or library model: a switch, a keycap, a dev board) becomes a B-rep solid. STL and 3MF (a print model, a slicer project) become a triangle-mesh body: boolean (union/cut/intersect with any body), transform, pattern, mirror, checks, measure and STL/3MF export work on it even at hundreds of thousands of triangles; fillet, chamfer, shell and face/edge selectors need B-rep bodies, so make cutting tools with box/extrude/sketch and cut them out of the mesh. url is an uploaded file ("ket:asset/<id>/<file>", from the Import model button in the UI; list them with list_assets) or https on an open model library: raw.githubusercontent.com (e.g. kiswitch/kiswitch for Cherry MX switches and Kailh hot-swap sockets, anhthang/dsa-keycap for keycaps, adafruit/Adafruit_CAD_Parts), gitlab.com (KiCad kicad-packages3D) or a vendor (files.seeedstudio.com). For a zip add #<file> to pick the model inside; for a 3MF with several objects add #<object id> or #<object name> (list_assets shows them). The model keeps its own origin and orientation (a 3MF object stays where the slicer placed it on the plate): measure it, then rotate (applied first) and translate it into place; scale converts units (0.0254 for inches... rarely needed).',
+  'Bring in a real 3D model as a solid body you can place, check (inside, no_overlap, min_distance) and cut with. STEP (vendor or library model: a switch, a keycap, a dev board) becomes a B-rep solid. STL, 3MF (a print model, a slicer project) and GLB (glTF binary from Blender, a game engine or a 3D generator) become a triangle-mesh body: boolean (union/cut/intersect with any body), transform, pattern, mirror, checks, measure and STL/3MF export work on it even at hundreds of thousands of triangles; fillet, chamfer, shell and face/edge selectors need B-rep bodies, so make cutting tools with box/extrude/sketch and cut them out of the mesh. url is an uploaded file ("ket:asset/<id>/<file>", from the Import model button in the UI; list them with list_assets) or https on an open model library: raw.githubusercontent.com (e.g. kiswitch/kiswitch for Cherry MX switches and Kailh hot-swap sockets, anhthang/dsa-keycap for keycaps, adafruit/Adafruit_CAD_Parts), gitlab.com (KiCad kicad-packages3D) or a vendor (files.seeedstudio.com). For a zip add #<file> to pick the model inside; for a 3MF with several objects add #<object id> or #<object name> (list_assets shows them). A GLB that is only placed keeps its textures, skeleton and animations through export_game; cut or combined, it has to be one closed solid. The model keeps its own origin and orientation (a 3MF object stays where the slicer placed it on the plate): measure it, then rotate (applied first) and translate it into place; scale converts units (0.0254 for inches... rarely needed).',
   {
-    url: z.string().url().describe('ket:asset/<id>/<file> of an uploaded file, or https URL of a .step/.stp/.stl/.3mf file (or a zip with #file inside); #<object id or name> picks one object of a 3MF'),
+    url: z.string().url().describe('ket:asset/<id>/<file> of an uploaded file, or https URL of a .step/.stp/.stl/.3mf/.glb file (or a zip with #file inside); #<object id or name> picks one object of a 3MF'),
     scale: expr.optional().describe('Uniform scale about the file origin (default 1)'),
     ...placement,
   },

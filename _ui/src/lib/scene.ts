@@ -135,6 +135,50 @@ export class Scene3D {
     this.placeBodies()
   }
 
+  /** Soft bodies in Play: the attributes their geometry was built with (keyed by geometry, so a body rebuilt mid-play starts fresh). */
+  private builtAttributes = new WeakMap<THREE.BufferGeometry, { position: THREE.BufferAttribute; normal: THREE.BufferAttribute; shown: Map<THREE.Object3D, boolean> }>()
+  private deformedNames = new Set<string>()
+
+  /** Soft bodies in Play: new vertex positions per body (world mm); undefined puts them back. */
+  setDeformed(d: Map<string, Float32Array> | undefined) {
+    for (const o of this.model.children) {
+      const name = o.userData.name as string
+      const v = d?.get(name)
+      if (!v && !this.deformedNames.has(name)) continue
+      const body = o.children.find((c): c is THREE.Mesh => c instanceof THREE.Mesh && !!c.userData.body)
+      if (!body) continue
+      const geo = body.geometry as THREE.BufferGeometry
+      const built = this.builtAttributes.get(geo)
+      if (v) {
+        if (!built && v.length !== geo.getAttribute('position').array.length) continue
+        let pos = geo.getAttribute('position') as THREE.BufferAttribute
+        if (!built) {
+          // The built attributes share their arrays with the session's meshes: never write into them.
+          // What was shown (a ghosted body hides its edges) comes back as it was.
+          const shown = new Map(o.children.filter((c) => c !== body).map((c) => [c, c.visible] as const))
+          this.builtAttributes.set(geo, { position: pos, normal: geo.getAttribute('normal') as THREE.BufferAttribute, shown })
+          pos = new THREE.BufferAttribute(new Float32Array(v.length), 3)
+          geo.setAttribute('position', pos)
+          geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(v.length), 3))
+        }
+        ;(pos.array as Float32Array).set(v)
+        pos.needsUpdate = true
+        // Edges and decals do not bend with the body.
+        for (const c of o.children) if (c !== body) c.visible = false
+        geo.computeVertexNormals()
+      } else {
+        if (!built) continue
+        for (const [c, shown] of built.shown) c.visible = shown
+        geo.setAttribute('position', built.position)
+        geo.setAttribute('normal', built.normal)
+        this.builtAttributes.delete(geo)
+      }
+      geo.computeBoundingSphere()
+      geo.computeBoundingBox()
+    }
+    this.deformedNames = new Set(d?.keys() ?? [])
+  }
+
   // ── Inspect: exploded view and hand-moved bodies (display only) ──────
   /** 0 = assembled, 1 = fully exploded (doc.explode offsets). */
   private explodeT = 0

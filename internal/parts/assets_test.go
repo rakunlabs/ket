@@ -76,3 +76,17 @@ func TestAssetRedirectStaysOnAllowedHosts(t *testing.T) {
 		t.Error("ten redirects must stop")
 	}
 }
+
+func TestGLBUpload(t *testing.T) {
+	// 12-byte header whose length field (20) matches the 20 bytes.
+	glb := []byte("glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+	if _, err := CheckUpload("tree.glb", glb); err != nil {
+		t.Fatalf("a GLB is a model: %v", err)
+	}
+	if _, err := CheckUpload("tree.glb", glb[:16]); err == nil {
+		t.Fatal("a GLB whose length field does not match is not taken")
+	}
+	if err := CheckUploadName("tree.gltf"); err == nil {
+		t.Fatal(".gltf (text, with side files) is not an upload format")
+	}
+}

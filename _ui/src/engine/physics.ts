@@ -118,7 +118,7 @@ function size(m: MeshData): number {
 
 /** The smallest loose body sets the scale of the tolerances, mm. */
 function typicalSize(meshes: MeshData[], plan: MotionPlan): number {
-  const loose = new Set(plan.physics.map((p) => p.name))
+  const loose = new Set(plan.physics.filter((p) => !p.soft).map((p) => p.name))
   const sizes = meshes.filter((m) => loose.has(m.name)).map(size)
   return sizes.length ? Math.min(...sizes) : 100
 }
@@ -259,7 +259,8 @@ export function createWorld(meshes: MeshData[], plan: MotionPlan): PhysicsWorld 
   world.lengthUnit = Math.min(1, Math.max(0.01, typicalSize(meshes, plan) * MM * 4))
   world.numSolverIterations = 10
   world.maxCcdSubsteps = 4
-  const loose = new Map(plan.physics.map((p) => [p.name, p]))
+  const loose = new Map(plan.physics.filter((p) => !p.soft).map((p) => [p.name, p]))
+  const soft = new Set(plan.physics.filter((p) => p.soft).map((p) => p.name))
   const driven = new Map(plan.moves.map((m) => [m.body, m]))
   const bodies = new Map<string, { rb: RAPIER.RigidBody; center: V3; kind: 'loose' | 'driven' }>()
   const names = new Map<number, string>()
@@ -272,6 +273,8 @@ export function createWorld(meshes: MeshData[], plan: MotionPlan): PhysicsWorld 
   }
 
   for (const m of meshes) {
+    // Soft bodies run in the soft world (soft-world.ts).
+    if (soft.has(m.name)) continue
     const scaled = new Float32Array(m.vertices.length)
     const lp = loose.get(m.name)
     const c: V3 = lp ? centroid(m) : [0, 0, 0]

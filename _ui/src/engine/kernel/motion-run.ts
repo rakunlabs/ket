@@ -4,6 +4,7 @@ import RAPIER from '@dimforge/rapier3d-compat'
 
 import { type Doc, bodies } from '../doc'
 import { createWorld, drivenPose, initPhysics, rotate } from '../physics'
+import { type SoftWorld, createSoftWorld } from '../soft-world'
 import type { Kernel } from '../kernel'
 import type { SweepOptions } from '../registry'
 import { type Body, bodyBox, boxesApart, brepToMesh, isMesh, meshCenter, overlapVolume, quatAxisAngle } from './shapes'
@@ -16,6 +17,14 @@ export async function simulateMotion(k: Kernel, doc: Doc, seconds: number, sampl
   await initPhysics()
   const meshes = k.meshes({ bodies: bodies(doc).map((f) => f.name).filter((n) => k.cache.has(n)) } as BuildResult)
   const world = createWorld(meshes, plan)
+  let soft: SoftWorld | undefined
+  try {
+    soft = await createSoftWorld(meshes, plan)
+  } catch (e) {
+    world.dispose()
+    throw e
+  }
+  const rigid = plan.physics.filter((p) => !p.soft)
   const centers = new Map(meshes.map((m) => [m.name, meshCenter(m)]))
   const r1 = (v: number) => Math.round(v * 10) / 10
   const shots: Record<string, unknown>[] = []
@@ -24,15 +33,21 @@ export async function simulateMotion(k: Kernel, doc: Doc, seconds: number, sampl
   const every = Math.max(1, Math.round(total / samples))
   let last = new Map<string, [number, number, number]>()
   const escaped: string[] = []
+  const started = performance.now()
+  let stopped: number | undefined
   try {
     for (let i = 1; i <= total; i++) {
       const t = i * dt
-      world.step(dt, plan.base + (plan.param ? plan.speed * t : 0))
-      if (i % every === 0 || i === total) {
+      const v = plan.base + (plan.param ? plan.speed * t : 0)
+      world.step(dt, v)
+      soft?.step(dt, v)
+      // The CPU soft solver is slow: stop with what there is, inside the server's 60 s call budget.
+      const outOfTime = soft?.backend === 'cpu-ref' && i < total && performance.now() - started > 40_000
+      if (i % every === 0 || i === total || outOfTime) {
         const poses = world.poses()
         const touching = world.contacts()
         const shot: Record<string, unknown> = { t: r1(t), ...(plan.param ? { [plan.param]: r1(plan.base + plan.speed * t) } : {}) }
-        for (const p of plan.physics) {
+        for (const p of rigid) {
           const pose = poses.get(p.name)
           const c0 = centers.get(p.name)!
           if (!pose) continue
@@ -48,14 +63,54 @@ export async function simulateMotion(k: Kernel, doc: Doc, seconds: number, sampl
           }
           last.set(p.name, c)
         }
+        for (const s of (await soft?.read()) ?? []) {
+          const c0 = s.restCenter
+          const prev = last.get(s.name)
+          const still = prev ? Math.hypot(s.center[0] - prev[0], s.center[1] - prev[1], s.center[2] - prev[2]) < 0.2 : false
+          shot[s.name] = {
+            center: s.center.map(r1),
+            moved: r1(Math.hypot(s.center[0] - c0[0], s.center[1] - c0[1], s.center[2] - c0[2])),
+            resting: still || undefined,
+            size: s.size.map(r1),
+            squash_pct: s.rest.map((r, d) => r1((100 * (r - s.size[d])) / (r || 1))),
+            contact_N: Math.round(s.contact_N * 1000) / 1000,
+          }
+          last.set(s.name, s.center)
+        }
         shots.push(shot)
         last = new Map(last)
+        if (outOfTime) {
+          stopped = t
+          break
+        }
       }
+    }
+    const health = soft ? await soft.health() : []
+    return {
+      param: plan.param,
+      speed: plan.speed,
+      moving: plan.moves.map((m) => m.body),
+      loose: plan.physics.map((p) => p.name),
+      samples: shots,
+      escaped: escaped.length ? [...new Set(escaped)].slice(0, 5) : undefined,
+      ...(soft
+        ? {
+            soft: {
+              solver: soft.backend === 'webgpu' ? 'NeDO on WebGPU' : 'NeDO CPU reference (slow; small cages only)',
+              bodies: soft.cages(),
+              ...(soft.notes.length ? { notes: soft.notes } : {}),
+              ...(health.length ? { problems: health } : {}),
+              note: 'Soft bodies are a deformation picture from a learned solver (NeDO, Stable Neo-Hookean), not a strength result: use fea for stress and safety.',
+            },
+          }
+        : {}),
+      ...(stopped !== undefined ? { stopped: `stopped at t=${r1(stopped)} s after 40 s of compute (CPU soft solver); fewer seconds, a coarser soft.resolution, or a browser with WebGPU` } : {}),
+      problems: plan.problems.length ? plan.problems : undefined,
     }
   } finally {
     world.dispose()
+    soft?.dispose()
   }
-  return { param: plan.param, speed: plan.speed, moving: plan.moves.map((m) => m.body), loose: plan.physics.map((p) => p.name), samples: shots, escaped: escaped.length ? [...new Set(escaped)].slice(0, 5) : undefined, problems: plan.problems.length ? plan.problems : undefined }
 }
 
 /**

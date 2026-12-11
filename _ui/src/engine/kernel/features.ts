@@ -3,11 +3,12 @@
 import * as R from 'replicad'
 import type { Edge, EdgeFinder, Face, FaceFinder, Shape3D } from 'replicad'
 
-import { type Feature, inputsOf } from '../doc'
+import { type Expr, type Feature, type Vec3E, inputsOf } from '../doc'
+import { type BlobPart, type BlobPrimitive, type V3 as BV3, blobBounds, blobSdf, noise3 } from '../blob'
 import { num } from '../expr'
 import { fontMetrics } from '../fonts'
 import { mechanismShape } from '../mechanisms'
-import { MeshBody, paintAll } from '../mesh-body'
+import { MeshBody, manifoldLib, paintAll } from '../mesh-body'
 import type { Kernel } from '../kernel'
 import { PLANE_AXES, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
 import { makeDraft, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
@@ -18,7 +19,7 @@ import { makeSheetMetal } from './sheetmetal'
 import { makeMatedBody, makeStdPart } from './assembly'
 import { place, vec } from './placement'
 import { AXES, finderOf, selectElements } from './selectors'
-import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, safeDistance, sub3, volumeOf } from './shapes'
+import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, round, safeDistance, sub3, volumeOf } from './shapes'
 import type { BBox, V3 } from './types'
 
 export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
@@ -287,10 +288,12 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
     }
     case 'transform':
       return place(k.shape(f.target), f, p, f.name)
+    case 'blob':
+      return makeBlob(k, f).place(vec(f.rotate, p, `${f.name}.rotate`), vec(f.translate, p, `${f.name}.translate`))
     case 'import': {
       const scale = n(f.scale, 'scale', 1)
       if (scale <= 0) throw new Error('scale must be > 0')
-      const body = k.importedBody(f.url, f.name)
+      const body = k.importedBody(f.url, f.name, false, warnings)
       if (isMesh(body)) {
         const scaled = scale !== 1 ? body.scale(scale) : body
         return scaled.place(vec(f.rotate, p, `${f.name}.rotate`), vec(f.translate, p, `${f.name}.translate`))
@@ -450,5 +453,82 @@ export function makeMeshFeature(k: Kernel, f: Feature, warnings: string[]): Mesh
       throw new Error(`"${f.target}" is a triangle mesh (imported STL / 3MF): ${f.type} needs a B-rep solid with edges and faces. Round or hollow the B-rep parts before combining them with the mesh, or cut a shaped tool out of the mesh with boolean`)
     default:
       throw new Error(`${f.type} does not work on triangle meshes`)
+  }
+}
+
+/** A blob's field meshed into a closed mesh body (before its rotate/translate). */
+function makeBlob(k: Kernel, f: Extract<Feature, { type: 'blob' }>): MeshBody {
+  const p = k.parameters
+  const n = (e: Parameters<typeof num>[0], field: string, fb?: number) => num(e, p, `${f.name}.${field}`, fb)
+  const v3 = (e: Vec3E | undefined, field: string) => vec(e, p, `${f.name}.${field}`) as BV3
+  if (!f.parts.length) throw new Error('parts is empty: give at least one primitive, e.g. { shape: "sphere", at: [0, 0, 50], r: 50 }')
+  if (f.parts[0].op && f.parts[0].op !== 'union') throw new Error(`parts[0] is a ${f.parts[0].op}: the first part has to add material (op union); cut and intersect shape what came before`)
+  const parts: BlobPart[] = []
+  f.parts.forEach((x, i) => {
+    const w = `parts[${i}]`
+    const pos = (v: Vec3E, name: string) => v3(v, `${w}.${name}`)
+    const len = (e: Expr, name: string) => {
+      const v = n(e, `${w}.${name}`)
+      if (!(v > 0)) throw new Error(`${w}.${name} must be > 0 mm (got ${v})`)
+      return v
+    }
+    let prim: BlobPrimitive
+    switch (x.shape) {
+      case 'sphere':
+        prim = { shape: 'sphere', at: pos(x.at, 'at'), r: len(x.r, 'r') }
+        break
+      case 'ellipsoid':
+        prim = { shape: 'ellipsoid', at: pos(x.at, 'at'), radii: pos(x.radii, 'radii'), rotate: x.rotate ? pos(x.rotate, 'rotate') : undefined }
+        if (prim.radii.some((r) => !(r > 0))) throw new Error(`${w}.radii must all be > 0 mm`)
+        break
+      case 'capsule':
+        prim = { shape: 'capsule', a: pos(x.a, 'a'), b: pos(x.b, 'b'), r: len(x.r, 'r'), r2: x.r2 !== undefined ? len(x.r2, 'r2') : undefined }
+        break
+      case 'box':
+        prim = { shape: 'box', at: pos(x.at, 'at'), size: pos(x.size, 'size'), round: x.round !== undefined ? Math.max(0, n(x.round, `${w}.round`)) : undefined, rotate: x.rotate ? pos(x.rotate, 'rotate') : undefined }
+        if (prim.size.some((s) => !(s > 0))) throw new Error(`${w}.size must all be > 0 mm`)
+        break
+      case 'torus':
+        prim = { shape: 'torus', at: pos(x.at, 'at'), R: len(x.R, 'R'), r: len(x.r, 'r'), rotate: x.rotate ? pos(x.rotate, 'rotate') : undefined }
+        break
+    }
+    const part: BlobPart = { prim, op: x.op ?? 'union', blend: x.blend !== undefined ? Math.max(0, n(x.blend, `${w}.blend`)) : 0 }
+    parts.push(part)
+    // mirror: the same part flipped across a plane through the origin (both arms, both ears).
+    if (x.mirror) parts.push({ ...part, prim: mirrorPrim(prim, { X: 0, Y: 1, Z: 2 }[x.mirror]) })
+  })
+  const noise = f.noise ? noise3(n(f.noise.amp, 'noise.amp'), Math.max(1e-3, n(f.noise.scale, 'noise.scale')), f.noise.seed ?? 1) : undefined
+  const base = blobSdf(parts)
+  const field = noise ? (q: BV3) => base(q) + noise(q) : base
+  const amp = noise ? Math.abs(n(f.noise!.amp, 'noise.amp')) : 0
+  // A smooth union bulges out by up to a quarter of its blend: the grid has to hold that too.
+  const bulge = Math.max(0, ...parts.filter((x) => x.op === 'union').map((x) => x.blend)) / 4
+  const box = blobBounds(parts, amp + bulge + 1)
+  const size = Math.max(...[0, 1, 2].map((i) => box.max[i] - box.min[i]))
+  if (!Number.isFinite(size) || size <= 0) throw new Error('the parts add no volume: give at least one union part')
+  const edge = f.resolution !== undefined ? n(f.resolution, 'resolution') : size / 60
+  if (!(edge > 0)) throw new Error('resolution must be > 0 mm')
+  const cells = ((box.max[0] - box.min[0]) / edge) * ((box.max[1] - box.min[1]) / edge) * ((box.max[2] - box.min[2]) / edge)
+  if (cells > 8e6) throw new Error(`resolution ${round(edge, 3)} mm gives about ${Math.round(cells / 1e6)} million grid cells for a ${round(size, 1)} mm blob; the limit is 8 million: use resolution ${round(size / 200, 2)} mm or more`)
+  // levelSet keeps the inside where the function is positive.
+  const m = manifoldLib().Manifold.levelSet((q: BV3) => -field(q), { min: box.min, max: box.max }, edge, 0, edge / 20)
+  if (m.isEmpty() || m.volume() <= 0) {
+    m.delete()
+    throw new Error('the blob has no volume: its cut and intersect parts remove everything, or the union parts are too small for the resolution')
+  }
+  return new MeshBody(m)
+}
+
+function mirrorPrim(prim: BlobPrimitive, axis: number): BlobPrimitive {
+  const f = (v: BV3): BV3 => v.map((x, i) => (i === axis ? -x : x)) as BV3
+  // Mirrored rotation: flip the angles about the two other axes.
+  const rot = (r: BV3 | undefined): BV3 | undefined => (r ? (r.map((x, i) => (i === axis ? x : -x)) as BV3) : undefined)
+  switch (prim.shape) {
+    case 'sphere':
+      return { ...prim, at: f(prim.at) }
+    case 'capsule':
+      return { ...prim, a: f(prim.a), b: f(prim.b) }
+    default:
+      return { ...prim, at: f(prim.at), rotate: rot(prim.rotate) } as BlobPrimitive
   }
 }

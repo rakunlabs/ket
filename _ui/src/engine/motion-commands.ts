@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import { type Motion, cloneDoc } from './doc'
 import { define } from './registry'
+import { softPlan } from './soft'
 import { expr, featureRef, ident, vec3 } from './schema'
 
 
@@ -52,6 +53,18 @@ define({
             restitution: z.number().min(0).max(1).optional().describe('Bounciness 0..1'),
             velocity: v3n.optional().describe('Start velocity mm/s'),
             spin: v3n.optional().describe('Start spin degrees/s about x, y, z'),
+            soft: z
+              .object({
+                material: z.enum(['tpu_95a', 'tpu_85a', 'rubber', 'silicone', 'foam', 'jelly']).optional().describe('Default rubber. tpu_95a 26 MPa, tpu_85a 12, rubber 3, silicone 0.6, foam 0.05, jelly 0.03'),
+                E: z.number().positive().optional().describe("Young's modulus, MPa (instead of material)"),
+                nu: z.number().gt(-0.9).lt(0.495).optional().describe("Poisson's ratio, -0.9..0.495 (rubber 0.47, TPU 0.45, foam 0.25)"),
+                resolution: z.number().positive().optional().describe('Cage cell size, mm (default: about 400 cells in the body); smaller is finer and slower'),
+                iterations: z.number().int().min(1).max(30).optional().describe('Solver iterations per 1/300 s step (default 10); more for stiff or fast bodies'),
+                damping: z.number().min(0).optional().describe('Wobble damping, s (default 0.01)'),
+                pin: featureRef.optional().describe('Fasten it to this still or driven body: its nodes touching that body move with it (a TPU foot on a leg, a pad on a gripper finger)'),
+              })
+              .optional()
+              .describe('Deformable instead of rigid (a TPU foot, a rubber bumper, a silicone gripper pad, foam): it squashes and springs back, simulated with the NeDO neural solver (WebGPU in Play). Soft bodies touch the floor, still and driven bodies and each other, not rigid loose bodies. For a deformation picture, not for strength: use fea for stress'),
           }),
         ),
         gravity: z.number().optional().describe('mm/s² (default 9810, down −Z)'),
@@ -64,6 +77,7 @@ define({
     { drive: { param: 'crank', speed: 360 } },
     { joints: [{ body: 'handle', kind: 'follow', follow: 'worm' }] },
     { physics: { bodies: [{ name: 'ball', density: 7.8, restitution: 0.4 }] } },
+    { physics: { bodies: [{ name: 'foot_pad', soft: { material: 'tpu_95a', pin: 'leg' } }, { name: 'bumper', soft: { material: 'rubber' } }] } },
   ],
   apply(doc, a) {
     const next = cloneDoc(doc)
@@ -82,7 +96,13 @@ define({
         if (!c || c.type !== 'cam') throw new Error(`joint on "${j.body}": kind cam needs cam: "<a cam feature>"`)
       } else if (j.kind !== 'follow' && !j.axis) throw new Error(`joint on "${j.body}": ${j.kind} needs an axis`)
     }
-    for (const b of m.physics?.bodies ?? []) if (!names.has(b.name)) throw new Error(`physics: no feature "${b.name}"`)
+    for (const b of m.physics?.bodies ?? []) {
+      if (!names.has(b.name)) throw new Error(`physics: no feature "${b.name}"`)
+      if (b.soft?.pin && !names.has(b.soft.pin)) throw new Error(`physics body "${b.name}" soft.pin: no feature "${b.soft.pin}"`)
+      if (b.soft?.pin === b.name) throw new Error(`physics body "${b.name}" soft.pin: pin it to another body (the one it is fastened to)`)
+      // Pure: the material, E and nu are checked now, not when the body would silently stay rigid.
+      if (b.soft) softPlan(b.soft, b.density, `physics body "${b.name}" soft`)
+    }
     if (m.drive && !next.parameters.some((p) => p.name === m.drive!.param)) throw new Error(`drive: no parameter "${m.drive.param}"; add it with set_parameters`)
     if (Object.keys(m).length) next.motion = m
     else delete next.motion
@@ -109,7 +129,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Run the motion for some seconds without showing it: the driven parameter advances at its speed, driven bodies move, loose bodies fall and collide. Returns where each loose body ends up (center, how far it moved, whether it came to rest, which bodies it touches) at the sample times, and escaped when a loose body ended up inside a still solid (it passed through a wall). Use it to check that a ball rolls off a ramp, a load rides a rack, or a part settles where it should; touching tells what pushed it.',
+    'Run the motion for some seconds without showing it: the driven parameter advances at its speed, driven bodies move, loose bodies fall and collide. Returns where each loose body ends up (center, how far it moved, whether it came to rest, which bodies it touches) at the sample times, and escaped when a loose body ended up inside a still solid (it passed through a wall). Soft bodies (physics soft) also report size (box of the deformed body), squash_pct per axis (shorter than at rest is positive) and contact_N; soft lists their cages and solver (webgpu, or the slow CPU solver, which takes small cages only). Use it to check that a ball rolls off a ramp, a load rides a rack, a part settles where it should, or a soft pad squashes as expected; touching tells what pushed it.',
   args: z.object({
     seconds: z.number().positive().max(30).optional().describe('Default 3'),
     samples: z.number().int().min(1).max(20).optional().describe('How many snapshots (default 4)'),

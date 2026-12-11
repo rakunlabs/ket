@@ -13,6 +13,7 @@ import type { Doc, Selector } from './doc'
 import type { AutorouteOptions, ProfileSource, SweepOptions } from './registry'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
+import type { GameExportOptions } from './kernel/game'
 import type { AssemblyOptions } from './kernel/assembly-check'
 import { type BuildResult, Kernel } from './kernel'
 import { meshTransfer } from './mesh-transfer'
@@ -21,6 +22,10 @@ import { setManifoldLib } from './mesh-body'
 import { FONT_FILES, registerFont } from './fonts'
 import fontRegular from '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff?url'
 import fontBold from '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-700-normal.woff?url'
+import nedoWeights from 'nedo-web-sim/assets/weights/nedo-2026-12-05.fp32.nedw?url'
+import { setSoftWeights } from './soft-world'
+
+setSoftWeights(new URL(nedoWeights, import.meta.url))
 
 let kernel: Kernel | undefined
 let doc: Doc | undefined
@@ -84,6 +89,7 @@ export type WorkerRequest =
   | { id: number; type: 'gears' }
   | { id: number; type: 'motion' }
   | { id: number; type: 'simulate'; seconds: number; samples: number }
+  | { id: number; type: 'game'; opts: GameExportOptions }
   | { id: number; type: 'sweep'; opts: SweepOptions }
   | { id: number; type: 'mechanisms' }
   | { id: number; type: 'bricks' }
@@ -203,6 +209,12 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       case 'simulate':
         result = doc ? await k.simulate(doc, req.seconds, req.samples) : undefined
         break
+      case 'game': {
+        const r = await k.game(req.opts)
+        transfer.push(r.glb.buffer as ArrayBuffer)
+        result = r
+        break
+      }
       case 'sweep':
         result = doc ? await k.sweep(doc, req.opts) : undefined
         break

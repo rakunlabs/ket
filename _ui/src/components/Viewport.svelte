@@ -88,7 +88,10 @@
   })
 
   // Playback (display only): poses meshes; the document changes only on "keep".
-  const player = new Player((p) => scene?.setPoses(p))
+  const player = new Player(
+    (p) => scene?.setPoses(p),
+    (d) => scene?.setDeformed(d),
+  )
   const SPEEDS = [0.25, 0.5, 1, 2, 4]
   async function play() {
     if (player.paused) return player.resume()

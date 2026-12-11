@@ -193,6 +193,9 @@ importers:
       manifold-3d:
         specifier: ^3.5.4
         version: 3.5.4(@gltf-transform/core@4.5.1)(@gltf-transform/extensions@4.5.1)(@gltf-transform/functions@4.5.1(@types/node@24.19.2))(esbuild-wasm@0.27.7)
+      nedo-web-sim:
+        specifier: 0.5.0
+        version: 0.5.0(three@0.187.0)
       replicad:
         specifier: ^1.2.1
         version: 1.2.1
@@ -1181,6 +1184,14 @@ packages:
 
   ndarray@1.1.1:
     resolution: {integrity: sha512-AsE8w/M2MS+0pD3nP5qbRRtJFeJJJaJ+qXZaZr0XjVGXhy6LIj2TERTlkpdK2AI3WufoOP+pwPk3q2ilAJcZ9g==}
+
+  nedo-web-sim@0.5.0:
+    resolution: {integrity: sha512-WVMzVScDgaf5nW1o76eA7U84UTHWqc6MR5fIKfbO3CuslYqM4GBImfbW20PPrePASvQ4b6Uj/szdjTit7nuxqg==}
+    peerDependencies:
+      three: '>=0.180.0'
+    peerDependenciesMeta:
+      three:
+        optional: true
 
   node@runtime:24.22.0:
     resolution:
@@ -2263,6 +2274,10 @@ snapshots:
     dependencies:
       iota-array: 1.0.0
       is-buffer: 1.1.6
+
+  nedo-web-sim@0.5.0(three@0.187.0):
+    optionalDependencies:
+      three: 0.187.0
 
   node@runtime:24.22.0: {}
 

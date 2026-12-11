@@ -32,8 +32,9 @@ import type { BoardState } from './pcb/state'
 import { type SolvedSketch, solveSketch } from './sketch'
 import { type SketchAnchor, sketchDimensionAnchors, sketchToWorld } from './sketch-anchors'
 import { facetAt } from './mesh-facets'
+import { type GlbInfo, isGlb, readGlbModel } from './glb-read'
 import { drawSection } from './section-draw'
-import { MeshBody, displayMesh, forgetPaint, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
+import { MeshBody, displayMesh, forgetPaint, hullOf, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
 import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
 import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
@@ -54,6 +55,7 @@ import { flatReport } from './kernel/sheetmetal'
 import { beamReport } from './kernel/strength'
 import { type AssemblyOptions, type AssemblyReport, assemblyCheck } from './kernel/assembly-check'
 import { type FeaSpec, feaWithImage } from './kernel/fea'
+import { type GameExportOptions, type GameExportResult, exportGame } from './kernel/game'
 import type { BeamSpec } from './strength'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
 import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
@@ -70,6 +72,8 @@ interface CacheEntry {
   /** The B-rep solid as a mesh body, made once when a mesh operation or check needs it. */
   meshed?: MeshBody
 }
+
+const GLB_FIX = 'a GLB made for rendering is often not one closed solid; in Blender join the parts and close them (Remesh modifier, voxel; or 3D-Print Toolbox → Make Manifold), then export it again'
 
 export class Kernel {
   /** @internal */
@@ -158,6 +162,12 @@ export class Kernel {
         this.threeMF.set(fetchKey(url), await read3MF(data))
         return
       }
+      if (isGlb(data)) {
+        const bytes = new Uint8Array(data)
+        const { positions, triangles, ...info } = readGlbModel(bytes, urlFile(url) || 'the GLB file')
+        this.imported.set(url, { tri: { positions, triangles }, glb: { bytes, info } })
+        return
+      }
       const head = new TextDecoder().decode(new Uint8Array(data, 0, Math.min(512, data.byteLength)))
       if (head.includes('ISO-10303-21')) {
         this.imported.set(url, { shape: (await R.importSTEP(new Blob([data]))) as Shape3D })
@@ -202,9 +212,9 @@ export class Kernel {
     }
   }
 
-  /** The loaded body of an import URL: a B-rep solid (STEP, small STL) unless mesh is preferred. */
+/** The loaded body of an import URL: a B-rep solid (STEP, small STL) unless mesh is preferred. */
   /** @internal */
-  importedBody(url: string, what: string, solidOnly = false): Body {
+  importedBody(url: string, what: string, solidOnly = false, warnings?: string[]): Body {
     const s = this.imported.get(url)
     if (!s) {
       if (this.threeMF.has(fetchKey(url))) throw new Error(`${url} is not read yet; build again`)
@@ -218,8 +228,27 @@ export class Kernel {
       return s.solid.clone() as Shape3D
     }
     if (s.solid && !(s.solid instanceof Error)) return s.solid.clone() as Shape3D
-    s.mesh ??= meshBody(s.tri, what)
+    if (!s.mesh) {
+      try {
+        s.mesh = meshBody(s.tri, what)
+      } catch (e) {
+        if (!s.glb) throw e
+        // Models from Blender and generators are often several open shells (an eye, a separate belt).
+        // Placed as it is, such a model still exports whole; here it stands in as its convex hull.
+        const hull = hullOf(s.tri.positions)
+        if (!hull) throw new Error(`${(e as Error).message}. ${GLB_FIX}`)
+        s.mesh = hull
+        s.hull = `${(e as Error).message.replace(/; repair the mesh.*$/, '')}: it stands in as its convex hull here (size, placement, collisions); export_game writes the file as it is. Cutting or combining it uses the hull: ${GLB_FIX}`
+      }
+    }
+    if (s.hull) warnings?.push(s.hull)
     return s.mesh.clone()
+  }
+
+  /** The GLB file an import feature read (textures, skeleton, animations), when it is one. */
+  glbOf(url: string): { bytes: Uint8Array; info: Omit<GlbInfo, 'positions' | 'triangles'> } | undefined {
+    const s = this.imported.get(url)
+    return s && !(s instanceof Error) && 'tri' in s ? s.glb : undefined
   }
 
   private solved = new Map<string, { key: string; sketch: SolvedSketch; error?: string }>()
@@ -445,7 +474,7 @@ export class Kernel {
 
     // Forget features that no longer exist.
     for (const name of [...this.cache.keys()]) {
-      if (!seen.has(name) && name !== BOARD && !name.startsWith(PART_PREFIX)) this.drop(name)
+      if (!seen.has(name) && !this.pcbBody(doc, name)) this.drop(name)
     }
 
     // Closed loops: solve the dependent joints, then build the mated bodies again at the solved values.
@@ -469,14 +498,26 @@ export class Kernel {
   private board: ResolvedBoard | undefined
   private boardKey = ''
 
+  /** Whether a cached name is a PCB body (not a feature of the same name). */
+  private pcbBody(doc: Doc, name: string): boolean {
+    return (name === BOARD || name.startsWith(PART_PREFIX)) && !doc.features.some((f) => f.name === name)
+  }
+
   /** The PCB as solids: "board" (FR4 with holes) and one block per part. */
   private buildBoard(doc: Doc, result: BuildResult) {
     if (!doc.pcb) {
       this.board = undefined
-      for (const n of [...this.cache.keys()]) if (n === BOARD || n.startsWith(PART_PREFIX)) this.drop(n)
+      for (const n of [...this.cache.keys()]) if ((n === BOARD || n.startsWith(PART_PREFIX)) && !doc.features.some((f) => f.name === n)) this.drop(n)
       return
     }
     const b = resolveBoard(doc, this.params, (n) => this.sketch(n))
+    // The board and its parts are bodies named board and part_<ref>: a feature by such a name would be replaced by them.
+    for (const n of [BOARD, ...b.components.map((c) => PART_PREFIX + c.ref)]) {
+      const f = doc.features.find((x) => x.name === n)
+      if (!f) continue
+      result.ok = false
+      result.features.push({ name: n, type: f.type, ok: false, error: `the feature "${n}" has the name of a PCB body (the board and its parts are bodies named board and part_<ref>); rename it with rename_feature, e.g. to "${n === BOARD ? 'base_board' : n.replace(PART_PREFIX, 'piece_')}"` })
+    }
     this.board = b
     const drills = boardDrills(doc.pcb, b)
     // The board and each part block have their own key: moving a via rebuilds (and re-meshes) the board, not 80 parts.
@@ -1452,6 +1493,11 @@ export class Kernel {
   /** Linear-static voxel FEA of a body (fea), with a stress picture when a canvas is available. */
   async fea(spec: FeaSpec): Promise<Record<string, unknown>> {
     return { ...(await feaWithImage(this, spec)) }
+  }
+
+  /** Bodies as a glTF (GLB) scene for game engines. */
+  game(opts: GameExportOptions): Promise<GameExportResult> {
+    return exportGame(this, this.doc ? this.motion(this.doc) : undefined, opts)
   }
 
   private check(c: Check): CheckResult {

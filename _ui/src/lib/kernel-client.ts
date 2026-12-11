@@ -199,6 +199,7 @@ export class KernelClient {
       gears: () => query<Record<string, unknown>[]>({ type: 'gears' }),
       motion: () => query<MotionPlan>({ type: 'motion' }),
       simulate: (seconds: number, samples: number) => query<Record<string, unknown>>({ type: 'simulate', seconds, samples }),
+      game: (opts) => query({ type: 'game', opts }),
       sweep: (opts: SweepOptions) => query<Record<string, unknown>>({ type: 'sweep', opts }),
       mechanisms: () => query<Record<string, unknown>[]>({ type: 'mechanisms' }),
       bricks: () => query<BrickReport[]>({ type: 'bricks' }),

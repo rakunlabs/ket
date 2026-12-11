@@ -13,6 +13,7 @@ import { type GearState, GearError, gearStates } from './gears'
 import { type LinkModel, linkMotion } from './linkage'
 import { type MateInfo, type MateKind, JOINT_DOF, jointLimits, limitProblems } from './mates'
 import { beltStates, camStates, genevaAngle, genevaStates } from './mechanisms'
+import { type SoftPlan, softPlan } from './soft'
 import { dot3 as dot, sub3 as sub } from './vec3'
 
 export type V3 = [number, number, number]
@@ -82,7 +83,7 @@ export interface MotionPlan {
   /** Value of the parameter in the document (the pose the meshes were built at). */
   base: number
   moves: BodyMotion[]
-  physics: { name: string; density: number; friction: number; restitution: number; velocity: V3; spin: V3 }[]
+  physics: { name: string; density: number; friction: number; restitution: number; velocity: V3; spin: V3; soft?: SoftPlan }[]
   gravity: number
   floor: boolean
   /** Every mate: kind, bodies, axis, value, limits and whether it moves. */
@@ -532,13 +533,31 @@ export function motionPlan(doc: Doc, params: Map<string, number>, mates: MateInf
       problems.push(`"${b.name}" is both driven and loose; drop it from physics or from the joints`)
       continue
     }
+    let soft: SoftPlan | undefined
+    if (b.soft) {
+      try {
+        soft = softPlan(b.soft, b.density, `physics body "${b.name}" soft`)
+      } catch (e) {
+        problems.push((e as Error).message)
+        continue
+      }
+      if (soft.pin && !visible.has(soft.pin)) {
+        problems.push(`physics body "${b.name}" soft.pin: "${soft.pin}" is not a visible body`)
+        continue
+      }
+      if (soft.pin && (m.physics?.bodies ?? []).some((o) => o.name === soft!.pin)) {
+        problems.push(`physics body "${b.name}" soft.pin: "${soft.pin}" is loose itself; pin to a still or driven body`)
+        continue
+      }
+    }
     plan.physics.push({
       name: b.name,
-      density: b.density ?? 1.25,
+      density: soft?.density ?? b.density ?? 1.25,
       friction: b.friction ?? 0.5,
       restitution: b.restitution ?? 0.2,
       velocity: b.velocity ?? [0, 0, 0],
       spin: b.spin ?? [0, 0, 0],
+      ...(soft ? { soft } : {}),
     })
   }
   return plan

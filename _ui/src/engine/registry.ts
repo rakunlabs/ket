@@ -18,6 +18,7 @@ import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
+import type { GameExportOptions, GameExportResult } from './kernel/game'
 import type { AssemblyOptions, AssemblyReport } from './kernel/assembly-check'
 import type { FastenerPart } from './kernel/holes'
 
@@ -62,6 +63,8 @@ export interface KernelAPI {
   motion(): Promise<MotionPlan>
   /** Runs physics headless; where loose bodies go. */
   simulate(seconds: number, samples: number): Promise<Record<string, unknown>>
+  /** Bodies as a GLB scene for game engines: budgeted meshes, LODs, colliders, textures, animation. */
+  game(opts: GameExportOptions): Promise<GameExportResult>
   /** Steps the driven parameter and reports bodies that overlap. */
   sweep(opts: SweepOptions): Promise<Record<string, unknown>>
   /** Solved cams, geneva drives and belts. */
@@ -166,6 +169,7 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     gears: async () => (await build(), kernel.gearReport()),
     motion: async () => (await build(), kernel.motion(doc)),
     simulate: async (s, n) => (await build(), kernel.simulate(doc, s, n)),
+    game: async (o) => (await build(), kernel.game(o)),
     sweep: async (o) => (await build(), kernel.sweep(doc, o)),
     mechanisms: async () => (await build(), kernel.mechanismReport()),
     bricks: async () => (await build(), kernel.brickReport()),

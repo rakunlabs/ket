@@ -212,7 +212,7 @@ func (t *Tools) List(scope Scope) []Tool {
 		Tool{
 			Name:        toolUploadAsset,
 			Description: t.uploadDescription(),
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step or .stp"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step, .stp or .glb"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`), scope),
 		},
 		Tool{
 			Name:        toolUndo,

@@ -164,4 +164,4 @@
     </div>
   {/if}
 </div>
-<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp" onchange={onFile} aria-label="Upload a model file" />
+<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp,.glb" onchange={onFile} aria-label="Upload a model file" />

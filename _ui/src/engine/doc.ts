@@ -292,6 +292,15 @@ export type Feature =
   | (FeatureBase & { type: 'transform'; target: string; align?: Align; mate?: Mate } & Transform)
   | (FeatureBase & { type: 'solids'; source: string; pick?: SolidPick })
   | (FeatureBase & { type: 'import'; url: string; scale?: Expr } & Transform)
+  | (FeatureBase & {
+      /** An organic shape: primitives smoothly blended (signed distance field), meshed into a closed mesh body. */
+      type: 'blob'
+      parts: BlobPartSpec[]
+      /** Mesh edge length, mm (default: about 1/60 of the size). */
+      resolution?: Expr
+      /** Surface noise: amplitude and feature size, mm (bark, rock, skin). */
+      noise?: { amp: Expr; scale: Expr; seed?: number }
+    } & Transform)
   | (FeatureBase & { type: 'pattern'; target: string; kind: 'linear'; count: Expr; step: Vec3E })
   | (FeatureBase & { type: 'pattern'; target: string; kind: 'grid'; count: Vec2E; step: Vec2E })
   | (FeatureBase & { type: 'pattern'; target: string; kind: 'polar'; count: Expr; axis?: 'X' | 'Y' | 'Z'; center?: Vec3E; angle?: Expr })
@@ -808,6 +817,26 @@ export interface PhysicsBody {
   velocity?: [number, number, number]
   /** Start spin, degrees/s about x, y, z. */
   spin?: [number, number, number]
+  /** Deformable instead of rigid: simulated with NeDO (tetrahedra, Stable Neo-Hookean). */
+  soft?: SoftSpec
+}
+
+export type SoftMaterial = 'tpu_95a' | 'tpu_85a' | 'rubber' | 'silicone' | 'foam' | 'jelly'
+
+export interface SoftSpec {
+  material?: SoftMaterial
+  /** Young's modulus, MPa (overrides the material's). */
+  E?: number
+  /** Poisson's ratio (overrides the material's). */
+  nu?: number
+  /** Tetrahedral cell size, mm (default: about 400 cells in the body). */
+  resolution?: number
+  /** NeDO iterations per substep, 1..30 (default 10). */
+  iterations?: number
+  /** Wobble damping (strain-rate), s (default 0.01). */
+  damping?: number
+  /** Fasten to this body: the soft body's nodes touching it move with it. */
+  pin?: string
 }
 
 export interface Motion {
@@ -819,6 +848,15 @@ export interface Motion {
 
 /** Fonts for text features (outlines become geometry). */
 export type FontName = 'regular' | 'bold'
+
+/** One primitive of a blob, with how it joins what came before. Lengths in mm (expressions allowed). */
+export type BlobPartSpec = (
+  | { shape: 'sphere'; at: Vec3E; r: Expr }
+  | { shape: 'ellipsoid'; at: Vec3E; radii: Vec3E; rotate?: Vec3E }
+  | { shape: 'capsule'; a: Vec3E; b: Vec3E; r: Expr; r2?: Expr }
+  | { shape: 'box'; at: Vec3E; size: Vec3E; round?: Expr; rotate?: Vec3E }
+  | { shape: 'torus'; at: Vec3E; R: Expr; r: Expr; rotate?: Vec3E }
+) & { op?: 'union' | 'cut' | 'intersect'; blend?: Expr; mirror?: 'X' | 'Y' | 'Z' }
 
 // ── Appearance ─────────────────────────────────────────────────────────
 // Materials and decals never change geometry, exports or checks; they only

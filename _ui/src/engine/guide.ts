@@ -120,6 +120,12 @@ it changes, so every dimension can be an expression over parameters.
   set_motion adds joints for other moving bodies and physics for loose
   ones (balls, loads) that fall and collide; check with get_motion and
   simulate.
+- Soft parts (a TPU foot, a rubber bumper, a silicone gripper pad, foam):
+  physics body with soft: { material, pin }. They squash and spring back in
+  Play (NeDO neural solver on WebGPU); pin fastens one to the body it sits
+  on. simulate reports size and squash_pct. It is a deformation picture,
+  not strength: use fea for stress. Without WebGPU simulate runs a slow CPU
+  solver that takes small cages only (a coarse soft.resolution).
 - Mechanisms: planetary picks tooth counts for a ratio and places sun,
   planets (they orbit), ring and carrier; cam (lift as an expression of t,
   follower joint kind "cam"), geneva (drive + wheel), belt (pulleys turn
@@ -634,6 +640,40 @@ it changes, so every dimension can be an expression over parameters.
   zero-length spring (k·a·b = m·g·r). Links: std_part tube (AL-30x2,
   CF-25x23: catalogue mass, beam section for beam_check); joints on crossed
   roller bearings (CRBH5013..) or thin 68xx pairs.
+
+## Game assets (Unity, Unreal, Godot, three.js, Blender)
+- game_asset starts a parametric prop (car, house, table, chair, crate,
+  barrel) under a prefix: named parameters, materials, and moving parts
+  (wheels, a door, a lid) already set up as motion. Change parameters and
+  refine it like any design.
+- export_game writes one GLB (glTF 2.0, metres, Y up). max_triangles sets a
+  budget per body (mobile props 300-2000, vehicles 5k-20k); lods adds
+  levels ([0.5, 0.2]); collision auto puts boxes on bodies of straight parts
+  and a convex hull on round ones; naming picks the engine's collider names
+  (unity, unreal UCX_, godot -colonly); procedural material maps are baked
+  to PNG textures with UVs; animate bakes Play into a looping animation.
+  Moving bodies have their node origin on their joint (a door on its hinge).
+- Quality: bevel rounds sharp edges (1-3% of the part size) so they catch
+  light; bake (512-2048) unwraps atlas UVs on the reduced LOD0 and bakes a
+  normal map and ambient occlusion from the full model, so a 12-triangle
+  box shows its fillets and pegs. Use both with a low max_triangles.
+- Organic shapes (characters, animals, trees, rocks, food): blob joins
+  spheres, ellipsoids, tapered capsules, rounded boxes and tori with smooth
+  blends; mirror adds the other side, op cut carves (eye sockets, mouths),
+  noise roughens (bark, stone). Block the big masses first, then limbs,
+  then details; render from front, side and top after each step.
+- Models made elsewhere come in as GLB: the Import model button takes
+  .glb (Blender: File → Export → glTF Binary; or any 3D generator). An
+  imported GLB that is only placed (import translate/rotate/scale) goes
+  through export_game whole: its textures, skeleton and animations stay.
+  Cut or combine it and it becomes plain geometry (it then has to be one
+  closed solid). Working with an agent that also has Blender (MCP for
+  Blender: sculpting, rigging, generators such as Tripo or Hunyuan3D when
+  their keys are set there): make the organic part there, export a GLB,
+  import it here, and fit the hard parts around it in Ket.
+- Model a game asset as separate bodies for its moving parts (each wheel,
+  each door): a union cannot turn. Check with inspect_game: node names,
+  boxes in metres, colliders, animations and problems.
 
 ## Simulators (MuJoCo, ROS 2, Isaac Lab)
 - Set the joint parameters to the home pose (it becomes q = 0), then

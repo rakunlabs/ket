@@ -246,6 +246,13 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   internal, rack, worm, bevel) meshed by solved centers and phases;
   planetary, cam, Geneva and belt drives; joints and simple physics
   (`set_motion`, `simulate`), and `sweep_motion` for the first collision.
+- **Soft bodies**: a physics body with `soft: { material, pin }` (TPU,
+  rubber, silicone, foam) squashes and springs back in Play, simulated by
+  the NeDO neural solver ([nedo-web-sim](https://github.com/scottstts/NeDO-Web-Sim),
+  Apache-2.0) on WebGPU; `pin` fastens it to the body it sits on, and
+  `simulate` reports size and squash. A deformation picture, not strength
+  (`fea` is for that). Without WebGPU, `simulate` uses a slow CPU solver for
+  small cages only.
 - **Appearance**: PBR materials from presets with procedural textures, and
   decals (text and images) on bodies; display only.
 - **Mesh editing**: STL and 3MF imported as mesh bodies, edited with
@@ -281,6 +288,24 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   `battery_plan` ranks S×P options for a list of devices (runtime, peak
   margin, sag, regulators, charger, BMS, connector, wire), and the handbook
   book `batteries` covers chemistries, sizing, safety, charging and mounting.
+- **Game assets**: `game_asset` starts a parametric prop (car, house,
+  table, chair, crate, barrel) with materials and its moving parts set up as
+  motion; `export_game` (or Export → GLB) writes one glTF 2.0 binary for
+  Unity, Unreal, Godot, three.js or Blender: metres and Y up, a triangle
+  budget per body with LODs, colliders (compound boxes for straight parts,
+  a convex hull for round ones, named for the engine), PBR materials with
+  procedural maps baked to PNG textures, pivots on joints and Play baked
+  into an animation; `bevel` softens edges and `bake` puts the full model's
+  detail into normal and ambient occlusion maps on a low-poly mesh.
+  `inspect_game` reads the file back and lists problems.
+- **Organic shapes and models from elsewhere**: `blob` builds characters,
+  animals, trees and rocks from smoothly blended primitives (mirror, carve,
+  surface noise). Import model takes GLB (Blender, game engines, 3D
+  generators); a placed GLB keeps its textures, skeleton and animations
+  through `export_game`. An agent that also drives Blender (MCP for
+  Blender, with its own generators such as Tripo or Hunyuan3D) can make an
+  organic part there and fit hard parts around it here; no generator API is
+  needed in Ket itself.
 - **Drawings**: hidden-line views with dimensions as SVG, PDF or DXF.
 - **Electrical rules**: pin intent from datasheets (`set_pin_rules`) and
   `run_erc` for driver conflicts, no-connects and required pins.

@@ -8,6 +8,7 @@ import { MeshBody, meshFromTriangles } from '../mesh-body'
 import type { TriMesh } from '../model-files'
 import type { BBox, V3 } from './types'
 import { round } from '../vec3'
+import type { GlbInfo } from '../glb-read'
 
 export { add3, cross3, dot3, len3, mul3, norm3, round, sub3 } from '../vec3'
 
@@ -32,7 +33,7 @@ export const isMesh = (b: Body): b is MeshBody => b instanceof MeshBody
 export const SOLID_STL_TRIANGLES = 20_000
 
 /** A downloaded model file, by URL (with #fragment). */
-export type Loaded = { shape: Shape3D } | { tri: TriMesh; solid?: Shape3D | Error; mesh?: MeshBody }
+export type Loaded = { shape: Shape3D } | { tri: TriMesh; solid?: Shape3D | Error; mesh?: MeshBody; hull?: string; glb?: { bytes: Uint8Array; info: Omit<GlbInfo, 'positions' | 'triangles'> } }
 
 /** Every model URL a document imports (import features and board part models). */
 export function importUrls(doc: Doc): Set<string> {

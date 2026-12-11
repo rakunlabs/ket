@@ -8,12 +8,22 @@
   let { session, name }: { session: Session; name: string } = $props()
   const access = projectAccess()
 
-  type Format = 'step' | 'stl' | '3mf'
+  type Format = 'step' | 'stl' | '3mf' | 'glb'
   const FORMATS: { id: Format; label: string; title: string }[] = [
     { id: '3mf', label: '3MF', title: 'One file, one named object per body with its color: multi-material printing' },
     { id: 'stl', label: 'STL', title: 'Plain triangle mesh for any slicer' },
     { id: 'step', label: 'STEP', title: 'Solid model for other CAD tools' },
+    { id: 'glb', label: 'GLB', title: 'Game asset (glTF) for Unity, Unreal, Godot, three.js, Blender: materials, colliders, LODs, motion' },
   ]
+  type Engine = 'unity' | 'unreal' | 'godot'
+  let engine = $state<Engine>('unity')
+  let budget = $state<number | undefined>(undefined)
+  let lods = $state(false)
+  let animate = $state(false)
+  let bevel = $state(false)
+  let bakeMaps = $state(false)
+  const hasMotion = $derived(!!session.doc.motion || session.doc.features.some((f) => f.type === 'gear'))
+  const gameArgs = $derived({ naming: engine, ...(budget ? { max_triangles: budget } : {}), ...(lods ? { lods: [0.5, 0.2] } : {}), ...(animate ? { animate: 4 } : {}), ...(bevel ? { bevel: 2 } : {}), ...(bakeMaps && budget ? { bake: 1024 } : {}) })
 
   let open = $state(false)
   let format = $state<Format>('3mf')
@@ -68,11 +78,12 @@
     if (!chosen.length) return
     busy = true
     try {
+      const out = (names: string[], filename: string) => (format === 'glb' ? session.run('export_game', { names, filename, ...gameArgs }) : session.run('export', { format, names, filename }))
       if (separate && chosen.length > 1) {
-        for (const b of chosen) await session.run('export', { format, names: [b], filename: `${name}-${b}.${format}` })
+        for (const b of chosen) await out([b], `${name}-${b}.${format}`)
       } else {
         const suffix = activeGroup ? `-${activeGroup.name}` : chosen.length === bodies.length ? '' : chosen.length === 1 ? `-${chosen[0]}` : '-selection'
-        await session.run('export', { format, names: chosen, filename: `${name}${suffix}.${format}` })
+        await out(chosen, `${name}${suffix}.${format}`)
       }
       toasts.show(`${format.toUpperCase()} ${separate && chosen.length > 1 ? `files (${chosen.length})` : 'file'} downloaded.`)
       open = false
@@ -89,7 +100,7 @@
   {#if open}
     <div class="pop absolute right-0 top-full z-30 mt-1 w-80 space-y-3 bg-surface p-3">
       <div class="flex items-start gap-2">
-        <p class="min-w-0 flex-1 text-xs text-ink-2">Choose the bodies to download. 3MF keeps them as separate objects in one file, ready to give each its own filament.</p>
+        <p class="min-w-0 flex-1 text-xs text-ink-2">{format === 'glb' ? 'A game asset: one node per body, materials and textures, convex colliders, moving parts pivoted on their joints.' : 'Choose the bodies to download. 3MF keeps them as separate objects in one file, ready to give each its own filament.'}</p>
         <button class="btn btn-ghost px-1" aria-label="Close" onclick={() => (open = false)}><X size={14} /></button>
       </div>
       <div class="seg w-full" role="radiogroup" aria-label="Format">
@@ -97,6 +108,25 @@
           <button role="radio" class="flex-1" aria-checked={format === f.id} title={f.title} onclick={() => (format = f.id)}>{f.label}</button>
         {/each}
       </div>
+      {#if format === 'glb'}
+        <div class="space-y-1.5 text-xs">
+          <div class="seg w-full" role="radiogroup" aria-label="Game engine">
+            {#each ['unity', 'unreal', 'godot'] as const as e (e)}
+              <button role="radio" class="flex-1 capitalize" aria-checked={engine === e} title="Names colliders the way this engine picks them up" onclick={() => (engine = e)}>{e}</button>
+            {/each}
+          </div>
+          <label class="flex items-center gap-2">
+            <span class="flex-1">Triangles per body</span>
+            <input class="input w-24 py-0.5 text-xs" type="number" min="12" step="100" placeholder="full detail" bind:value={budget} />
+          </label>
+          <label class="flex items-center gap-2"><input type="checkbox" bind:checked={lods} /> Add LODs (50%, 20%)</label>
+          <label class="flex items-center gap-2" title="Round every sharp edge 2 mm so edges catch the light"><input type="checkbox" bind:checked={bevel} /> Soften edges (2 mm bevel)</label>
+          <label class="flex items-center gap-2" title="Normal map and ambient occlusion from the full model onto the reduced mesh (1024 px); slower"><input type="checkbox" bind:checked={bakeMaps} disabled={!budget} /> Bake detail to textures {budget ? '' : '(set triangles first)'}</label>
+          {#if hasMotion}
+            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={animate} /> Bake the motion (4 s loop)</label>
+          {/if}
+        </div>
+      {/if}
       {#if groups.length}
         <div class="space-y-1">
           <p class="text-xs text-ink-3">Groups</p>
