@@ -48,6 +48,24 @@ export const common = {
 
 export const plane = z.enum(['XY', 'XZ', 'YZ']).describe('Sketch plane: XY extrudes along +Z, XZ along +Y, YZ along +X')
 
+/** A 2D drawing file (SVG or DXF) as a profile: its closed outlines, holes by even-odd nesting. */
+function drawingFields(kind: 'svg' | 'dxf') {
+  const K = kind.toUpperCase()
+  return {
+    url: z
+      .string()
+      .optional()
+      .describe(`The ${K} file: ket:asset/<id>/<file>.${kind} (uploaded with upload_asset or the Import button) or an https URL on an allowed model host; downloaded before the build like import. Or give text`),
+    text: z.string().max(2_000_000).optional().describe(`The ${K} file content itself (a small drawing written by hand or pasted), instead of url`),
+    ...(kind === 'dxf'
+      ? { layer: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe('Only entities on this layer (or these layers), e.g. "OUTLINE" or "CUT"; without it every layer is read') }
+      : { id: z.string().optional().describe('Only the element with this id (a path or a group <g id>), e.g. the logo out of a page') }),
+    scale: expr.optional().describe(kind === 'svg' ? 'Extra factor after the file\'s units (width/height with mm or in and a viewBox set the size; plain px are 96 per inch)' : 'Extra factor after $INSUNITS (a unitless DXF is read as mm; 25.4 for an inch drawing without units)'),
+    fit: expr.optional().describe('Scale the drawing so it is this wide along the plane\'s first axis, mm (replaces scale): a logo 40 mm wide'),
+    center: vec2.optional().describe('Put the middle of the drawing\'s box here, plane coordinates (default: where the file has it, the SVG\'s bottom-left corner or the DXF origin at 0, 0)'),
+  }
+}
+
 export const profile = z
   .discriminatedUnion('kind', [
     z.object({
@@ -66,9 +84,11 @@ export const profile = z
       center: vec2.optional(),
     }),
     z.object({ kind: z.literal('polygon'), points: z.array(vec2).min(3).describe('Closed outline, in order') }),
+    z.object({ kind: z.literal('svg'), ...drawingFields('svg') }),
+    z.object({ kind: z.literal('dxf'), ...drawingFields('dxf') }),
   ])
   .and(z.object({ inset: expr.optional().describe('Offset the outline inwards by mm (negative grows it), corners stay sharp: the inside of a wall is the same outline with inset: "wall"; a lip "wall - lip_t"') }))
-  .describe('2D outline in the sketch plane')
+  .describe('2D outline in the sketch plane. svg / dxf: a drawing file (a logo, a laser-cut part, a gasket) as the outline: closed paths and chains of lines/arcs, holes inside outlines (even-odd), Y up as drawn; open segments are left out with a warning')
 
 /** A beam to check by beam theory (strength.ts): the beam_check query and checks of kind beam. */
 export const beamFields = {
@@ -224,6 +244,29 @@ export const checkDef = z
       ground: z.array(featureRef).optional().describe('Bodies that hold the rest (default the largest body)'),
       tol: z.number().positive().optional().describe('Contact tolerance, mm (default 0.05)'),
       strict: z.boolean().optional().describe('Also fail on warnings (holes with no fasteners, parts resting with nothing holding them)'),
+      note: z.string().optional(),
+    }),
+    z.object({
+      name: ident,
+      kind: z.literal('section'),
+      target: featureRef,
+      axis: z.enum(['X', 'Y', 'Z']).describe('The cutting plane is normal to this axis'),
+      at: expr.describe('Where along axis, mm, e.g. "case_h / 2"'),
+      loops: z.number().int().min(0).optional().describe('Exactly this many closed loops (outsides and holes together): a tube or a wall ring is 2, a solid bar 1, a part cut in two 2'),
+      min_loops: z.number().int().min(0).optional(),
+      max_loops: z.number().int().min(0).optional(),
+      holes: z.number().int().min(0).optional().describe('Exactly this many of the loops are holes (a cable channel that must stay open: holes 1)'),
+      min_area: expr.optional().describe('Material area of the cut at least this, mm² (a neck that must carry load)'),
+      max_area: expr.optional().describe('Material area at most this, mm²'),
+      note: z.string().optional(),
+    }),
+    z.object({
+      name: ident,
+      kind: z.literal('grounded'),
+      target: featureRef,
+      at: expr.optional().describe('Height of the floor or build plate, mm (default 0)'),
+      tol: z.number().positive().optional().describe('How far the lowest point may be from it, mm (default 0.01)'),
+      min_area: expr.optional().describe('Contact area on the plane (material within 0.05 mm above it) at least this, mm²: a part that prints without falling over, a foot that stands'),
       note: z.string().optional(),
     }),
   ])

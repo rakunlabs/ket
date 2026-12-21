@@ -94,7 +94,7 @@ export function mutationReport(summary: string, seq: number, build: BuildResult 
     parameter_error: build.parameterError,
     features: build.features
       .filter((f) => touched.has(f.name))
-      .map((f) => ({ name: f.name, ok: f.ok, bbox: f.bbox, volume: f.volume, error: f.error, warnings: f.warnings })),
+      .map((f) => ({ name: f.name, ok: f.ok, bbox: f.bbox, volume: f.volume, ...(f.info ? { info: f.info } : {}), error: f.error, warnings: f.warnings })),
     failed: failed.length ? failed.map((f) => ({ name: f.name, error: f.error })) : undefined,
     warnings: others.length ? others.map((f) => ({ name: f.name, warnings: f.warnings })) : undefined,
     bodies: build.bodies,

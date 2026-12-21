@@ -3,7 +3,9 @@
 import * as R from 'replicad'
 import type { Edge } from 'replicad'
 
-import type { Decal, Expr, Feature, Plane } from '../doc'
+import type { Decal, DrawingProfile, Expr, Feature, Plane } from '../doc'
+import { type P2, type VLoop, readVector, vectorFormat } from '../vector-files'
+import { urlFile } from '../model-files'
 import { num } from '../expr'
 import { type Loop, type SolvedSketch, loopInside } from '../sketch'
 import { vec } from './placement'
@@ -30,9 +32,15 @@ export function resolveDecal(d: Decal, params: Map<string, number>): ResolvedDec
   }
 }
 
-/** A 2D outline from a profile (rect, circle, slot, polygon). */
-export function profileDrawing(p: NonNullable<Extract<Feature, { type: 'extrude' }>['profile']>, params: Map<string, number>, what: string): R.Drawing {
-  const d = baseProfileDrawing(p, params, what)
+/** Where drawing profiles get their file text (downloaded before the build) and put their warnings. */
+export interface DrawingFiles {
+  text(url: string, what: string): string
+  warnings?: string[]
+}
+
+/** A 2D outline from a profile (rect, circle, slot, polygon, or an SVG / DXF drawing). */
+export function profileDrawing(p: NonNullable<Extract<Feature, { type: 'extrude' }>['profile']>, params: Map<string, number>, what: string, files?: DrawingFiles): R.Drawing {
+  const d = p.kind === 'svg' || p.kind === 'dxf' ? vectorDrawing(p, params, what, files) : baseProfileDrawing(p, params, what)
   const off = num((p as { inset?: Expr }).inset, params, `${what}.profile.inset`, 0)
   if (!off) return d
   // inset > 0 shrinks the outline (walls, lips, clearances from one outline); < 0 grows it. Sharp corners stay sharp.
@@ -95,6 +103,70 @@ export function baseProfileDrawing(p: NonNullable<Extract<Feature, { type: 'extr
     }
     default:
       throw new Error(`${what}: unknown profile kind "${(p as { kind: string }).kind}"; use rect, circle, slot or polygon`)
+  }
+}
+
+/** The outline of an SVG or DXF drawing: outsides minus the holes in them (even-odd), islands added again. */
+export function vectorDrawing(p: DrawingProfile, params: Map<string, number>, what: string, files?: DrawingFiles): R.Drawing {
+  const w = `${what}.profile`
+  if (!p.url === !p.text) throw new Error(`${w}: give url (an uploaded or https ${p.kind.toUpperCase()} file) or text (the file content), one of them`)
+  let text = p.text
+  if (p.url) {
+    if (!files) throw new Error(`${w}: ${p.kind.toUpperCase()} files can be read in extrude, revolve, loft and sweep`)
+    text = files.text(p.url, w)
+  }
+  const fmt = vectorFormat(p.url ? urlFile(p.url) : '', text)
+  if (fmt && fmt !== p.kind) throw new Error(`${w}: the file is ${fmt.toUpperCase()}, not ${p.kind.toUpperCase()}; set kind "${fmt}"`)
+  const c = p.center ? ([num(p.center[0], params, `${w}.center[0]`), num(p.center[1], params, `${w}.center[1]`)] as P2) : undefined
+  const r = readVector(
+    text!,
+    p.kind,
+    {
+      layer: p.layer,
+      id: p.id,
+      scale: p.scale !== undefined ? num(p.scale, params, `${w}.scale`) : undefined,
+      fit: p.fit !== undefined ? num(p.fit, params, `${w}.fit`) : undefined,
+      center: c,
+    },
+    w,
+  )
+  files?.warnings?.push(...r.warnings.map((x) => `${p.kind.toUpperCase()}: ${x}`))
+  // Each outside (even depth) minus its holes (its direct children); islands in holes are outsides again.
+  let out: R.Drawing | undefined
+  for (let i = 0; i < r.loops.length; i++) {
+    const l = r.loops[i]
+    if (l.depth % 2) continue
+    let d = vloopDrawing(l.loop, w)
+    for (const h of r.loops) if (h.parent === i && h.depth === l.depth + 1) d = d.cut(vloopDrawing(h.loop, w))
+    out = out ? out.fuse(d) : d
+  }
+  if (!out) throw new Error(`${w}: the drawing has no closed outside outline`)
+  return out
+}
+
+function vloopDrawing(l: VLoop, what: string): R.Drawing {
+  if (l.kind === 'circle') return R.drawCircle(l.r).translate(l.c[0], l.c[1])
+  const near = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6
+  const start = l.segs[0].a
+  let pen = R.draw(start)
+  let cur = start
+  let n = 0
+  try {
+    for (const s of l.segs) {
+      // Tiny pieces (rounding in the file) make OpenCascade fail: skip them, the next one starts at the pen.
+      if (near(cur, s.b) && s.kind === 'line') continue
+      const last = s === l.segs[l.segs.length - 1]
+      if (last && s.kind === 'line') break
+      if (s.kind === 'line') pen = pen.lineTo(s.b)
+      else if (s.kind === 'arc') pen = near(cur, s.b) ? pen : pen.threePointsArcTo(s.b, s.m)
+      else pen = pen.cubicBezierCurveTo(s.b, s.c1, s.c2)
+      cur = s.b
+      n++
+    }
+    if (!n) throw new Error('the outline has no length')
+    return pen.close()
+  } catch (e) {
+    throw new Error(`${what}: cannot draw an outline near (${round(start[0], 3)}, ${round(start[1], 3)}): ${kernelMessage(e)}; check that it does not cross itself`)
   }
 }
 

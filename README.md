@@ -255,13 +255,19 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   small cages only.
 - **Appearance**: PBR materials from presets with procedural textures, and
   decals (text and images) on bodies; display only.
-- **Mesh editing**: STL and 3MF imported as mesh bodies, edited with
+- **Mesh editing**: STL, OBJ, PLY and 3MF imported as mesh bodies, made
+  lighter with `decimate` (triangle budget or tolerance), edited with
   B-rep booleans, written back into the slicer project (`export_slicer_3mf`,
   zip64 for large files) with print settings and paint kept.
+- **Drawings to solids**: SVG and DXF files as extrude / revolve / loft /
+  sweep profiles (`profile: { kind: "svg" | "dxf" }`): paths, arcs,
+  polylines with bulges and splines chained into closed outlines, holes by
+  even-odd nesting, units from the file.
 - **Mechanical CAD**: sketches on faces, holes (counterbore, countersink,
   tapped), heat-set insert bosses, threads, draft, snap fits, assembly
   instances (one STEP product per body), parameter configurations, and
-  printability checks (`overhang`, `min_wall`).
+  printability checks (`overhang`, `min_wall`), and geometry checks
+  (`section`: loops and area of a cut; `grounded`: stands on the plate).
 - **Machines and assemblies**: standard parts with catalogue sizes
   (`std_part`: ball and linear bearings, T-slot extrusion, rods, nuts,
   washers, screws, bolts, hex standoffs; `find_std_parts` picks by fit), mates that place

@@ -305,13 +305,16 @@ it changes, so every dimension can be an expression over parameters.
    a KiCad board (the user gives the file text); its summary lists what was
    lost: tell the user, then re-add net classes, stackup and silk text.
 
-## Editing print models (STL, 3MF)
+## Editing print models (STL, OBJ, PLY, 3MF)
 - Files come from Import model in Ket, or from upload_asset: call it with
   the file name, then PUT the file to the upload link it returns (curl -T).
   list_assets gives their url (ket:asset/...) and a 3MF's objects;
   import url#<id> takes one object, where the slicer placed it.
-- STL and 3MF become triangle-mesh bodies. measure them and section or
-  render to find the walls, pockets and free space before changing them.
+- STL, OBJ, PLY and 3MF become triangle-mesh bodies. measure them and
+  section or render to find the walls, pockets and free space before
+  changing them. A heavy scan (100k+ triangles): decimate it first
+  (max_triangles or tolerance mm; info says before → after and the volume
+  change), then cut and check the light copy.
 - section (axis, at) reads cuts as numbers: walls, pockets, free space.
   list_solids shows the separate pieces of a body; solids takes some of
   them (pick near a point, inBox, index, largest) without consuming the
@@ -321,7 +324,9 @@ it changes, so every dimension can be an expression over parameters.
   repeat meshes; fillet, chamfer, shell and selectors need B-rep.
 - Place a part by its box with transform align (to, anchor) instead of
   computing offsets: e.g. a piece lying in a pocket, bottom on the floor.
-- Check with no_overlap / min_distance / inside as for any body.
+- Check with no_overlap / min_distance / inside as for any body; section
+  (loops at a plane: a channel stays open, a wall ring is 2 loops) and
+  grounded (stands on z = 0 with contact area, does not tip) as checks.
 - A body edited from a slicer project goes back into it with
   export_slicer_3mf (replace: [{ body, object: <its import> }]): print
   settings, plates and paint stay; new faces take the paint of nearby
@@ -711,7 +716,13 @@ it changes, so every dimension can be an expression over parameters.
   it is one). render dimensions: true and drawing draw the sizes; lengths
   show in set_display_units (mm or inch; the design stays in mm).
 - Make cutting tools overlap the material they cut by at least 0.5 mm on
-  each open side, and avoid coplanar faces between tool and target.
+  each open side, and avoid coplanar faces between tool and target. A cut
+  that removes nothing or a boolean that fails says where: both boxes, the
+  gap, coplanar faces and the move or length change that fixes it.
+- A drawing (logo, laser-cut part, gasket) becomes a solid with extrude
+  profile { kind: "svg" | "dxf", url or text }: holes stay holes; layer
+  (DXF) or id (SVG) take part of the file, fit sets the width in mm. Read
+  the warnings: open segments are left out.
 - Prefer one shell over many cuts for enclosures; add clearance (0.2-0.5 mm)
   for parts that must fit together when 3D printed.
 - Variants of one design (board sizes, a bigger battery): keep one model

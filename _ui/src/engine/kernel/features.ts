@@ -21,6 +21,8 @@ import { place, vec } from './placement'
 import { AXES, finderOf, selectElements } from './selectors'
 import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, round, safeDistance, sub3, volumeOf } from './shapes'
 import type { BBox, V3 } from './types'
+import { simplifyAt, withinBudget } from './simplify'
+import { booleanWhere } from './boolean-where'
 
 export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
   const p = k.parameters
@@ -38,6 +40,7 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
   if (f.type === 'std_part') return makeStdPart(k, f, warnings)
   // A mated transform moves the body by connectors (mesh or B-rep alike).
   if (f.type === 'transform' && f.mate) return makeMatedBody(k, f, warnings)
+  if (f.type === 'decimate') return makeDecimate(k, f, warnings)
   // A feature over a triangle-mesh body works on meshes (B-rep inputs are tessellated for it).
   if (inputsOf(f).some((i) => k.isMeshBody(i))) return k.makeMesh(f, warnings)
   if (f.type === 'solids') return k.pickSolids(f)
@@ -177,7 +180,7 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       if (f.sketch) {
         if (f.profile) throw new Error('use either sketch or profile, not both')
         drawing = sketchDrawing(k.sketch(f.sketch), f.name)
-      } else if (f.profile) drawing = profileDrawing(f.profile, p, f.name)
+      } else if (f.profile) drawing = profileDrawing(f.profile, p, f.name, k.drawingFiles)
       else throw new Error('needs a profile (rect, circle, slot, polygon) or a sketch for the cross-section')
       const t = norm3(sub3(pts[1], pts[0]))
       const up: V3 = Math.abs(t[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]
@@ -194,8 +197,15 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       if (!f.tools.length) throw new Error('tools must name at least one feature')
       const before = volumeOf(s)
       const apart: string[] = []
+      const apartWhere: string[] = []
       if (f.op === 'intersect') {
-        for (const t of f.tools) s = s.intersect(k.shape(t)) as Shape3D
+        const targetBox = bboxOf(s)
+        try {
+          for (const t of f.tools) s = s.intersect(k.shape(t)) as Shape3D
+        } catch (e) {
+          throw new Error(`OpenCascade could not intersect "${f.target}" with ${f.tools.map((t) => `"${t}"`).join(', ')} (${kernelMessage(e)}). ${whereAll(k, f, targetBox)}`)
+        }
+        if (volumeOf(s) < 1e-9) warnings.push(`the intersection is empty. ${whereAll(k, f, targetBox)}`)
       } else {
         // Tools that are clear of each other go into one OpenCascade
         // operation as a compound: one pass over the target instead of one
@@ -215,24 +225,31 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
           if (g) g.push(t)
           else groups.push([t])
         }
-        for (const g of groups) {
-          const tool = g.length === 1 ? g[0].shape : (R.makeCompound(g.map((t) => t.shape)) as Shape3D)
-          s = f.op === 'union' ? s.fuse(tool) : s.cut(tool)
+        try {
+          for (const g of groups) {
+            const tool = g.length === 1 ? g[0].shape : (R.makeCompound(g.map((t) => t.shape)) as Shape3D)
+            s = f.op === 'union' ? s.fuse(tool) : s.cut(tool)
+          }
+        } catch (e) {
+          throw new Error(`OpenCascade could not ${f.op} ${f.tools.map((t) => `"${t}"`).join(', ')} ${f.op === 'cut' ? 'from' : 'with'} "${f.target}" (${kernelMessage(e)}). ${whereAll(k, f, targetBox)}`)
+        }
+        const after = volumeOf(s)
+        if (f.op === 'cut' && before > 1e-9 && after < 1e-9) {
+          throw new Error(`cutting ${f.tools.map((t) => `"${t}"`).join(', ')} removed all of "${f.target}" (nothing is left). ${whereAll(k, f, targetBox)}`)
         }
         if (f.op === 'cut') {
           // A tool that is clear of the target (outside it, or loose in its cavity) cut nothing.
-          const all = Math.abs(volumeOf(s) - before) < 1e-6
-          const base = all ? undefined : k.shape(f.target)
+          const all = Math.abs(after - before) < 1e-6
+          const base = k.shape(f.target)
           for (const t of f.tools) {
-            let missed = all
-            if (base) {
-              const tool = k.shape(t)
-              missed = clear(bboxOf(tool), targetBox) || safeDistance(base, tool) > 1e-6
-              tool.delete()
-            }
-            if (missed) warnings.push(`cutting "${t}" removed no material: it does not overlap "${f.target}"`)
+            const tool = k.shape(t)
+            const tb = bboxOf(tool)
+            const d = clear(tb, targetBox) ? undefined : safeDistance(base, tool)
+            tool.delete()
+            const missed = all || d === undefined || d > 1e-6
+            if (missed) warnings.push(`cutting "${t}" removed no material: it does not overlap "${f.target}". ${booleanWhere('cut', t, tb, f.target, targetBox, d)}`)
           }
-          base?.delete()
+          base.delete()
         } else if (!f.separate && (s.solids?.length ?? 1) > solids0) {
           // Only a union that really fell apart pays for the distance
           // checks: a tool is apart when no chain of touching tools leads
@@ -252,17 +269,19 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
             }
           }
           for (const t of parts) {
-            if (!joined.has(t.name)) apart.push(t.name)
-            t.shape.delete()
+            if (!joined.has(t.name)) {
+              apart.push(t.name)
+              if (apartWhere.length < 2) apartWhere.push(booleanWhere('union', t.name, t.box, f.target, targetBox, safeDistance(parts[0].shape, t.shape)))
+            }
           }
+          for (const t of parts) t.shape.delete()
         }
       }
       if (apart.length) {
         const list = apart.length > 5 ? `${apart.slice(0, 5).map((t) => `"${t}"`).join(', ')} and ${apart.length - 5} more` : apart.map((t) => `"${t}"`).join(', ')
-        warnings.push(`${list} do${apart.length === 1 ? 'es' : ''} not touch the rest: the union holds separate solids (pass separate: true if that is intended, e.g. keys or wheels)`)
+        warnings.push(`${list} do${apart.length === 1 ? 'es' : ''} not touch the rest: the union holds separate solids (pass separate: true if that is intended, e.g. keys or wheels). ${apartWhere.join(' ')}`.trim())
       }
-      if (f.op === 'intersect' && volumeOf(s) < 1e-9) warnings.push('the intersection is empty')
-      if (f.op === 'union' && before > 0 && Math.abs(volumeOf(s) - before) < 1e-6) warnings.push('the union added no material')
+      if (f.op === 'union' && before > 0 && Math.abs(volumeOf(s) - before) < 1e-6) warnings.push(`the union added no material: the tools lie inside "${f.target}" already`)
       return s
     }
     case 'fillet':
@@ -358,6 +377,20 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
   }
 }
 
+/** Where each tool of a boolean is against its target (boxes, gaps, coplanar faces, a fix); at most 3 tools. */
+function whereAll(k: Kernel, f: Extract<Feature, { type: 'boolean' }>, targetBox: BBox): string {
+  const out: string[] = []
+  for (const t of f.tools.slice(0, 3)) {
+    try {
+      out.push(booleanWhere(f.op, t, k.bodyBox(t), f.target, targetBox))
+    } catch {
+      // A tool that is not built is reported by the build itself.
+    }
+  }
+  if (f.tools.length > 3) out.push(`(${f.tools.length - 3} more tools)`)
+  return out.join(' ')
+}
+
 /** Features whose inputs include a mesh body: booleans, transforms, patterns and mirrors on meshes. */
 export function makeMeshFeature(k: Kernel, f: Feature, warnings: string[]): MeshBody {
   const p = k.parameters
@@ -381,14 +414,18 @@ export function makeMeshFeature(k: Kernel, f: Feature, warnings: string[]): Mesh
       const targetBox = target.bbox()
       if (f.op === 'cut') {
         // Only tools whose box meets the target can cut; one that misses removes nothing.
-        for (const t of tools) if (boxesApart(t.body.bbox(), targetBox, 0.01)) warnings.push(`cutting "${t.name}" removed no material: it does not overlap "${f.target}"`)
+        for (const t of tools) {
+          const tb = t.body.bbox()
+          if (boxesApart(tb, targetBox, 0.01)) warnings.push(`cutting "${t.name}" removed no material: it does not overlap "${f.target}". ${booleanWhere('cut', t.name, tb, f.target, targetBox)}`)
+        }
       }
       const solids0 = f.op === 'union' && !f.separate ? target.solids() : 0
       for (const k of Object.keys(f.paint ?? {})) if (!f.tools.includes(k)) warnings.push(`paint names "${k}", which is not one of the tools`)
+      const toolBoxes = tools.map((t) => ({ name: t.name, box: t.body.bbox() }))
       const owned = tools.flatMap((t) => (t.body.paintId !== undefined ? [t.body.paintId] : []))
       const out = target.boolean(f.op, tools.map((t) => t.body))
       if (owned.length) out.ownPaint = owned
-      if (f.op === 'cut' && tools.length && !warnings.length && Math.abs(out.volume() - before) < 1e-6) warnings.push(`cutting ${f.tools.map((t) => `"${t}"`).join(', ')} removed no material: ${f.tools.length > 1 ? 'they do' : 'it does'} not overlap "${f.target}"`)
+      if (f.op === 'cut' && tools.length && !warnings.length && Math.abs(out.volume() - before) < 1e-6) warnings.push(`cutting ${f.tools.map((t) => `"${t}"`).join(', ')} removed no material: ${f.tools.length > 1 ? 'they do' : 'it does'} not overlap "${f.target}". ${toolBoxes.slice(0, 3).map((t) => booleanWhere('cut', t.name, t.box, f.target, targetBox)).join(' ')}`)
       const after = out.volume()
       if (f.op === 'intersect' && after < 1e-9) warnings.push('the intersection is empty')
       if (f.op === 'union' && before > 0 && Math.abs(after - before) < 1e-6) warnings.push('the union added no material')
@@ -453,6 +490,52 @@ export function makeMeshFeature(k: Kernel, f: Feature, warnings: string[]): Mesh
       throw new Error(`"${f.target}" is a triangle mesh (imported STL / 3MF): ${f.type} needs a B-rep solid with edges and faces. Round or hollow the B-rep parts before combining them with the mesh, or cut a shaped tool out of the mesh with boolean`)
     default:
       throw new Error(`${f.type} does not work on triangle meshes`)
+  }
+}
+
+/**
+ * A lighter mesh of target: at a tolerance (mm), or the coarsest tolerance
+ * that meets a triangle budget. A result that loses the shape (too few
+ * triangles, the volume off by more than half) is refused.
+ */
+function makeDecimate(k: Kernel, f: Extract<Feature, { type: 'decimate' }>, warnings: string[]): MeshBody {
+  const p = k.parameters
+  if (f.max_triangles === undefined && f.tolerance === undefined) throw new Error('give max_triangles (a budget, e.g. 20000) or tolerance (mm, e.g. 0.05), or both')
+  const budget = f.max_triangles !== undefined ? Math.round(num(f.max_triangles, p, `${f.name}.max_triangles`)) : undefined
+  const tol = f.tolerance !== undefined ? num(f.tolerance, p, `${f.name}.tolerance`) : undefined
+  if (budget !== undefined && budget < 4) throw new Error('max_triangles must be at least 4')
+  if (tol !== undefined && !(tol > 0)) throw new Error('tolerance must be > 0 mm')
+  const src = k.meshOf(f.target)
+  try {
+    const n0 = src.triangles
+    const v0 = src.volume()
+    const [lo, hi] = src.bbox()
+    const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+    let out: MeshBody
+    let used = 0
+    if (tol !== undefined) {
+      const s = simplifyAt(src, tol)
+      if (!s) throw new Error(`tolerance ${tol} mm loses the shape of "${f.target}" (${round(size, 1)} mm across: too few triangles left or the volume changes by more than half); use a smaller tolerance, e.g. ${round(Math.max(size / 500, tol / 10), 3)} mm`)
+      out = s
+      used = tol
+      if (budget !== undefined && out.triangles > budget) {
+        // Coarser than the tolerance is not allowed: say how far the budget is.
+        warnings.push(`tolerance ${tol} mm leaves ${out.triangles} triangles, over max_triangles ${budget}; a larger tolerance or a higher budget meets it`)
+      }
+    } else {
+      const r = withinBudget(src, budget, size)
+      out = r.body
+      used = r.tol
+      if (out.triangles > budget!) warnings.push(`the simplest mesh that keeps the shape of "${f.target}" has ${out.triangles} triangles, over max_triangles ${budget}`)
+    }
+    const v1 = out.volume()
+    const dv = v0 ? (100 * (v1 - v0)) / Math.abs(v0) : 0
+    if (out.triangles >= n0) warnings.push(`"${f.target}" has ${n0} triangles${budget !== undefined && n0 <= budget ? `, already within max_triangles ${budget}` : ''}: nothing to remove`)
+    if (Math.abs(dv) > 2) warnings.push(`the volume changed by ${round(dv, 2)}%: fits and walls may be off; use a smaller tolerance or a higher budget`)
+    k.featureInfo = `${n0} → ${out.triangles} triangles at tolerance ${round(used, 4)} mm, volume change ${round(dv, 3)}%`
+    return out
+  } finally {
+    src.delete()
   }
 }
 

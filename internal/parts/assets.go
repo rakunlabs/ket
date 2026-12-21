@@ -121,7 +121,7 @@ func (s *Service) Asset(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a zip, so #%s cannot be taken out of it", u, inner)
 	}
 	if !strings.EqualFold(path.Ext(u.Path), ".3mf") && !looksLikeModel(data) {
-		return nil, fmt.Errorf("%s is not a STEP, STL or GLB file", rawURL)
+		return nil, fmt.Errorf("%s is not a STEP, STL, GLB, OBJ, PLY, SVG or DXF file", rawURL)
 	}
 
 	if err := s.store.SaveAsset(ctx, key, data); err != nil {
@@ -133,7 +133,7 @@ func (s *Service) Asset(ctx context.Context, rawURL string) ([]byte, error) {
 
 func isModelName(n string) bool {
 	switch strings.ToLower(path.Ext(n)) {
-	case ".step", ".stp", ".stl", ".3mf", ".glb":
+	case ".step", ".stp", ".stl", ".3mf", ".glb", ".obj", ".ply", ".svg", ".dxf":
 		return true
 	}
 
@@ -186,10 +186,10 @@ func CleanUploadName(raw string) (string, error) {
 	return name, nil
 }
 
-// CheckUploadName says whether a file name is one import can read.
+// CheckUploadName says whether a file name is one import (or a profile) can read.
 func CheckUploadName(name string) error {
 	if !isModelName(name) {
-		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step, .stp or .glb (glTF binary from Blender, a game engine or a 3D generator)", name)
+		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step, .stp, .glb (glTF binary from Blender, a game engine or a 3D generator), .obj or .ply for import, or a .svg/.dxf drawing for an extrude profile", name)
 	}
 
 	return nil
@@ -234,7 +234,7 @@ func CheckUpload(name string, data []byte) ([]ThreeMFObject, error) {
 		return objs, nil
 	}
 	if !looksLikeModel(data) {
-		return nil, fmt.Errorf("%s is not a STEP, STL or GLB file", name)
+		return nil, fmt.Errorf("%s is not a STEP, STL, GLB, OBJ, PLY, SVG or DXF file", name)
 	}
 
 	return nil, nil
@@ -286,11 +286,19 @@ func looksLikeModel(b []byte) bool {
 	if len(b) >= 12 && string(b[:4]) == "glTF" {
 		return int(b[8])|int(b[9])<<8|int(b[10])<<16|int(b[11])<<24 == len(b)
 	}
-	head := string(b[:min(len(b), 512)])
-	if strings.Contains(head, "ISO-10303-21") {
+	head := string(b[:min(len(b), 4096)])
+	if strings.Contains(head[:min(len(head), 512)], "ISO-10303-21") {
 		return true
 	}
-	if strings.HasPrefix(strings.TrimSpace(head), "solid") {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(head, "\ufeff"))
+	if strings.HasPrefix(trimmed, "solid") {
+		return true
+	}
+	// PLY: the magic word, then a format line.
+	if strings.HasPrefix(trimmed, "ply\n") || strings.HasPrefix(trimmed, "ply\r\n") {
+		return true
+	}
+	if looksLikeSVG(trimmed) || looksLikeDXF(trimmed) || looksLikeOBJ(trimmed, len(b) > len(head)) {
 		return true
 	}
 	// Binary STL: 80-byte header, triangle count, 50 bytes per triangle.
@@ -300,6 +308,55 @@ func looksLikeModel(b []byte) bool {
 	}
 
 	return false
+}
+
+// looksLikeSVG: an <svg> root, after an optional XML declaration, comments or doctype.
+func looksLikeSVG(head string) bool {
+	if !strings.HasPrefix(head, "<") {
+		return false
+	}
+	i := strings.Index(head, "<svg")
+	if i < 0 {
+		return false
+	}
+	before := strings.ToLower(head[:i])
+	// An HTML page with an inline icon is not a drawing.
+	return !strings.Contains(before, "<html") && !strings.Contains(before, "<body")
+}
+
+// looksLikeDXF: ASCII DXF starts with group code 0 and a SECTION (or a 999 comment).
+func looksLikeDXF(head string) bool {
+	lines := strings.SplitN(strings.ReplaceAll(head, "\r\n", "\n"), "\n", 4)
+	if len(lines) < 2 {
+		return false
+	}
+	code, val := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+	return (code == "0" && val == "SECTION") || code == "999"
+}
+
+// looksLikeOBJ: lines of Wavefront statements, with at least one vertex.
+// cut: head is the start of a longer file, so its last line may be cut off.
+func looksLikeOBJ(head string, cut bool) bool {
+	vertices := 0
+	lines := strings.Split(head, "\n")
+	if cut && len(lines) > 1 {
+		lines = lines[:len(lines)-1]
+	}
+	for _, line := range lines {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		switch f[0] {
+		case "v":
+			vertices++
+		case "vt", "vn", "vp", "f", "o", "g", "s", "l", "p", "mtllib", "usemtl":
+		default:
+			return false
+		}
+	}
+
+	return vertices > 0
 }
 
 // UploadError is a file that cannot be uploaded as it is (name, type, size, content).

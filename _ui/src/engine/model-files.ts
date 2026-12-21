@@ -1,4 +1,4 @@
-// Triangle model files: STL, 3MF (and the zip container under it). Pure
+// Triangle model files: STL, OBJ, PLY, 3MF (and the zip container under it). Pure
 // data in and out, no kernel: the kernel turns a TriMesh into a mesh body.
 
 /** An indexed triangle mesh, in mm. */
@@ -271,6 +271,163 @@ export function parseSTL(b: ArrayBuffer): TriMesh {
   for (let m = re.exec(text); m; m = re.exec(text)) pts.push(+m[1], +m[2], +m[3])
   const n = Math.floor(pts.length / 9)
   return { positions: Float32Array.from(pts.slice(0, n * 9)), triangles: sequence(n * 3) }
+}
+
+// ── OBJ ─────────────────────────────────────────────────────────────────
+
+/**
+ * Wavefront OBJ: v and f lines (v/vt/vn indices, negative = from the end),
+ * polygons fanned into triangles; objects and groups are merged into one mesh.
+ */
+export function parseOBJ(b: ArrayBuffer | string): TriMesh {
+  const text = (typeof b === 'string' ? b : new TextDecoder().decode(b)).replace(/\\\r?\n/g, ' ')
+  const pos: number[] = []
+  const tri: number[] = []
+  let line = 0
+  let bad = 0
+  for (const raw of text.split(/\r?\n/)) {
+    line++
+    const l = raw.replace(/#.*/, '').trim()
+    if (l.startsWith('v ') || l.startsWith('v\t')) {
+      const v = l.slice(2).trim().split(/\s+/).map(Number)
+      if (v.length < 3 || v.slice(0, 3).some((x) => !Number.isFinite(x))) throw new Error(`OBJ line ${line}: a vertex needs three numbers ("v x y z")`)
+      pos.push(v[0], v[1], v[2])
+    } else if (l.startsWith('f ') || l.startsWith('f\t')) {
+      const n = pos.length / 3
+      const idx = l.slice(2).trim().split(/\s+/).map((t) => {
+        const i = parseInt(t.split('/')[0], 10)
+        const k = i < 0 ? n + i : i - 1
+        if (!Number.isFinite(i) || i === 0 || k < 0 || k >= n) throw new Error(`OBJ line ${line}: face index ${t} refers to no vertex (${n} so far)`)
+        return k
+      })
+      if (idx.length < 3) {
+        bad++
+        continue
+      }
+      for (let i = 1; i + 1 < idx.length; i++) tri.push(idx[0], idx[i], idx[i + 1])
+    }
+  }
+  if (!tri.length) throw new Error(`the OBJ has no faces (${pos.length / 3} vertices${bad ? `, ${bad} faces with fewer than 3 corners` : ''}); export it with faces, not as a point cloud or lines`)
+  return { positions: Float32Array.from(pos), triangles: Uint32Array.from(tri) }
+}
+
+// ── PLY ─────────────────────────────────────────────────────────────────
+
+const PLY_TYPES: Record<string, [number, string]> = {
+  char: [1, 'Int8'], int8: [1, 'Int8'], uchar: [1, 'Uint8'], uint8: [1, 'Uint8'],
+  short: [2, 'Int16'], int16: [2, 'Int16'], ushort: [2, 'Uint16'], uint16: [2, 'Uint16'],
+  int: [4, 'Int32'], int32: [4, 'Int32'], uint: [4, 'Uint32'], uint32: [4, 'Uint32'],
+  float: [4, 'Float32'], float32: [4, 'Float32'], double: [8, 'Float64'], float64: [8, 'Float64'],
+}
+
+/** Stanford PLY, ASCII or binary (little / big endian): vertex x, y, z and the face vertex lists (polygons fanned). */
+export function parsePLY(b: ArrayBuffer): TriMesh {
+  const bytes = new Uint8Array(b)
+  // The header is ASCII up to "end_header\n"; the offset is found in the bytes (comments may hold non-UTF-8 bytes).
+  const headEnd = (() => {
+    const s = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 65536)))
+    const i = s.indexOf('end_header')
+    if (!s.startsWith('ply') || i < 0) throw new Error('it is not a PLY file (no "ply" … "end_header" header)')
+    const nl = s.indexOf('\n', i)
+    if (nl < 0) throw new Error('the PLY header does not end with a line break after end_header')
+    return { text: s.slice(0, i), offset: nl + 1 }
+  })()
+  let format = ''
+  type Prop = { name: string; type: string; list?: { count: string; item: string } }
+  const elements: { name: string; count: number; props: Prop[] }[] = []
+  for (const l of headEnd.text.split(/\r?\n/)) {
+    const t = l.trim().split(/\s+/)
+    if (t[0] === 'format') format = t[1]
+    else if (t[0] === 'element') elements.push({ name: t[1], count: Number(t[2]), props: [] })
+    else if (t[0] === 'property' && elements.length) {
+      const e = elements[elements.length - 1]
+      if (t[1] === 'list') e.props.push({ name: t[4], type: 'list', list: { count: t[2], item: t[3] } })
+      else e.props.push({ name: t[2], type: t[1] })
+    }
+  }
+  const vert = elements.find((e) => e.name === 'vertex')
+  const face = elements.find((e) => e.name === 'face')
+  if (!vert) throw new Error('the PLY has no vertex element')
+  if (!face || !face.count) throw new Error(`the PLY has no faces (${vert.count} vertices: a point cloud); mesh it first (MeshLab: Surface Reconstruction) and export it with faces`)
+  const xi = ['x', 'y', 'z'].map((n) => vert.props.findIndex((p) => p.name === n))
+  if (xi.some((i) => i < 0)) throw new Error('the PLY vertices have no x, y, z')
+  const fi = face.props.findIndex((p) => p.list && (p.name === 'vertex_indices' || p.name === 'vertex_index'))
+  if (fi < 0) throw new Error('the PLY faces have no vertex_indices list')
+  const pos = new Float32Array(vert.count * 3)
+  const tri: number[] = []
+  const addFace = (idx: number[]) => {
+    for (const i of idx) if (i < 0 || i >= vert.count) throw new Error(`a PLY face uses vertex ${i}, but there are ${vert.count}`)
+    for (let i = 1; i + 1 < idx.length; i++) tri.push(idx[0], idx[i], idx[i + 1])
+  }
+  if (format === 'ascii') {
+    const words = new TextDecoder().decode(bytes.subarray(headEnd.offset)).split(/\s+/).filter(Boolean)
+    let w = 0
+    const next = () => {
+      if (w >= words.length) throw new Error('the PLY data ends early')
+      return Number(words[w++])
+    }
+    for (const e of elements) {
+      for (let r = 0; r < e.count; r++) {
+        e.props.forEach((p, pi) => {
+          if (p.list) {
+            const n = next()
+            const vals = Array.from({ length: n }, next)
+            if (e === face && pi === fi) addFace(vals)
+          } else {
+            const v = next()
+            if (e === vert) {
+              const k = xi.indexOf(pi)
+              if (k >= 0) pos[r * 3 + k] = v
+            }
+          }
+        })
+      }
+    }
+  } else if (format === 'binary_little_endian' || format === 'binary_big_endian') {
+    const le = format === 'binary_little_endian'
+    const dv = new DataView(b)
+    let o = headEnd.offset
+    const read = (type: string) => {
+      const t = PLY_TYPES[type]
+      if (!t) throw new Error(`unknown PLY property type "${type}"`)
+      if (o + t[0] > dv.byteLength) throw new Error('the PLY data ends early')
+      const v = (dv as unknown as Record<string, (o: number, le: boolean) => number>)[`get${t[1]}`].call(dv, o, le)
+      o += t[0]
+      return v
+    }
+    for (const e of elements) {
+      for (let r = 0; r < e.count; r++) {
+        e.props.forEach((p, pi) => {
+          if (p.list) {
+            const n = read(p.list.count)
+            const vals: number[] = []
+            for (let i = 0; i < n; i++) vals.push(read(p.list.item))
+            if (e === face && pi === fi) addFace(vals)
+          } else {
+            const v = read(p.type)
+            if (e === vert) {
+              const k = xi.indexOf(pi)
+              if (k >= 0) pos[r * 3 + k] = v
+            }
+          }
+        })
+      }
+    }
+  } else throw new Error(`PLY format "${format}" is not read; use ascii, binary_little_endian or binary_big_endian`)
+  if (!tri.length) throw new Error('the PLY faces have fewer than 3 corners each')
+  return { positions: pos, triangles: Uint32Array.from(tri) }
+}
+
+/** obj / ply by file name or by content (STL otherwise). */
+export function meshFormat(url: string, data: ArrayBuffer): 'obj' | 'ply' | undefined {
+  const name = urlFile(url).toLowerCase()
+  if (name.endsWith('.obj')) return 'obj'
+  if (name.endsWith('.ply')) return 'ply'
+  if (name.endsWith('.stl')) return undefined
+  const head = new TextDecoder().decode(new Uint8Array(data, 0, Math.min(256, data.byteLength)))
+  if (/^ply\r?\n/.test(head)) return 'ply'
+  if (!head.startsWith('solid') && /^(#.*\r?\n|\s)*(mtllib|o |g |v )/m.test(head) && /^v\s/m.test(head)) return 'obj'
+  return undefined
 }
 
 /** 0, 1, ..., n - 1. */

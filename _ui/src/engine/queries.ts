@@ -48,6 +48,7 @@ export function summarize(doc: Doc, build: BuildResult, detail: 'summary' | 'ful
       } else if (st) {
         base.error = st.error
       }
+      if (st?.info) base.info = st.info
       if (st?.warnings?.length) base.warnings = st.warnings
       return base
     }),

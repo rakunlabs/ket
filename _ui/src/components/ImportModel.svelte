@@ -42,15 +42,20 @@
 
   async function importAs(steps: { name: string; url: string }[]) {
     if (!steps.length) return
-    busy = 'Building…'
-    try {
-      const used = new Set(session.doc.features.map((f) => f.name))
-      const named = steps.map((s) => {
+    const used = new Set(session.doc.features.map((f) => f.name))
+    await importSteps(
+      steps.map((s) => {
         let name = s.name
         for (let i = 2; used.has(name); i++) name = `${s.name}_${i}`
         used.add(name)
         return { cmd: 'import', args: { name, url: s.url } }
-      })
+      }),
+    )
+  }
+
+  async function importSteps(named: { cmd: string; args: { name: string } & Record<string, unknown> }[]) {
+    busy = 'Building…'
+    try {
       await session.run('batch', { steps: named })
       toasts.show(`Imported ${named.map((s) => s.args.name).join(', ')}.`)
       open = false
@@ -78,6 +83,12 @@
         return
       }
       busy = ''
+      if (/\.(svg|dxf)$/i.test(up.name)) {
+        // A drawing is an outline, not a body: extrude it on the XY plane.
+        const kind = up.name.toLowerCase().endsWith('.svg') ? 'svg' : 'dxf'
+        await importSteps([{ cmd: 'extrude', args: { name: featureName(up.name), plane: 'XY', profile: { kind, url: up.url }, distance: 2 } }])
+        return
+      }
       await importAs([{ name: featureName(up.name), url: up.url }])
     } catch (e) {
       error = (e as Error).message
@@ -97,8 +108,8 @@
   }
 
   async function remove(up: Upload) {
-    if (session.doc.features.some((f) => f.type === 'import' && f.url.startsWith(up.url))) {
-      error = `${up.name} is used by an import feature; delete that feature first.`
+    if (JSON.stringify(session.doc.features).includes(`"${up.url}`)) {
+      error = `${up.name} is used by a feature (an import or a drawing profile); delete that feature first.`
       return
     }
     // The server also keeps files that undone steps or proposals import, and says so.
@@ -119,7 +130,7 @@
   {#if open}
     <div class="pop absolute right-0 top-full z-30 mt-1 w-96 space-y-3 bg-surface p-3">
       <div class="flex items-start gap-2">
-        <p class="min-w-0 flex-1 text-xs text-ink-2">STL, 3MF (also slicer projects) or STEP. STL and 3MF become mesh bodies: cut, join, pattern, check and export them as STL or 3MF.</p>
+        <p class="min-w-0 flex-1 text-xs text-ink-2">STL, 3MF (also slicer projects), STEP, GLB, OBJ or PLY; or an SVG/DXF drawing, which becomes a 2 mm extrude of its outline (change distance after). Meshes can be cut, joined, patterned, checked and exported as STL or 3MF.</p>
         <button class="btn btn-ghost px-1" aria-label="Close" onclick={() => (open = false)}><X size={14} /></button>
       </div>
       {#if canEdit}
@@ -164,4 +175,4 @@
     </div>
   {/if}
 </div>
-<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp,.glb" onchange={onFile} aria-label="Upload a model file" />
+<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp,.glb,.obj,.ply,.svg,.dxf" onchange={onFile} aria-label="Upload a model file" />

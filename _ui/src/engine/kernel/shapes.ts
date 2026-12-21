@@ -3,7 +3,7 @@
 import * as R from 'replicad'
 import type { AnyShape, Shape3D } from 'replicad'
 
-import type { Doc } from '../doc'
+import { type Doc, drawingProfilesOf } from '../doc'
 import { MeshBody, meshFromTriangles } from '../mesh-body'
 import type { TriMesh } from '../model-files'
 import type { BBox, V3 } from './types'
@@ -33,12 +33,18 @@ export const isMesh = (b: Body): b is MeshBody => b instanceof MeshBody
 export const SOLID_STL_TRIANGLES = 20_000
 
 /** A downloaded model file, by URL (with #fragment). */
-export type Loaded = { shape: Shape3D } | { tri: TriMesh; solid?: Shape3D | Error; mesh?: MeshBody; hull?: string; glb?: { bytes: Uint8Array; info: Omit<GlbInfo, 'positions' | 'triangles'> } }
+export type Loaded = { shape: Shape3D } | { text: string } | { tri: TriMesh; solid?: Shape3D | Error; mesh?: MeshBody; hull?: string; glb?: { bytes: Uint8Array; info: Omit<GlbInfo, 'positions' | 'triangles'> } }
 
-/** Every model URL a document imports (import features and board part models). */
+/** Every file URL a document reads before a build: import features, board part models and SVG/DXF profiles. */
 export function importUrls(doc: Doc): Set<string> {
-  return new Set([...doc.features.flatMap((f) => (f.type === 'import' ? [f.url] : [])), ...(doc.pcb?.components ?? []).flatMap((c) => (c.model ? [c.model.url] : []))])
+  return new Set([
+    ...doc.features.flatMap((f) => (f.type === 'import' ? [f.url] : drawingProfilesOf(f).flatMap((p) => (p.url ? [p.url] : [])))),
+    ...(doc.pcb?.components ?? []).flatMap((c) => (c.model ? [c.model.url] : [])),
+  ])
 }
+
+/** SVG and DXF files are read as text (drawing profiles), not as models; a zip's #file counts by its own name. */
+export const isDrawingUrl = (url: string) => url.split('#').some((part) => /\.(svg|dxf)$/i.test(part))
 
 /** The triangles of a B-rep solid as a mesh body (fine tessellation: booleans with meshes, mesh checks). */
 export function brepToMesh(s: Shape3D, what: string): MeshBody {

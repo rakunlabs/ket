@@ -138,7 +138,8 @@ describe('enclosure', () => {
     const hole = Math.PI * 0.8 ** 2 * 6
     // The slots overlap: together they remove their union from the 2 mm wall.
     expect(st('done').volume!).toBeCloseTo(st('built').volume! - 6 * hole - (2 * 10 * 4 + 2 * 6 * 4 - 2 * 6 * 3), 0)
-    expect(st('done').warnings).toEqual(['cutting "loose" removed no material: it does not overlap "built"'])
+    expect(st('done').warnings).toHaveLength(1)
+    expect(st('done').warnings![0]).toMatch(/^cutting "loose" removed no material: it does not overlap "built"\. .*sits in an empty space/)
   }, 120_000)
 
   it('reads and/or/not in check expressions', async () => {

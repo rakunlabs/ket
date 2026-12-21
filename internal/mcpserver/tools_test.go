@@ -99,6 +99,28 @@ func TestUploadLink(t *testing.T) {
 	}
 }
 
+func TestCurrentProjectExpires(t *testing.T) {
+	tools := NewTools(nil, nil, nil)
+	tools.setCurrent("mcp:a", "p1")
+	if got := tools.currentOf("mcp:a"); got != "p1" {
+		t.Fatalf("current = %q, want p1", got)
+	}
+	if got := tools.currentOf("mcp:b"); got != "" {
+		t.Fatalf("another session has no project, got %q", got)
+	}
+	tools.mu.Lock()
+	tools.current["mcp:a"] = current{project: "p1", used: time.Now().Add(-proposalTTL - time.Minute)}
+	tools.mu.Unlock()
+	if got := tools.currentOf("mcp:a"); got != "" {
+		t.Fatalf("an idle session's project must expire, got %q", got)
+	}
+	tools.setCurrent("mcp:a", "p2")
+	tools.setCurrent("mcp:a", "")
+	if got := tools.currentOf("mcp:a"); got != "" {
+		t.Fatalf("forgotten project still set: %q", got)
+	}
+}
+
 func TestProposalsExpire(t *testing.T) {
 	tools := NewTools(nil, nil, nil)
 	tools.startProposal("mcp:a", "b1")
@@ -122,5 +144,13 @@ func TestProposalsExpire(t *testing.T) {
 	tools.endProposal("mcp:b")
 	if tools.proposalOf("mcp:b") != "" {
 		t.Fatal("finished proposal still set")
+	}
+}
+
+func TestCurrentProjectNeedsOwnSession(t *testing.T) {
+	tools := NewTools(nil, nil, nil)
+	tools.setCurrent("mcp", "p1")
+	if got := tools.currentOf("mcp"); got != "" {
+		t.Fatalf("calls without an MCP session share one author and must not share a project, got %q", got)
 	}
 }

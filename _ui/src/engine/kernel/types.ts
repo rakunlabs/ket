@@ -21,6 +21,8 @@ export interface FeatureStatus {
   edges?: number
   /** A triangle-mesh body (imported STL / 3MF): its triangle count. It has no faces or edges to select. */
   triangles?: number
+  /** What the feature did, in one line (decimate: triangles before → after, tolerance, volume change). */
+  info?: string
 }
 
 export interface SketchStatus {

@@ -1,5 +1,6 @@
 // Evaluating one check of the document: expr, min_distance, no_overlap,
-// inside, volume, and the printability checks overhang and min_wall.
+// inside, volume, the printability checks overhang and min_wall, and the
+// geometry checks section (loops of a cut) and grounded (stands on a plane).
 
 import type { Check } from '../doc'
 import { num } from '../expr'
@@ -12,6 +13,44 @@ import { feaCheck } from './fea'
 import { assemblyCheck } from './assembly-check'
 import { bodyBox, bodyVolume, kernelMessage } from './shapes'
 import type { CheckResult } from './types'
+
+function ringArea(r: [number, number][]): number {
+  let a = 0
+  for (let i = 0; i < r.length; i++) {
+    const [x0, y0] = r[i]
+    const [x1, y1] = r[(i + 1) % r.length]
+    a += x0 * y1 - x1 * y0
+  }
+  return a / 2
+}
+
+/** Convex hull, counter-clockwise (monotone chain). */
+function convexHull(pts: [number, number][]): [number, number][] {
+  const s = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  if (s.length < 3) return s
+  const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+  const lower: [number, number][] = []
+  for (const q of s) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop()
+    lower.push(q)
+  }
+  const upper: [number, number][] = []
+  for (let i = s.length - 1; i >= 0; i--) {
+    const q = s[i]
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop()
+    upper.push(q)
+  }
+  return [...lower.slice(0, -1), ...upper.slice(0, -1)]
+}
+
+function insideConvex(q: [number, number], hull: [number, number][]): boolean {
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i]
+    const b = hull[(i + 1) % hull.length]
+    if ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) < -1e-9) return false
+  }
+  return true
+}
 
 const box = (b: [number[], number[]]) => `[${b[0].join(', ')}]..[${b[1].join(', ')}]`
 
@@ -117,6 +156,64 @@ export function runCheck(k: Kernel, c: Check): CheckResult {
         const bad = r.problems.filter((x) => x.severity === 'error' || (c.strict && x.severity === 'warning'))
         if (!bad.length) return { ...base, ok: true, detail: `every part is held (${r.bodies} bodies, ${r.holes.checked} hole axes${r.counts.warnings ? `; ${r.counts.warnings} warning(s): check_assembly lists them` : ''})` }
         return { ...base, ok: false, detail: `${bad.slice(0, 3).map((x) => x.message).join('; ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''}. check_assembly lists each with its fix` }
+      }
+      case 'section': {
+        const at = num(c.at, p, `check ${c.name}.at`)
+        const m = k.meshOf(c.target)
+        let cut: ReturnType<typeof m.section>
+        let box: ReturnType<typeof m.bbox>
+        try {
+          box = m.bbox()
+          cut = m.section(c.axis, at)
+        } finally {
+          m.delete()
+        }
+        const ax = { X: 0, Y: 1, Z: 2 }[c.axis]
+        const signed = cut.outlines.map(ringArea)
+        const holes = signed.filter((a) => a < 0).length
+        const n = signed.length
+        const area = cut.area
+        const bad: string[] = []
+        if (c.loops !== undefined && n !== c.loops) bad.push(`expected ${c.loops} loops`)
+        if (c.min_loops !== undefined && n < c.min_loops) bad.push(`expected at least ${c.min_loops} loops`)
+        if (c.max_loops !== undefined && n > c.max_loops) bad.push(`expected at most ${c.max_loops} loops`)
+        if (c.holes !== undefined && holes !== c.holes) bad.push(`expected ${c.holes} holes`)
+        const minA = c.min_area !== undefined ? num(c.min_area, p, `check ${c.name}.min_area`) : undefined
+        const maxA = c.max_area !== undefined ? num(c.max_area, p, `check ${c.name}.max_area`) : undefined
+        if (minA !== undefined && area < minA - 1e-6) bad.push(`expected area ≥ ${minA} mm²`)
+        if (maxA !== undefined && area > maxA + 1e-6) bad.push(`expected area ≤ ${maxA} mm²`)
+        const miss = at < box[0][ax] || at > box[1][ax] ? ` (the plane misses ${c.target}: it spans ${c.axis} ${box[0][ax].toFixed(2)}..${box[1][ax].toFixed(2)})` : ''
+        const sizes = signed.map((a) => Math.abs(a)).sort((x, y) => y - x).slice(0, 4).map((a) => a.toFixed(1))
+        const detail = `${c.axis} = ${at}: ${n} loop${n === 1 ? '' : 's'} (${n - holes} material, ${holes} hole${holes === 1 ? '' : 's'}), area ${area.toFixed(2)} mm²${sizes.length ? `; loop areas ${sizes.join(', ')}${n > 4 ? '…' : ''} mm²` : ''}${miss}`
+        return { ...base, ok: !bad.length, detail: bad.length ? `${detail}; ${bad.join(', ')}. section shows the cut with a picture` : detail }
+      }
+      case 'grounded': {
+        const z0 = num(c.at, p, `check ${c.name}.at`, 0)
+        const tol = c.tol ?? 0.01
+        const m = k.meshOf(c.target)
+        try {
+          const [lo, hi] = m.bbox()
+          const gap = lo[2] - z0
+          if (Math.abs(gap) > tol) {
+            return { ...base, ok: false, detail: `the lowest point of ${c.target} is at z = ${lo[2].toFixed(3)}, ${Math.abs(gap).toFixed(3)} mm ${gap > 0 ? 'above' : 'below'} z = ${z0}. Move it by ${(-gap).toFixed(3)} mm along Z (transform with align to: [x, y, ${z0}] puts its bottom there)` }
+          }
+          // Contact: the material a hair above the plane.
+          const h = Math.min(lo[2] + 0.05, (lo[2] + hi[2]) / 2)
+          const cut = m.section('Z', h)
+          const area = cut.area
+          const pts = cut.outlines.flat()
+          const com = m.centerOfMass()
+          const hull = convexHull(pts)
+          const over = hull.length >= 3 && insideConvex([com[0], com[1]], hull)
+          const minA = c.min_area !== undefined ? num(c.min_area, p, `check ${c.name}.min_area`) : 0
+          const bad: string[] = []
+          if (area < minA - 1e-6) bad.push(`contact area ${area.toFixed(2)} mm² is below ${minA} mm²: add a flat base, a brim or turn it to a larger face`)
+          if (!over) bad.push(`its center of mass (${com[0].toFixed(2)}, ${com[1].toFixed(2)}) is outside the footprint: it tips over; widen the base or move the mass`)
+          const detail = `lowest point z = ${lo[2].toFixed(3)} (plane ${z0}), contact area ${area.toFixed(2)} mm² in ${cut.outlines.filter((r) => ringArea(r) > 0).length} patch(es), center of mass (${com[0].toFixed(2)}, ${com[1].toFixed(2)}) ${over ? 'over' : 'outside'} the footprint`
+          return { ...base, ok: !bad.length, detail: bad.length ? `${detail}. ${bad.join('; ')}` : detail }
+        } finally {
+          m.delete()
+        }
       }
       case 'min_wall': {
         const min = num(c.min, p, `check ${c.name}.min`)

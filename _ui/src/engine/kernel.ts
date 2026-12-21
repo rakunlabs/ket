@@ -35,7 +35,7 @@ import { facetAt } from './mesh-facets'
 import { type GlbInfo, isGlb, readGlbModel } from './glb-read'
 import { drawSection } from './section-draw'
 import { MeshBody, displayMesh, forgetPaint, hullOf, meshBody, meshCube, meshFromTriangles, composeBodies } from './mesh-body'
-import { type ThreeMF, type TriMesh, fetchKey, isZip, paintFilament, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
+import { type ThreeMF, type TriMesh, fetchKey, isZip, meshFormat, paintFilament, parseOBJ, parsePLY, parseSTL, pickObject, read3MF, update3MF, urlFile, urlFragment, write3MF, writeSTL } from './model-files'
 import { runCheck } from './kernel/checks'
 import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
@@ -58,7 +58,7 @@ import { type FeaSpec, feaWithImage } from './kernel/fea'
 import { type GameExportOptions, type GameExportResult, exportGame } from './kernel/game'
 import type { BeamSpec } from './strength'
 import { centerOf, directionOf, friendlyType, selectIndexed } from './kernel/selectors'
-import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isMesh, kernelMessage, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
+import { type Body, SOLID_STL_TRIANGLES, type Loaded, bboxOf, bodyBox, bodyVolume, boxGap, brepToMesh, countTopo, faceCount, importUrls, isDrawingUrl, isMesh, kernelMessage, r3, releaseTriangulation, round, safeDistance, simplifyRing, volumeOf } from './kernel/shapes'
 import type { BBox, BuildResult, CheckResult, EdgeInfo, FaceInfo, FeatureStatus, MeshData, ResolvedDecal, SketchFrame, SketchLines, SketchStatus, V3 } from './kernel/types'
 import { BOARD, PART_PREFIX } from './kernel/types'
 
@@ -123,7 +123,7 @@ export class Kernel {
       if (!stale(u)) continue
       if (!(e instanceof Error)) {
         if ('shape' in e) e.shape.delete()
-        else {
+        else if ('tri' in e) {
           if (e.solid && !(e.solid instanceof Error)) e.solid.delete()
           forgetPaint(e.mesh?.paintId)
           e.mesh?.delete()
@@ -157,6 +157,10 @@ export class Kernel {
     }
     this.importErrors.delete(is3MF ? fetchKey(url) : url)
     try {
+      if (isDrawingUrl(url)) {
+        this.imported.set(url, { text: new TextDecoder().decode(data) })
+        return
+      }
       if (is3MF) {
         if (!isZip(data)) throw new Error('it is not a 3MF file (a 3MF is a zip archive); upload the .3mf the slicer saved')
         this.threeMF.set(fetchKey(url), await read3MF(data))
@@ -173,10 +177,11 @@ export class Kernel {
         this.imported.set(url, { shape: (await R.importSTEP(new Blob([data]))) as Shape3D })
         return
       }
-      const tri = parseSTL(data)
+      const mf = meshFormat(url, data)
+      const tri = mf === 'obj' ? parseOBJ(data) : mf === 'ply' ? parsePLY(data) : parseSTL(data)
       const entry: Loaded = { tri }
       // A small STL also becomes a B-rep solid: faces to select, and it can be a board part model.
-      if (tri.triangles.length / 3 <= SOLID_STL_TRIANGLES) {
+      if (!mf && tri.triangles.length / 3 <= SOLID_STL_TRIANGLES) {
         try {
           entry.solid = (await R.importSTL(new Blob([data]))) as Shape3D
         } catch (e) {
@@ -222,6 +227,7 @@ export class Kernel {
     }
     if (s instanceof Error) throw s
     if ('shape' in s) return s.shape.clone() as Shape3D
+    if ('text' in s) throw new Error(`${what}: ${urlFile(url)} is a 2D drawing; use it as an outline: extrude with profile { kind: "${/\.dxf$/i.test(url) ? 'dxf' : 'svg'}", url }`)
     if (solidOnly) {
       if (s.solid instanceof Error) throw new Error(`${what}: OpenCascade cannot make a solid of this STL (${s.solid.message})`)
       if (!s.solid) throw new Error(`${what}: the model has ${s.tri.triangles.length / 3} triangles; a part model needs a STEP file or an STL with at most ${SOLID_STL_TRIANGLES} triangles`)
@@ -245,11 +251,24 @@ export class Kernel {
     return s.mesh.clone()
   }
 
+  /** The text of a downloaded SVG / DXF file (drawing profiles). */
+  drawingText(url: string, what: string): string {
+    const s = this.imported.get(url)
+    if (!s) throw new Error(`${what}: ${url} is not loaded yet; it is downloaded before the build (check the URL; or give the file content as text)`)
+    if (s instanceof Error) throw new Error(`${what}: ${s.message}; or give the file content as text instead of url`)
+    if (!('text' in s)) throw new Error(`${what}: ${url} is not an SVG or DXF file; use a .svg or .dxf URL`)
+    return s.text
+  }
+
   /** The GLB file an import feature read (textures, skeleton, animations), when it is one. */
   glbOf(url: string): { bytes: Uint8Array; info: Omit<GlbInfo, 'positions' | 'triangles'> } | undefined {
     const s = this.imported.get(url)
     return s && !(s instanceof Error) && 'tri' in s ? s.glb : undefined
   }
+
+  /** Reads drawing profile files (SVG / DXF) for profileDrawing; warnings of the feature being built go to drawingWarnings. */
+  /** @internal */
+  drawingFiles = { text: (url: string, what: string) => this.drawingText(url, what), warnings: undefined as string[] | undefined }
 
   private solved = new Map<string, { key: string; sketch: SolvedSketch; error?: string }>()
 
@@ -301,7 +320,7 @@ export class Kernel {
     }
     if (!f.profile) throw new Error('needs a sketch (name of a sketch) or a profile (rect, circle, slot, polygon)')
     if (!f.plane) throw new Error('a profile needs a plane: XY, XZ or YZ')
-    return { drawing: profileDrawing(f.profile, p, f.name), plane: f.plane, offset: num(f.offset, p, `${f.name}.offset`, 0) }
+    return { drawing: profileDrawing(f.profile, p, f.name, this.drawingFiles), plane: f.plane, offset: num(f.offset, p, `${f.name}.offset`, 0) }
   }
 
   /**
@@ -453,6 +472,7 @@ export class Kernel {
         if (keyError) warnings.push(keyError)
         shape = this.make(f, warnings)
         status = this.describe(f, shape, warnings)
+        if (this.featureInfo) status.info = this.featureInfo
         const placed = f.type === 'brick' ? this.bricks.get(f.name) : undefined
         if (placed && !(placed instanceof Error)) status.bbox = brickBox(placed)
         const ms = Date.now() - t0
@@ -844,8 +864,18 @@ export class Kernel {
     return this.cache.has(name)
   }
 
+  /** A line a feature leaves about what it did (decimate: triangles before/after), shown as status.info. */
+  /** @internal */
+  featureInfo: string | undefined
+
   private make(f: Feature, warnings: string[]): Body {
-    return makeFeature(this, f, warnings)
+    this.featureInfo = undefined
+    this.drawingFiles.warnings = warnings
+    try {
+      return makeFeature(this, f, warnings)
+    } finally {
+      this.drawingFiles.warnings = undefined
+    }
   }
 
   makeMesh(f: Feature, warnings: string[]): MeshBody {
@@ -1095,7 +1125,7 @@ export class Kernel {
       st.volume = round(s.volume(), 3)
       st.solids = s.solids()
       st.triangles = s.triangles
-      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && f.type !== 'fasteners' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
+      if (st.solids > 1 && f.type !== 'pattern' && f.type !== 'mirror' && f.type !== 'import' && f.type !== 'decimate' && f.type !== 'solids' && f.type !== 'instance' && f.type !== 'brick' && f.type !== 'brick_interface' && f.type !== 'fasteners' && !(f.type === 'boolean' && (f.separate || warnings.some((w) => w.includes('separate solids'))))) warnings.push(`the result has ${st.solids} separate solids`)
       if (st.volume <= 0) warnings.push('the result has no volume')
       if (warnings.length) st.warnings = warnings
       return st
@@ -1427,6 +1457,13 @@ export class Kernel {
     if (this.pairCache.size > 4000) this.pairCache.clear()
     this.pairCache.set(key, v)
     return v
+  }
+
+  /** The box of a built body (from its status; no copy). */
+  bodyBox(name: string): BBox {
+    const c = this.cache.get(name)
+    if (!c) throw new Error(`no feature "${name}"`)
+    return c.status.bbox ?? bodyBox(c.shape)
   }
 
   /** @internal */

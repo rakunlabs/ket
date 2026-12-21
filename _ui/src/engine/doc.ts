@@ -127,9 +127,32 @@ export type Profile = (
   | { kind: 'circle'; r: Expr; center?: Vec2E }
   | { kind: 'polygon'; points: Vec2E[] }
   | { kind: 'slot'; length: Expr; width: Expr; center?: Vec2E; angle?: Expr }
+  | DrawingProfile
 ) & {
   /** Offset the outline inwards by this many mm (negative grows it): walls, lips and clearances from one outline. */
   inset?: Expr
+}
+
+/**
+ * A 2D drawing file as the outline: closed paths of an SVG or closed
+ * chains of a DXF, holes by even-odd nesting (vector-files.ts). The file
+ * comes from url (downloaded before the build, like an import) or text.
+ */
+export interface DrawingProfile {
+  kind: 'svg' | 'dxf'
+  url?: string
+  /** The file content itself (small drawings), instead of url. */
+  text?: string
+  /** DXF: only entities on these layers. */
+  layer?: string | string[]
+  /** SVG: only the element with this id (a path or a group). */
+  id?: string
+  /** Extra factor after the file's units (SVG: viewBox/width, else 96 dpi px; DXF: $INSUNITS). */
+  scale?: Expr
+  /** Scale so the drawing is this wide (X), mm; replaces scale. */
+  fit?: Expr
+  /** Put the middle of the drawing's box here (plane coordinates); default: where the file has it. */
+  center?: Vec2E
 }
 
 /** One cross-section of a loft: a sketch, or a profile on a plane. */
@@ -292,6 +315,15 @@ export type Feature =
   | (FeatureBase & { type: 'transform'; target: string; align?: Align; mate?: Mate } & Transform)
   | (FeatureBase & { type: 'solids'; source: string; pick?: SolidPick })
   | (FeatureBase & { type: 'import'; url: string; scale?: Expr } & Transform)
+  | (FeatureBase & {
+      /** A lighter triangle mesh of target (a scan, a heavy STL, a B-rep tessellated): to a triangle budget or a tolerance. Consumes target. */
+      type: 'decimate'
+      target: string
+      /** At most this many triangles. */
+      max_triangles?: Expr
+      /** Largest deviation from the original surface, mm. */
+      tolerance?: Expr
+    })
   | (FeatureBase & {
       /** An organic shape: primitives smoothly blended (signed distance field), meshed into a closed mesh body. */
       type: 'blob'
@@ -608,6 +640,10 @@ export type Check =
   | ({ name: string; kind: 'fea'; note?: string } & import('./kernel/fea').FeaSpec)
   /** Every visible part is held (check_assembly): no floating bodies, no hole pointing into a part without a hole; ok when it finds no errors. */
   | { name: string; kind: 'assembly'; ignore?: string[]; ground?: string[]; tol?: number; strict?: boolean; note?: string }
+  /** The cut of target by a plane normal to axis at a coordinate has a number of closed loops (and an area) within limits. */
+  | { name: string; kind: 'section'; target: string; axis: 'X' | 'Y' | 'Z'; at: Expr; loops?: number; min_loops?: number; max_loops?: number; holes?: number; min_area?: Expr; max_area?: Expr; note?: string }
+  /** target stands on the plane z = at: its lowest point is there (within tol), its contact area ≥ min_area and its center of mass over the footprint. */
+  | { name: string; kind: 'grounded'; target: string; at?: Expr; tol?: number; min_area?: Expr; note?: string }
 
 export interface Doc {
   version: 1
@@ -1318,7 +1354,7 @@ export function dependsOn(f: Feature, doc?: Doc): string[] {
 }
 
 /** Features that keep their input where it is (the result is the input changed in place). */
-const KEEPS_PLACE = new Set<Feature['type']>(['fillet', 'chamfer', 'shell', 'hole', 'insert_boss', 'shaft_feature', 'draft', 'brick_interface', 'pattern', 'mirror'])
+const KEEPS_PLACE = new Set<Feature['type']>(['fillet', 'chamfer', 'shell', 'hole', 'insert_boss', 'shaft_feature', 'draft', 'brick_interface', 'pattern', 'mirror', 'decimate'])
 
 /**
  * The features that carry a body on after it is built, in order, as long as
@@ -1357,6 +1393,17 @@ export function holeStack(doc: Doc, first: string, before?: string): string[] {
   return out
 }
 
+/** The drawing profiles (SVG / DXF) a feature reads its outline from. */
+export function drawingProfilesOf(f: Feature): DrawingProfile[] {
+  const out: DrawingProfile[] = []
+  const add = (p: Profile | undefined) => {
+    if (p && (p.kind === 'svg' || p.kind === 'dxf')) out.push(p)
+  }
+  if (f.type === 'extrude' || f.type === 'revolve' || f.type === 'sweep') add(f.profile)
+  if (f.type === 'loft') for (const s of f.sections) add(s.profile)
+  return out
+}
+
 /** Features that consume other features; consumed bodies are not shown. */
 export function inputsOf(f: Feature): string[] {
   switch (f.type) {
@@ -1372,6 +1419,7 @@ export function inputsOf(f: Feature): string[] {
     case 'insert_boss':
     case 'shaft_feature':
     case 'draft':
+    case 'decimate':
       return [f.target]
     case 'brick_interface':
       return f.target ? [f.target] : []

@@ -38,6 +38,11 @@ func (t *Tools) openProjects(ctx context.Context) ([]*store.Project, error) {
 	return open, nil
 }
 
+// project resolves the project of a call: the project argument, else the
+// one this MCP session chose last (project, open_project, create_project),
+// else the only one open in a browser. With none, the agent is asked to
+// pick one itself: it may open any project, Ket's project list need not
+// show one.
 func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call Call) (*store.Project, error) {
 	if call.ProjectID != "" {
 		return t.store.GetProject(ctx, call.ProjectID)
@@ -48,7 +53,18 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 		_ = json.Unmarshal(raw, &ref)
 	}
 	if ref != "" {
-		return t.findProject(ctx, ref)
+		p, err := t.findProject(ctx, ref)
+		if err == nil {
+			t.setCurrent(call.Author, p.ID)
+		}
+		return p, err
+	}
+
+	if id := t.currentOf(call.Author); id != "" {
+		if p, err := t.findProject(ctx, id); err == nil {
+			return p, nil
+		}
+		t.setCurrent(call.Author, "")
 	}
 
 	open, err := t.openProjects(ctx)
@@ -57,9 +73,10 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 	}
 	switch len(open) {
 	case 1:
+		// Not remembered: the user may open another project next, and then the agent should ask.
 		return open[0], nil
 	case 0:
-		return nil, errors.New("no project is open in a browser; pass project (see list_projects) or call open_project")
+		return nil, t.pickProjectError(ctx)
 	default:
 		names := make([]string, 0, len(open))
 		for _, p := range open {
@@ -68,6 +85,28 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 		slices.Sort(names)
 		return nil, fmt.Errorf("several projects are open, pass project: one of %s", strings.Join(names, ", "))
 	}
+}
+
+// pickProjectError asks the agent to choose a project when none is open,
+// listing a few it can see so it does not need another call.
+func (t *Tools) pickProjectError(ctx context.Context) error {
+	const msg = "no project is chosen yet: call open_project (or pass project) with the one the user means, or create_project for a new one; the user does not need to open it in Ket, it opens in a tab by itself"
+	projects, err := t.visibleProjects(ctx)
+	if err != nil || len(projects) == 0 {
+		return errors.New(msg + " (there are no projects yet)")
+	}
+	slices.SortFunc(projects, func(a, b *store.Project) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	const show = 10
+	names := make([]string, 0, show)
+	for _, p := range projects[:min(show, len(projects))] {
+		names = append(names, fmt.Sprintf("%q (%s)", p.Name, p.ID))
+	}
+	more := ""
+	if len(projects) > show {
+		more = fmt.Sprintf(" and %d more (list_projects)", len(projects)-show)
+	}
+
+	return fmt.Errorf("%s. Projects, newest first: %s%s", msg, strings.Join(names, ", "), more)
 }
 
 // findProject resolves an id, or a name among the projects the caller may
@@ -103,7 +142,7 @@ func (t *Tools) subject(ctx context.Context) string {
 	return t.access.Subject(ctx)
 }
 
-func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage) (Result, error) {
+func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage, author string) (Result, error) {
 	var in struct {
 		Project  string `json:"project"`
 		Activate *bool  `json:"activate"`
@@ -123,14 +162,22 @@ func (t *Tools) openClose(ctx context.Context, name string, args json.RawMessage
 	}
 
 	if name == toolCloseProject {
+		if t.currentOf(author) == p.ID {
+			t.setCurrent(author, "")
+		}
 		if err := t.hub.CloseProject(ctx, t.subject(ctx), p.ID); err != nil {
 			return Result{}, err
 		}
 		return jsonResult(map[string]any{"ok": true, "project": p.Name, "note": "The tab is closed; the design is saved."})
 	}
 
+	t.setCurrent(author, p.ID)
 	was, err := t.hub.OpenProject(ctx, t.subject(ctx), p, in.Activate == nil || *in.Activate)
 	if err != nil {
+		if errors.Is(err, hub.ErrNoApp) {
+			// No Ket window: commands still go to this project and open it once a window is there.
+			return jsonResult(map[string]any{"ok": false, "id": p.ID, "project": p.Name, "note": "Ket is not open in the user's browser, so no tab was opened. Later calls without project go to this one; ask the user to open Ket (any page) so commands can run."})
+		}
 		return Result{}, err
 	}
 	note := "Opened in a new tab; commands can run on it now."
@@ -237,6 +284,7 @@ func (t *Tools) createProject(ctx context.Context, args json.RawMessage, call Ca
 		return Result{}, err
 	}
 	out := map[string]any{"id": p.ID, "name": p.Name}
+	t.setCurrent(call.Author, p.ID)
 	if _, err := t.hub.OpenProject(ctx, t.subject(ctx), p, in.Activate == nil || *in.Activate); err != nil {
 		out["note"] = "Created, but not opened: " + err.Error()
 	} else {

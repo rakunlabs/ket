@@ -76,6 +76,8 @@ type Tools struct {
 	// proposals maps an MCP session to the proposal branch it works on.
 	mu        sync.Mutex
 	proposals map[string]proposal
+	// current is the project each MCP session worked on last.
+	current map[string]current
 
 	// tickets are the upload links upload_asset hands out.
 	tickets *parts.Tickets
@@ -91,7 +93,7 @@ func (t *Tools) SetUploads(tickets *parts.Tickets, baseURL func(ctx context.Cont
 }
 
 func NewTools(cat *catalog.Catalog, h *hub.Hub, st *store.Store) *Tools {
-	return &Tools{cat: cat, hub: h, store: st, proposals: map[string]proposal{}}
+	return &Tools{cat: cat, hub: h, store: st, proposals: map[string]proposal{}, current: map[string]current{}}
 }
 
 // SetAccess turns on per-project permission checks (with accounts).
@@ -160,7 +162,7 @@ func (t *Tools) List(scope Scope) []Tool {
 			},
 			Tool{
 				Name:        toolOpenProject,
-				Description: "Open a project in a tab of the user's Ket window (several projects can be open side by side, one tab each). Commands need the project open in a browser; this waits until the tab is ready. Commands on a closed project open it in a background tab by themselves.",
+				Description: "Open a project in a tab of the user's Ket window (several projects can be open side by side, one tab each) and make it the project your later calls work on, so they need no project argument. Use it to pick the project the user means yourself; the user does not have to open it, also when Ket only shows its project list. Waits until the tab is ready. Commands on a closed project open it in a background tab by themselves.",
 				Schema:      json.RawMessage(`{"type":"object","properties":{"project":{"type":"string","description":"Project id or name."},"activate":{"type":"boolean","description":"Switch the user's window to the tab (default true). Use false to work in the background."}},"required":["project"]}`),
 				ReadOnly:    true,
 			},
@@ -212,7 +214,7 @@ func (t *Tools) List(scope Scope) []Tool {
 		Tool{
 			Name:        toolUploadAsset,
 			Description: t.uploadDescription(),
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step, .stp or .glb"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step, .stp, .glb, .obj, .ply, or .svg/.dxf for a drawing"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`), scope),
 		},
 		Tool{
 			Name:        toolUndo,
@@ -327,7 +329,7 @@ func (t *Tools) schema(raw json.RawMessage, scope Scope) json.RawMessage {
 	}
 	props[projectProp] = map[string]any{
 		"type":        "string",
-		"description": "Project id or name. Optional when exactly one project is open in a browser.",
+		"description": "Project id or name. Optional after you chose one (open_project, create_project or project on an earlier call) or when exactly one project is open in a browser.",
 	}
 	m["properties"] = props
 	delete(m, "$schema")
@@ -381,7 +383,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		}
 		return jsonResult(list)
 	case toolOpenProject, toolCloseProject:
-		return t.openClose(ctx, name, args)
+		return t.openClose(ctx, name, args, call.Author)
 	case toolReload:
 		return t.reload(ctx)
 	}

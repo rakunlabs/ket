@@ -38,6 +38,15 @@ func TestLooksLikeModel(t *testing.T) {
 		{[]byte("solid cube\nfacet normal"), true},
 		{[]byte("<html>not found</html>"), false},
 		{append(append(make([]byte, 80), 1, 0, 0, 0), make([]byte, 50)...), true},
+		{[]byte("# cube\nmtllib cube.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"), true},
+		{[]byte("ply\nformat ascii 1.0\nelement vertex 3\n"), true},
+		{[]byte("ply\r\nformat binary_little_endian 1.0\r\n"), true},
+		{[]byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/></svg>`), true},
+		{[]byte(`<!DOCTYPE html><html><body><svg></svg></body></html>`), false},
+		{[]byte("  0\r\nSECTION\r\n  2\r\nHEADER\r\n"), true},
+		{[]byte("999\ndxfrw\n  0\nSECTION\n"), true},
+		{[]byte("hello world\nthis is text\n"), false},
+		{[]byte("v 1 2 3\nrandom words here\n"), false},
 	} {
 		if got := looksLikeModel(c.in); got != c.want {
 			t.Errorf("looksLikeModel(%q) = %v", c.in[:min(len(c.in), 20)], got)
@@ -88,5 +97,21 @@ func TestGLBUpload(t *testing.T) {
 	}
 	if err := CheckUploadName("tree.gltf"); err == nil {
 		t.Fatal(".gltf (text, with side files) is not an upload format")
+	}
+}
+
+func TestDrawingAndMeshUploads(t *testing.T) {
+	for name, data := range map[string]string{
+		"logo.svg":  `<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"><rect width="10" height="10"/></svg>`,
+		"plate.dxf": "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n",
+		"scan.obj":  "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+		"scan.ply":  "ply\nformat ascii 1.0\nelement vertex 0\nend_header\n",
+	} {
+		if _, err := CheckUpload(name, []byte(data)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := CheckUpload("logo.svg", []byte("<html><body>404</body></html>")); err == nil {
+		t.Fatal("an error page named .svg is not a drawing")
 	}
 }

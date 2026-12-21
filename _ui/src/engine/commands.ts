@@ -329,7 +329,7 @@ featureCommand(
 featureCommand(
   'extrude',
   'extrude',
-  'Extrude a closed 2D outline into a solid. Either sketch (a constrained sketch, see the sketch command; holes inside the outline stay holes) or a quick profile on a plane (rect with optional corner r, circle, slot, polygon). XY extrudes along +Z from z=offset, XZ along +Y, YZ along +X; a negative distance goes the other way; symmetric centers it on the sketch plane.',
+  'Extrude a closed 2D outline into a solid. Either sketch (a constrained sketch, see the sketch command; holes inside the outline stay holes) or a quick profile on a plane (rect with optional corner r, circle, slot, polygon), or a 2D drawing file: profile { kind: "svg" | "dxf", url or text } turns a logo, a laser-cut outline or a gasket drawing into the outline (holes inside outlines stay holes; layer / id pick part of it; fit sets the width in mm). XY extrudes along +Z from z=offset, XZ along +Y, YZ along +X; a negative distance goes the other way; symmetric centers it on the sketch plane.',
   {
     sketch: z.string().optional().describe('Name of a sketch; its plane and offset are used'),
     plane: plane.optional().describe('With profile: sketch plane'),
@@ -343,6 +343,8 @@ featureCommand(
     { name: 'plate', sketch: 'plate_outline', distance: 'plate_t' },
     { name: 'lid', plane: 'XY', offset: 'case_h', profile: { kind: 'rect', w: 'case_w', h: 'case_d', r: 3 }, distance: 2 },
     { name: 'usb_hole', plane: 'YZ', offset: -40, profile: { kind: 'slot', length: 9.5, width: 3.5, center: [0, 6] }, distance: 10 },
+    { name: 'logo', plane: 'XY', offset: 'case_h', profile: { kind: 'svg', url: 'ket:asset/0b6e/logo.svg', fit: 30, center: [0, 0] }, distance: 0.6 },
+    { name: 'gasket', plane: 'XY', profile: { kind: 'dxf', url: 'ket:asset/7f21/gasket.dxf', layer: 'CUT' }, distance: 1.5 },
   ],
 )
 
@@ -734,15 +736,30 @@ featureCommand(
 featureCommand(
   'import',
   'import',
-  'Bring in a real 3D model as a solid body you can place, check (inside, no_overlap, min_distance) and cut with. STEP (vendor or library model: a switch, a keycap, a dev board) becomes a B-rep solid. STL, 3MF (a print model, a slicer project) and GLB (glTF binary from Blender, a game engine or a 3D generator) become a triangle-mesh body: boolean (union/cut/intersect with any body), transform, pattern, mirror, checks, measure and STL/3MF export work on it even at hundreds of thousands of triangles; fillet, chamfer, shell and face/edge selectors need B-rep bodies, so make cutting tools with box/extrude/sketch and cut them out of the mesh. url is an uploaded file ("ket:asset/<id>/<file>", from the Import model button in the UI; list them with list_assets) or https on an open model library: raw.githubusercontent.com (e.g. kiswitch/kiswitch for Cherry MX switches and Kailh hot-swap sockets, anhthang/dsa-keycap for keycaps, adafruit/Adafruit_CAD_Parts), gitlab.com (KiCad kicad-packages3D) or a vendor (files.seeedstudio.com). For a zip add #<file> to pick the model inside; for a 3MF with several objects add #<object id> or #<object name> (list_assets shows them). A GLB that is only placed keeps its textures, skeleton and animations through export_game; cut or combined, it has to be one closed solid. The model keeps its own origin and orientation (a 3MF object stays where the slicer placed it on the plate): measure it, then rotate (applied first) and translate it into place; scale converts units (0.0254 for inches... rarely needed).',
+  'Bring in a real 3D model as a solid body you can place, check (inside, no_overlap, min_distance) and cut with. STEP (vendor or library model: a switch, a keycap, a dev board) becomes a B-rep solid. STL, OBJ, PLY (scans, MeshLab, Blender), 3MF (a print model, a slicer project) and GLB (glTF binary from Blender, a game engine or a 3D generator) become a triangle-mesh body: boolean (union/cut/intersect with any body), transform, pattern, mirror, checks, measure and STL/3MF export work on it even at hundreds of thousands of triangles (decimate makes a heavy scan lighter before booleans); fillet, chamfer, shell and face/edge selectors need B-rep bodies, so make cutting tools with box/extrude/sketch and cut them out of the mesh. url is an uploaded file ("ket:asset/<id>/<file>", from the Import model button in the UI; list them with list_assets) or https on an open model library: raw.githubusercontent.com (e.g. kiswitch/kiswitch for Cherry MX switches and Kailh hot-swap sockets, anhthang/dsa-keycap for keycaps, adafruit/Adafruit_CAD_Parts), gitlab.com (KiCad kicad-packages3D) or a vendor (files.seeedstudio.com). For a zip add #<file> to pick the model inside; for a 3MF with several objects add #<object id> or #<object name> (list_assets shows them). A GLB that is only placed keeps its textures, skeleton and animations through export_game; cut or combined, it has to be one closed solid. The model keeps its own origin and orientation (a 3MF object stays where the slicer placed it on the plate): measure it, then rotate (applied first) and translate it into place; scale converts units (0.0254 for inches... rarely needed).',
   {
-    url: z.string().url().describe('ket:asset/<id>/<file> of an uploaded file, or https URL of a .step/.stp/.stl/.3mf/.glb file (or a zip with #file inside); #<object id or name> picks one object of a 3MF'),
+    url: z.string().url().describe('ket:asset/<id>/<file> of an uploaded file, or https URL of a .step/.stp/.stl/.obj/.ply/.3mf/.glb file (or a zip with #file inside); #<object id or name> picks one object of a 3MF. OBJ: v/f lines, polygons triangulated, objects and groups merged; PLY: ASCII or binary with vertex and face elements. A 2D drawing (.svg, .dxf) is not a model: use it as an extrude profile'),
     scale: expr.optional().describe('Uniform scale about the file origin (default 1)'),
     ...placement,
   },
   [
     { name: 'mx_switch', url: 'https://raw.githubusercontent.com/kiswitch/kiswitch/main/library/3dmodels/3d-library.3dshapes/SW_Cherry_MX_PCB.stp', translate: [0, 0, 5] },
     { name: 'xiao', url: 'https://files.seeedstudio.com/wiki/XIAO-BLE/seeed-studio-xiao-nrf52840-3d-model.zip#XIAO-nRF52840 v15.step', rotate: [90, 0, 0] },
+  ],
+)
+
+featureCommand(
+  'decimate',
+  'decimate',
+  'Make a lighter triangle mesh of a body: a 3D scan, a heavy STL/OBJ/PLY, or a B-rep body (tessellated), simplified to a triangle budget (max_triangles: the coarsest result within it) or to a tolerance in mm (the largest allowed deviation from the surface). The result is a new mesh body and the target is consumed. Use it before booleans, checks and exports on meshes with hundreds of thousands of triangles: they get much faster. Refuses results that lose the shape (too few triangles, volume off by more than half) and warns when the volume changes by more than 2%. The feature status info (get_document, get_feature) says triangles before → after, the tolerance used and the volume change.',
+  {
+    target: featureRef.describe('The body to simplify (consumed)'),
+    max_triangles: expr.optional().describe('Triangle budget, e.g. 20000 (a scan for booleans), 2000 (a preview)'),
+    tolerance: expr.optional().describe('Largest deviation from the original surface, mm (e.g. 0.05 for print fits, 0.2 for looks); with max_triangles, a warning says when the tolerance cannot meet the budget'),
+  },
+  [
+    { name: 'scan_light', target: 'scan', max_triangles: 20000 },
+    { name: 'bracket_mesh', target: 'bracket_stl', tolerance: 0.05 },
   ],
 )
 
@@ -1064,7 +1081,7 @@ define({
   group: 'checks',
   kind: 'mutate',
   description:
-    'Add or replace (by name) design checks: requirements that run_checks verifies after every change. Write the requirements first, then model, then run_checks. Kinds: expr (boolean over parameters), min_distance (clearance between two bodies), no_overlap, inside (inner fits in outer with margin), volume (min/max), overhang (surface steeper than angle from vertical for the print direction, which needs support) and min_wall (walls thinner than min, found by sampling: approximate). beam: a beam-theory strength check (fields as beam_check). fea: a voxel FEA strength check of one body (fields as the fea query; a few seconds per run).',
+    'Add or replace (by name) design checks: requirements that run_checks verifies after every change. Write the requirements first, then model, then run_checks. Kinds: expr (boolean over parameters), min_distance (clearance between two bodies), no_overlap, inside (inner fits in outer with margin), volume (min/max), overhang (surface steeper than angle from vertical for the print direction, which needs support) and min_wall (walls thinner than min, found by sampling: approximate). beam: a beam-theory strength check (fields as beam_check). fea: a voxel FEA strength check of one body (fields as the fea query; a few seconds per run). section: the cut of a body by a plane (axis, at) has the expected number of closed loops and area (a wall ring is 2 loops: outside and hole; a channel stays open; a cut part fell apart). grounded: a body stands on the build plate or a floor: its lowest point at z = at (default 0) within tol, its contact area there ≥ min_area and its center of mass over the footprint (it does not tip).',
   args: z.object({ checks: z.array(checkDef).min(1) }),
   examples: [
     {

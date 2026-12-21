@@ -103,6 +103,7 @@ const FIELDS: Partial<Record<Feature['type'], Spec[]>> = {
   gear: [['teeth', 'teeth', ''], ['module', 'module', 'mm'], ['width', 'width', 'mm'], ['length', 'length', 'mm'], ['bore', 'bore', 'mm'], ['rotation', 'rotation', '°']],
   cam: [['base_r', 'base radius', 'mm'], ['width', 'width', 'mm'], ['roller', 'roller radius', 'mm'], ['bore', 'bore', 'mm'], ['rotation', 'rotation', '°']],
   import: [['scale', 'scale', '']],
+  decimate: [['max_triangles', 'triangle budget', ''], ['tolerance', 'tolerance', 'mm']],
   brick_interface: [['depth', 'depth', 'mm'], ['clearance', 'clearance', 'mm']],
 }
 
@@ -159,7 +160,7 @@ export function historyOf(doc: Doc, body: string): Feature[] {
 }
 
 /** Features that keep their input where it was built (a pattern's and a kept mirror's first copy, a solids pick, too). */
-const IN_PLACE = new Set<Feature['type']>(['boolean', 'fillet', 'chamfer', 'shell', 'hole', 'insert_boss', 'shaft_feature', 'draft', 'brick_interface', 'pattern', 'solids'])
+const IN_PLACE = new Set<Feature['type']>(['boolean', 'fillet', 'chamfer', 'shell', 'hole', 'insert_boss', 'shaft_feature', 'draft', 'brick_interface', 'pattern', 'solids', 'decimate'])
 
 /**
  * How each feature in a body's history reaches the body: the move (rotation,
