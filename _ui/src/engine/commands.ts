@@ -755,7 +755,7 @@ featureCommand(
   {
     target: featureRef.describe('The body to simplify (consumed)'),
     max_triangles: expr.optional().describe('Triangle budget, e.g. 20000 (a scan for booleans), 2000 (a preview)'),
-    tolerance: expr.optional().describe('Largest deviation from the original surface, mm (e.g. 0.05 for print fits, 0.2 for looks); with max_triangles, a warning says when the tolerance cannot meet the budget'),
+    tolerance: expr.optional().describe('Largest deviation from the original surface, mm (e.g. 0.05 for print fits, 0.2 for looks); with max_triangles it is the limit: the mesh gets only as coarse as the budget needs and never coarser than this, and a warning gives the tolerance the budget would take'),
   },
   [
     { name: 'scan_light', target: 'scan', max_triangles: 20000 },

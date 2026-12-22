@@ -5,6 +5,7 @@ import type { Edge } from 'replicad'
 
 import type { Decal, DrawingProfile, Expr, Feature, Plane } from '../doc'
 import { type P2, type VLoop, readVector, vectorFormat } from '../vector-files'
+import { lettering } from '../fonts'
 import { urlFile } from '../model-files'
 import { num } from '../expr'
 import { type Loop, type SolvedSketch, loopInside } from '../sketch'
@@ -127,6 +128,7 @@ export function vectorDrawing(p: DrawingProfile, params: Map<string, number>, wh
       scale: p.scale !== undefined ? num(p.scale, params, `${w}.scale`) : undefined,
       fit: p.fit !== undefined ? num(p.fit, params, `${w}.fit`) : undefined,
       center: c,
+      lettering: p.letters ? lettering : undefined,
     },
     w,
   )

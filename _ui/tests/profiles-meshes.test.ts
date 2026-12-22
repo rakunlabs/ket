@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { applyOp, command, emptyDoc, parseArgs, type Doc } from '../src/engine'
 import { Kernel } from '../src/engine/kernel'
+import { lettering } from '../src/engine/fonts'
 import { readVector } from '../src/engine/vector-files'
 import { parseOBJ, parsePLY } from '../src/engine/model-files'
 import { booleanWhere } from '../src/engine/kernel/boolean-where'
@@ -214,7 +215,150 @@ f 4 1 5 8
   }, 60_000)
 })
 
+const svg = (attrs: string, body: string) => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}>${body}</svg>`
+const poly = (pts: number[][], layer = '0', extra: (string | number)[] = []) => ['0', 'LWPOLYLINE', '8', layer, ...extra.map(String), '90', String(pts.length), '70', '1', ...pts.flatMap(([x, y]) => ['10', String(x), '20', String(y)])]
+const square = (x: number, y: number, w: number, layer = '0', extra: (string | number)[] = []) => poly([[x, y], [x + w, y], [x + w, y + w], [x, y + w]], layer, extra)
+const withBlocks = (blocks: string[], entities: string[]) => ['0', 'SECTION', '2', 'BLOCKS', ...blocks, '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES', ...entities, '0', 'ENDSEC', '0', 'EOF'].join('\n')
+const block = (name: string, base: number[], entities: string[], flags = 0) => ['0', 'BLOCK', '8', '0', '2', name, '70', String(flags), '10', String(base[0]), '20', String(base[1]), ...entities, '0', 'ENDBLK', '8', '0']
+const insert = (name: string, g: Record<number, number>, layer = '0') => ['0', 'INSERT', '8', layer, '2', name, ...Object.entries(g).flatMap(([c, v]) => [c, String(v)])]
+const circle = (x: number, y: number, r: number) => ['0', 'CIRCLE', '8', '0', '10', String(x), '20', String(y), '40', String(r)]
+const boxOf = (b: [number, number][], want: number[], digits = 4) => b.flat().forEach((v, i) => expect(v, `box[${i}] of ${JSON.stringify(b)}`).toBeCloseTo(want[i], digits))
+
+describe('SVG page and styles', () => {
+  it('scales a viewBox evenly and places it by preserveAspectRatio', () => {
+    const at = (par: string) => readVector(svg(`width="100mm" height="50mm" viewBox="0 0 10 10" ${par}`, '<rect width="10" height="10"/>'), 'svg').box
+    boxOf(at(''), [25, 0, 75, 50])
+    boxOf(at('preserveAspectRatio="xMinYMid"'), [0, 0, 50, 50])
+    boxOf(at('preserveAspectRatio="xMaxYMax meet"'), [50, 0, 100, 50])
+    boxOf(at('preserveAspectRatio="none"'), [0, 0, 100, 50])
+    boxOf(at('preserveAspectRatio="xMidYMin slice"'), [0, -50, 100, 50])
+  })
+
+  it('reads units on shapes, a page without height, class styles and > in attributes', () => {
+    const mm = readVector(svg('width="40mm" height="20mm"', '<rect width="40mm" height="20mm"/><circle cx="10mm" cy="10mm" r="2mm"/>'), 'svg')
+    boxOf(mm.box, [0, 0, 40, 20])
+    expect(mm.loops.map((l) => l.depth)).toEqual([0, 1])
+    boxOf(readVector(svg('', '<rect y="10" width="96" height="96"/>'), 'svg').box, [0, 0, 25.4, 25.4])
+    const styled = readVector(svg('width="10mm" height="10mm" viewBox="0 0 10 10"', '<style>.a{fill:red} .b, .c{display:none}</style><rect aria-label="a > b" class="a" width="10" height="10"/><rect class="b" x="2" y="2" width="3" height="3"/>'), 'svg')
+    expect(styled.loops).toHaveLength(1)
+  })
+})
+
+describe('outline nesting', () => {
+  it('leaves out copies and paper space, and nests holes that touch the edge', () => {
+    const twice = readVector(dxf([...square(0, 0, 10), ...square(0, 0, 10), ...circle(5, 5, 2), ...circle(5, 5, 2)], 4), 'dxf')
+    expect(twice.loops.map((l) => l.depth)).toEqual([0, 1])
+    expect(twice.warnings.join(' ')).toMatch(/2 outlines are drawn twice/)
+    const paper = readVector(dxf([...square(0, 0, 10), ...square(-50, -50, 200, '0', [67, 1])], 4), 'dxf')
+    boxOf(paper.box, [0, 0, 10, 10])
+    expect(paper.warnings.join(' ')).toMatch(/1 paper space entity/)
+    const touching = readVector(dxf([...square(0, 0, 10), ...poly([[10, 5], [7, 7], [7, 3]])], 4), 'dxf')
+    expect(touching.loops.map((l) => l.depth)).toEqual([0, 1])
+    const bar = readVector(dxf([...square(0, 0, 10), ...poly([[-5, 4], [15, 4], [15, 6], [-5, 6]])], 4), 'dxf')
+    expect(bar.loops.map((l) => l.depth)).toEqual([0, 0])
+    expect(bar.warnings.join(' ')).toMatch(/cross each other/)
+  })
+
+  it('reads a circle saved as a rational spline', () => {
+    const w = Math.SQRT1_2
+    const c = [[5, 0, 1], [5, 5, w], [0, 5, 1], [-5, 5, w], [-5, 0, 1], [-5, -5, w], [0, -5, 1], [5, -5, w], [5, 0, 1]]
+    const spline = ['0', 'SPLINE', '8', '0', '70', '5', '71', '2', ...[0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].flatMap((k) => ['40', String(k)]), ...c.flatMap((p) => ['41', String(p[2])]), ...c.flatMap((p) => ['10', String(p[0]), '20', String(p[1])])]
+    const r = readVector(dxf(spline, 4), 'dxf')
+    expect(Math.abs(r.loops[0].area - Math.PI * 25)).toBeLessThan(0.2)
+  })
+})
+
+describe('DXF blocks', () => {
+  it('places inserts: base point, scale, rotation, arrays, mirroring and nesting', () => {
+    const blocks = [...block('PLATE', [5, 5], [...square(0, 0, 10), ...circle(5, 5, 2)]), ...block('PAIR', [0, 0], [...insert('plate', { 10: 0, 20: 0 }), ...insert('PLATE', { 10: 20, 20: 0 })])]
+    boxOf(readVector(withBlocks(blocks, insert('Plate', { 10: 100, 20: 0, 41: 2, 42: 2 })), 'dxf').box, [90, -10, 110, 10])
+    const rot = readVector(withBlocks(blocks, insert('PAIR', { 10: 0, 20: 0, 50: 90 })), 'dxf')
+    boxOf(rot.box, [-5, -5, 5, 25])
+    expect(rot.loops.map((l) => l.depth).sort()).toEqual([0, 0, 1, 1])
+    // 3 columns 15 apart, 2 rows 20 apart.
+    const grid = readVector(withBlocks(blocks, insert('PLATE', { 10: 5, 20: 5, 70: 3, 71: 2, 44: 15, 45: 20 })), 'dxf')
+    expect(grid.loops).toHaveLength(12)
+    boxOf(grid.box, [0, 0, 40, 30])
+    // Extrusion -Z: the insertion point is mirrored too.
+    boxOf(readVector(withBlocks(blocks, insert('PLATE', { 10: 20, 20: 0, 230: -1 })), 'dxf').box, [-25, -5, -15, 5])
+    // A circle scaled unevenly is an ellipse.
+    const oval = readVector(withBlocks(block('C', [0, 0], circle(0, 0, 5)), insert('C', { 10: 0, 20: 0, 41: 2, 42: 1 })), 'dxf')
+    boxOf(oval.box, [-10, -5, 10, 5], 1)
+    // The area is of the sampled outline, a little inside the curve.
+    expect(Math.abs(oval.loops[0].area - Math.PI * 50)).toBeLessThan(1.5)
+  })
+
+  it('joins block shapes with others, follows layers, and survives missing or recursive blocks', () => {
+    const half = block('HALF', [0, 0], [...line(0, 0, 10, 0, '0'), ...line(10, 0, 10, 10, '0'), ...line(3, 3, 4, 4, 'NOTES')])
+    const r = readVector(withBlocks(half, [...insert('HALF', { 10: 0, 20: 0 }, 'CUT'), ...line(10, 10, 0, 0)]), 'dxf', { layer: 'CUT' })
+    expect(r.loops[0].area).toBeCloseTo(50, 6)
+    const loop = block('SELF', [0, 0], [...square(0, 0, 4), ...insert('SELF', { 10: 1, 20: 1 })])
+    expect(readVector(withBlocks(loop, insert('SELF', { 10: 0, 20: 0 })), 'dxf').loops).toHaveLength(1)
+    expect(readVector(withBlocks([], [...square(0, 0, 4), ...insert('GONE', { 10: 0, 20: 0 })]), 'dxf').warnings.join(' ')).toMatch(/block "GONE" not in the file/)
+    const bomb = [...block('A0', [0, 0], square(0, 0, 1)), ...[1, 2, 3].flatMap((n) => block(`A${n}`, [0, 0], insert(`A${n - 1}`, { 10: 0, 20: 0, 70: 100, 44: 2 })))]
+    expect(() => readVector(withBlocks(bomb, insert('A3', { 10: 0, 20: 0 })), 'dxf')).toThrow(/more than 20000 blocks/)
+  })
+})
+
+describe('text in drawings', () => {
+  const page = (t: string) => svg('width="100mm" height="50mm" viewBox="0 0 100 50"', t)
+  it('leaves text out with a warning, or draws it with letters', () => {
+    const t = page('<rect width="100" height="50"/><text x="50" y="30" font-size="10" text-anchor="middle">H&#72;<tspan dy="12" x="50">I</tspan></text>')
+    const off = readVector(t, 'svg')
+    expect(off.loops).toHaveLength(1)
+    expect(off.warnings.join(' ')).toMatch(/1 text left out: letters: true/)
+    const on = readVector(t, 'svg', { lettering })
+    const letters = on.loops.filter((l) => l.depth === 1)
+    expect(letters).toHaveLength(3)
+    const xs = letters.slice(0, 2).flatMap((l) => [l.box[0][0], l.box[1][0]])
+    expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(50, 1)
+    // Baseline at y 30 of 50 from the top; the tspan 12 lower.
+    expect(letters[0].box[0][1]).toBeCloseTo(20, 3)
+    expect(letters[2].box[0][1]).toBeCloseTo(8, 3)
+    expect(readVector(page('<rect width="9" height="9"/><text y="20">A漢</text>'), 'svg', { lettering }).warnings.join(' ')).toMatch(/no "漢"/)
+  })
+
+  it('places DXF TEXT by height and alignment, and strips MTEXT formatting', () => {
+    const text = (g: (string | number)[]) => ['0', 'TEXT', '8', '0', ...g.map(String)]
+    const left = readVector(dxf(text([10, 5, 20, 7, 40, 10, 1, 'H']), 4), 'dxf', { lettering })
+    expect(left.box[0][1]).toBeCloseTo(7, 3)
+    expect(left.box[1][1] - left.box[0][1]).toBeCloseTo(10, 1)
+    const mid = readVector(dxf(text([10, 0, 20, 0, 40, 10, 72, 1, 73, 2, 11, 50, 21, 20, 50, 90, 1, 'H']), 4), 'dxf', { lettering })
+    expect((mid.box[0][0] + mid.box[1][0]) / 2).toBeCloseTo(50, 1)
+    expect((mid.box[0][1] + mid.box[1][1]) / 2).toBeCloseTo(20, 1)
+    const m = readVector(dxf(['0', 'MTEXT', '8', '0', '10', '0', '20', '0', '40', '3', '71', '1', '1', '{\\fArial|b0;\\H2x;HI}\\PH'], 4), 'dxf', { lettering })
+    expect(m.loops).toHaveLength(3)
+    expect(m.box[1][1]).toBeCloseTo(0, 1)
+    expect(m.box[0][1]).toBeCloseTo(-8, 1)
+  })
+
+  it('builds a plate with the letters cut out', () => {
+    const doc = run(emptyDoc(), 'extrude', { name: 'sign', plane: 'XY', profile: { kind: 'svg', text: page('<rect width="100" height="50"/><text x="10" y="35" font-size="30">OK8</text>'), letters: true }, distance: 2 })
+    const f = new Kernel().build(doc).features[0]
+    expect(f.ok, f.error).toBe(true)
+    expect(f.volume!).toBeLessThan(9900)
+    expect(f.volume!).toBeGreaterThan(8000)
+    // O leaves one island in its hole, 8 two.
+    expect(f.solids).toBe(4)
+  })
+})
+
 describe('decimate', () => {
+  it('takes the finer of tolerance and budget, and says what the budget would need', () => {
+    const base = run(emptyDoc(), 'blob', { name: 'ball', parts: [{ shape: 'sphere', at: [0, 0, 20], r: 20 }], resolution: 0.8 })
+    const k = new Kernel()
+    const light = (args: object) => k.build(run(base, 'decimate', { name: 'light', target: 'ball', ...args })).features[1]
+    const used = (f: { info?: string }) => Number(/tolerance ([\d.]+)/.exec(f.info!)![1])
+    const budget = light({ max_triangles: 2000 })
+    const both = light({ max_triangles: 2000, tolerance: 2 })
+    expect(both.triangles).toBe(budget.triangles)
+    expect(used(both)).toBeLessThan(2)
+    expect(both.warnings ?? []).toEqual([])
+    const tight = light({ max_triangles: 2000, tolerance: 0.001 })
+    expect(tight.triangles!).toBeGreaterThan(2000)
+    expect(tight.warnings!.join(' ')).toMatch(/the budget needs tolerance [\d.]+ mm/)
+  }, 60_000)
+
   it('simplifies a mesh to a budget, reports it and keeps the shape', () => {
     let doc = run(emptyDoc(), 'blob', { name: 'ball', parts: [{ shape: 'sphere', at: [0, 0, 20], r: 20 }], resolution: 0.8 })
     doc = run(doc, 'decimate', { name: 'ball_light', target: 'ball', max_triangles: 2000 })

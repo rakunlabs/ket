@@ -262,7 +262,8 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
 - **Drawings to solids**: SVG and DXF files as extrude / revolve / loft /
   sweep profiles (`profile: { kind: "svg" | "dxf" }`): paths, arcs,
   polylines with bulges and splines chained into closed outlines, holes by
-  even-odd nesting, units from the file.
+  even-odd nesting, DXF blocks, text as outlines (`letters`), units from
+  the file.
 - **Mechanical CAD**: sketches on faces, holes (counterbore, countersink,
   tapped), heat-set insert bosses, threads, draft, snap fits, assembly
   instances (one STEP product per body), parameter configurations, and

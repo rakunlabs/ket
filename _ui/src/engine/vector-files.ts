@@ -21,6 +21,18 @@ export interface VectorOptions {
   fit?: number
   /** Move the drawing so its box center is here. */
   center?: P2
+  /** Draws the file's text as outlines; without it text is left out with a warning. */
+  lettering?: Lettering
+}
+
+/** Text as outlines: cap height 1, Y up, starting at 0, 0 on the baseline. */
+export type Lettering = (text: string) => {
+  loops: VLoop[]
+  advance: number
+  /** Cap height as a fraction of the font size. */
+  capHeight: number
+  /** Characters the font does not have. */
+  missing: string[]
 }
 
 export interface VectorRead {
@@ -64,7 +76,7 @@ export function readVector(text: string, format: VectorFormat, opts: VectorOptio
     }
     warnings.push(`${msg}: they are left out`)
   }
-  if (!loops.length) throw new Error(`${what}: the ${kind} has no closed outline${raw.seen ? '' : ' (no shapes it can read)'}${format === 'dxf' ? '; it reads LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, POLYLINE and SPLINE in ENTITIES' : '; it reads path, rect, circle, ellipse, polygon and polyline'}`)
+  if (!loops.length) throw new Error(`${what}: the ${kind} has no closed outline${raw.seen ? '' : ' (no shapes it can read)'}${format === 'dxf' ? '; it reads LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, POLYLINE and SPLINE, also in blocks' : '; it reads path, rect, circle, ellipse, polygon and polyline'}${raw.warnings.length ? `. ${raw.warnings.join('. ')}` : ''}`)
 
   // Units, fit and placement apply to every point.
   let pts = loops.map((l) => ({ l, poly: polyOf(l) }))
@@ -88,26 +100,39 @@ export function readVector(text: string, format: VectorFormat, opts: VectorOptio
   pts = placed.map((l) => ({ l, poly: polyOf(l) }))
   const box: [P2, P2] = [map(lo), map(hi)]
 
-  // Even-odd nesting: how many other loops hold a point of this one.
+  // Even-odd nesting: how many other loops hold this one.
   const info = pts.map(({ l, poly }) => ({ loop: l, poly, area: Math.abs(polyArea(poly)), box: polyBox(poly) }))
-  const kept = info.filter((x) => x.area >= 1e-6)
-  const tiny = info.length - kept.length
+  const solid = info.filter((x) => x.area >= 1e-6)
+  const tiny = info.length - solid.length
   if (tiny) warnings.push(`${tiny} closed outline${tiny === 1 ? ' has' : 's have'} no area and ${tiny === 1 ? 'is' : 'are'} left out`)
+  // The same outline drawn twice (a common DXF fault) would be a hole in itself.
+  const kept: typeof solid = []
+  for (const x of solid) if (!kept.some((o) => sameOutline(o, x))) kept.push(x)
+  const twice = solid.length - kept.length
+  if (twice) warnings.push(`${twice} outline${twice === 1 ? ' is' : 's are'} drawn twice; the copy is left out`)
+  let crossing = 0
   const out = kept.map((x, i) => {
-    const probe = x.poly[0]
+    const probe = interiorPoint(x.poly, x.box)
+    const reach = Math.hypot(Math.max(probe[0] - x.box[0][0], x.box[1][0] - probe[0]), Math.max(probe[1] - x.box[0][1], x.box[1][1] - probe[1]))
     let depth = 0
     let parent: number | undefined
     for (let j = 0; j < kept.length; j++) {
       if (j === i) continue
       const o = kept[j]
-      if (o.area <= x.area) continue
-      if (probe[0] < o.box[0][0] || probe[0] > o.box[1][0] || probe[1] < o.box[0][1] || probe[1] > o.box[1][1]) continue
+      if (o.area < x.area || (o.area === x.area && j > i)) continue
+      if (x.box[0][0] > o.box[1][0] || x.box[1][0] < o.box[0][0] || x.box[0][1] > o.box[1][1] || x.box[1][1] < o.box[0][1]) continue
+      // Only an outline whose edge comes near this one can cross it.
+      if (edgeDistance(probe, o.poly) <= reach && crosses(x.poly, o.poly, o.box)) {
+        crossing++
+        continue
+      }
       if (!inside(probe, o.poly)) continue
       depth++
       if (parent === undefined || o.area < kept[parent].area) parent = j
     }
     return { loop: x.loop, depth, area: x.area, box: x.box, parent }
   })
+  if (crossing) warnings.push(`${crossing} pair${crossing === 1 ? '' : 's'} of outlines cross each other: they are joined, not cut out of each other; to cut one, extrude it on its own (${format === 'dxf' ? 'layer' : 'id'}) and use boolean`)
   return { loops: out, box, units: raw.units, warnings }
 }
 
@@ -212,6 +237,109 @@ function inside(q: P2, poly: P2[]): boolean {
     if (yi > q[1] !== yj > q[1] && q[0] < ((xj - xi) * (q[1] - yi)) / (yj - yi) + xi) c = !c
   }
   return c
+}
+
+type Outline = { poly: P2[]; area: number; box: [P2, P2] }
+
+function sameOutline(a: Outline, b: Outline): boolean {
+  if (Math.abs(a.area - b.area) > 1e-3 * a.area) return false
+  const tol = 1e-4 * Math.max(a.box[1][0] - a.box[0][0], a.box[1][1] - a.box[0][1])
+  for (const i of [0, 1]) for (const k of [0, 1]) if (Math.abs(a.box[i][k] - b.box[i][k]) > tol) return false
+  // Sampled curves of the two may start elsewhere: allow the sag between samples.
+  return b.poly.every((p) => edgeDistance(p, a.poly) <= 40 * tol)
+}
+
+/** A point well inside the outline: a vertex may lie on a neighbour's edge. */
+function interiorPoint(poly: P2[], box: [P2, P2]): P2 {
+  let best: P2 = poly[0]
+  let wide = 0
+  for (const f of [0.5, 0.31, 0.73, 0.137, 0.891]) {
+    const y = box[0][1] + (box[1][1] - box[0][1]) * f
+    const xs: number[] = []
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i]
+      const [xj, yj] = poly[j]
+      if (yi > y !== yj > y) xs.push(((xj - xi) * (y - yi)) / (yj - yi) + xi)
+    }
+    xs.sort((a, b) => a - b)
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] - xs[i] > wide) {
+        wide = xs[i + 1] - xs[i]
+        best = [(xs[i] + xs[i + 1]) / 2, y]
+      }
+    }
+  }
+  return best
+}
+
+function edgeDistance(q: P2, poly: P2[]): number {
+  let d = Infinity
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j]
+    const u: P2 = [poly[i][0] - a[0], poly[i][1] - a[1]]
+    const L = u[0] * u[0] + u[1] * u[1]
+    const t = L ? Math.max(0, Math.min(1, ((q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1]) / L)) : 0
+    const x = q[0] - a[0] - u[0] * t
+    const y = q[1] - a[1] - u[1] * t
+    d = Math.min(d, x * x + y * y)
+  }
+  return Math.sqrt(d)
+}
+
+/** Whether a lies partly inside and partly outside b (touching does not count). */
+function crosses(a: P2[], b: P2[], box: [P2, P2]): boolean {
+  const tol = 2e-3 * Math.max(box[1][0] - box[0][0], box[1][1] - box[0][1])
+  let isIn = false
+  let isOut = false
+  // Middles of long edges too: a bar across a plate has all its corners outside.
+  for (let i = 0; i < a.length; i++) {
+    const n = a[(i + 1) % a.length]
+    for (const f of [0, 0.25, 0.5, 0.75]) {
+      const q: P2 = [a[i][0] + (n[0] - a[i][0]) * f, a[i][1] + (n[1] - a[i][1]) * f]
+      const side = inside(q, b)
+      if (side ? isIn : isOut) continue
+      if (edgeDistance(q, b) <= tol) continue
+      if (side) isIn = true
+      else isOut = true
+      if (isIn && isOut) return true
+    }
+  }
+  return false
+}
+
+/** An outline through any affine map: circles and arcs stay so when it keeps shapes, else they become curves. */
+function transformSegs(segs: Seg[], m: M): Seg[] {
+  const f = (p: P2) => apply(m, p)
+  if (keepsShape(m)) return segs.map((s) => mapSeg(s, f))
+  return segs.flatMap((s) => (s.kind === 'arc' ? arcCubics(s) : [s])).map((s) => mapSeg(s, f))
+}
+
+function transformLoop(l: VLoop, m: M): VLoop {
+  if (l.kind === 'path') return { kind: 'path', segs: transformSegs(l.segs, m) }
+  if (keepsShape(m)) return { kind: 'circle', c: apply(m, l.c), r: l.r * Math.hypot(m[0], m[1]) }
+  const at = (dx: number, dy: number): P2 => [l.c[0] + dx * l.r, l.c[1] + dy * l.r]
+  const h = Math.SQRT1_2
+  return { kind: 'path', segs: closeUp(transformSegs([{ kind: 'arc', a: at(1, 0), m: at(0, 1), b: at(-1, 0) }, { kind: 'arc', a: at(-1, 0), m: at(-h, -h), b: at(1, 0) }], m)) }
+}
+
+const keepsShape = (m: M) => {
+  const x = Math.hypot(m[0], m[1])
+  const y = Math.hypot(m[2], m[3])
+  return Math.abs(x - y) <= 1e-9 * x && Math.abs(m[0] * m[2] + m[1] * m[3]) <= 1e-9 * x * y
+}
+
+function arcCubics(s: Extract<Seg, { kind: 'arc' }>): Seg[] {
+  const c = circleThrough(s.a, s.m, s.b)
+  if (!c) return [{ kind: 'line', a: s.a, b: s.b }]
+  const ang = (p: P2) => Math.atan2(p[1] - c.c[1], p[0] - c.c[0])
+  const ccw = norm(ang(s.m) - ang(s.a)) < norm(ang(s.b) - ang(s.a))
+  const turn = ccw ? norm(ang(s.b) - ang(s.a)) : norm(ang(s.a) - ang(s.b))
+  let a = s.a
+  return arcToCubics(s.a, c.r, c.r, 0, turn > Math.PI, ccw, s.b).map(([c1, c2, b]) => {
+    const seg: Seg = { kind: 'cubic', a, c1, c2, b }
+    a = b
+    return seg
+  })
 }
 
 /** Joins loose segments end to end into closed loops (ends within tol). */
@@ -354,8 +482,47 @@ function attrs(s: string): Record<string, string> {
   const out: Record<string, string> = {}
   const re = /([A-Za-z_:][\w:.-]*)\s*=\s*("([^"]*)"|'([^']*)')/g
   for (let m = re.exec(s); m; m = re.exec(s)) out[m[1]] = m[3] ?? m[4] ?? ''
-  // style="display:none" hides an element; other style properties do not change the outline.
   return out
+}
+
+/** One property of an element: its style (and its classes' rules) before the attribute. */
+function styleOf(a: Record<string, string>, name: string, classes: Map<string, string>): string | undefined {
+  const css = `${(a.class ?? '').split(/\s+/).map((c) => classes.get(c) ?? '').join(';')};${a.style ?? ''}`
+  let v: string | undefined
+  for (const d of css.split(';')) {
+    const i = d.indexOf(':')
+    if (i > 0 && d.slice(0, i).trim() === name) v = d.slice(i + 1).trim()
+  }
+  return v ?? a[name]
+}
+
+/** Rules of plain class selectors in <style> (Illustrator writes its styles there). */
+function classRules(text: string): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const st of text.matchAll(/<style[^>]*>([\s\S]*?)<\/style\s*>/gi))
+    for (const r of st[1].replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g))
+      for (const sel of r[1].split(',')) {
+        const c = /^\s*\.([\w-]+)\s*$/.exec(sel)?.[1]
+        if (c) out.set(c, `${out.get(c) ?? ''};${r[2]}`)
+      }
+  return out
+}
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+const unescapeXML = (s: string) =>
+  s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (all, e: string) => {
+    if (e[0] !== '#') return ENTITIES[e] ?? all
+    const code = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : Number(e.slice(1))
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all
+  })
+
+/** The viewBox on the page: scaled evenly and placed by preserveAspectRatio (default xMidYMid meet). */
+function fitViewBox(par: string | undefined, sx: number, sy: number, w: number, h: number): { sx: number; sy: number; tx: number; ty: number } {
+  if (/^\s*none\b/.test(par ?? '')) return { sx, sy, tx: 0, ty: 0 }
+  const s = /\bslice\b/.test(par ?? '') ? Math.max(sx, sy) : Math.min(sx, sy)
+  const al = /x(Min|Mid|Max)Y(Min|Mid|Max)/.exec(par ?? '')
+  const f = (k: string | undefined) => (k === 'Min' ? 0 : k === 'Max' ? 1 : 0.5)
+  return { sx: s, sy: s, tx: (w * sx - w * s) * f(al?.[1]), ty: (h * sy - h * s) * f(al?.[2]) }
 }
 
 const SKIP = new Set(['defs', 'clippath', 'mask', 'symbol', 'marker', 'pattern', 'style', 'script', 'title', 'desc', 'metadata', 'text', 'lineargradient', 'radialgradient', 'filter'])
@@ -364,7 +531,12 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
   const warnings: string[] = []
   const loops: VLoop[] = []
   const open: Seg[] = []
-  const stack: { m: M; skip: boolean; take: boolean; tag: string }[] = []
+  const stack: { m: M; skip: boolean; take: boolean; tag: string; size: number; anchor: string }[] = []
+  const classes = classRules(text.replace(/<!--[\s\S]*?-->/g, ''))
+  // Without a height the page has no bottom edge: the drawing's own is used.
+  let noBottom = false
+  let texts = 0
+  const missing = new Set<string>()
   let m0: M | undefined
   let units = ''
   let mm = 1
@@ -372,7 +544,7 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
   let found = opts.id === undefined
   const ignored = new Map<string, number>()
   const body = text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
-  const re = /<\s*(\/?)\s*([A-Za-z_][\w:.-]*)([^>]*?)(\/?)\s*>/g
+  const re = /<\s*(\/?)\s*([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)\s*>/g
   for (let t = re.exec(body); t; t = re.exec(body)) {
     const closing = !!t[1]
     const tag = t[2].replace(/^.*:/, '').toLowerCase()
@@ -383,7 +555,7 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
     const a = attrs(t[3])
     const selfClose = !!t[4]
     const parent = stack[stack.length - 1]
-    const hidden = /display\s*:\s*none/.test(a.style ?? '') || a.display === 'none'
+    const hidden = styleOf(a, 'display', classes) === 'none'
     let m = parent?.m ?? ID
     if (tag === 'svg' && !m0) {
       // Units: the viewBox maps to width × height; without width, user units are px (96 per inch).
@@ -395,18 +567,23 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
       let sy = pxmm
       let ox = 0
       let oy = 0
+      let tx = 0
+      let ty = 0
       let H = h
       if (vb && vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
         if (w !== undefined) sx = (w / vb[2]) * pxmm
         if (h !== undefined) sy = (h / vb[3]) * pxmm
         else if (w !== undefined) sy = sx
         if (w === undefined && h !== undefined) sx = sy
+        const hmm = vb[3] * sy
+        if (w !== undefined && h !== undefined) ({ sx, sy, tx, ty } = fitViewBox(a.preserveAspectRatio, sx, sy, vb[2], vb[3]))
         ox = vb[0]
         oy = vb[1]
-        H = vb[3]
+        H = hmm / sy
       }
       // Flip Y so the drawing reads upright, with the page's bottom-left corner at 0, 0.
-      m0 = [sx, 0, 0, -sy, -ox * sx, ((H ?? 0) + oy) * sy]
+      m0 = [sx, 0, 0, -sy, tx - ox * sx, ((H ?? 0) + oy) * sy - ty]
+      noBottom = H === undefined
       mm = 1
       units = /mm\s*$/i.test(a.width ?? '') ? 'mm (width/viewBox)' : w !== undefined && vb ? 'width/viewBox' : 'px at 96 dpi'
       m = m0
@@ -415,10 +592,20 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
     const skip = (parent?.skip ?? false) || SKIP.has(tag) || hidden
     const take = (parent?.take ?? opts.id === undefined) || (opts.id !== undefined && a.id === opts.id)
     if (opts.id !== undefined && a.id === opts.id) found = true
-    if (!selfClose) stack.push({ m, skip, take, tag })
+    const size = fontSize(styleOf(a, 'font-size', classes), parent?.size ?? 16)
+    const anchor = styleOf(a, 'text-anchor', classes) ?? parent?.anchor ?? 'start'
+    if (!selfClose) stack.push({ m, skip, take, tag, size, anchor })
+    if (tag === 'text' && !selfClose && take && !hidden && !parent?.skip) {
+      const end = body.slice(re.lastIndex).search(/<\s*\/\s*(?:[\w.-]+:)?text\s*>/i)
+      const inner = body.slice(re.lastIndex, end < 0 ? undefined : re.lastIndex + end)
+      if (!inner.replace(/<[^>]*>/g, '').trim()) continue
+      texts++
+      if (opts.lettering && svgText(inner, a, m, size, anchor, classes, opts.lettering, loops, missing)) seen = true
+      continue
+    }
     if (skip || !take) continue
     const before = loops.length + open.length
-    const L = (k: string) => Number(a[k] ?? 0) || 0
+    const L = (k: string) => svgLength(a[k]) ?? 0
     switch (tag) {
       case 'path':
         if (a.d) pathData(a.d, m, loops, open, warnings)
@@ -471,7 +658,80 @@ function readSVG(text: string, opts: VectorOptions, what: string): Raw {
   if (!found) throw new Error(`${what}: no element with id "${opts.id}" in the SVG; give the id of a path or group (open the file in a text editor or Inkscape's XML editor to see the ids)`)
   if (!m0) throw new Error(`${what}: it is not an SVG file (no <svg> element)`)
   for (const [tag, n] of ignored) warnings.push(`${n} <${tag}> element${n === 1 ? '' : 's'} left out (${tag === 'use' ? 'unlink clones in Inkscape: Edit → Clone → Unlink' : 'raster images have no outline; trace them to paths'})`)
+  if (texts) warnings.push(textWarning(texts, !!opts.lettering, missing, 'convert it to paths (Inkscape: Path → Object to Path)'))
+  if (noBottom && loops.length) {
+    let y = Infinity
+    for (const l of loops) for (const q of polyOf(l)) y = Math.min(y, q[1])
+    const up: M = [1, 0, 0, 1, 0, -y]
+    return { loops: loops.map((l) => transformLoop(l, up)), open: transformSegs(open, up), mm, units, tol: 1e-3, seen, warnings }
+  }
   return { loops, open, mm, units, tol: 1e-3, seen, warnings }
+}
+
+function textWarning(n: number, drawn: boolean, missing: Set<string>, fix: string): string {
+  const what = `${n} text${n === 1 ? '' : 's'}`
+  if (!drawn) return `${what} left out: letters: true draws text as outlines in Ket's font; to keep the original font, ${fix}`
+  return `${what} drawn in Ket's font (IBM Plex Mono), so widths differ from the original; to keep its font, ${fix}${missing.size ? `. The font has no ${[...missing].map((c) => `"${c}"`).join(', ')}: left out` : ''}`
+}
+
+function fontSize(v: string | undefined, parent: number): number {
+  const rel = /^\s*([\d.]+)\s*(em|%)\s*$/.exec(v ?? '')
+  if (rel) return parent * Number(rel[1]) * (rel[2] === '%' ? 0.01 : 1)
+  return svgLength(v) ?? parent
+}
+
+/** The outlines of a <text> element: its own characters and its tspans, each line placed by text-anchor. */
+function svgText(inner: string, a: Record<string, string>, m: M, size: number, anchor: string, classes: Map<string, string>, lettering: Lettering, loops: VLoop[], missing: Set<string>): boolean {
+  type Style = { size: number; anchor: string }
+  const first = (v: string | undefined) => svgLength(v?.trim().split(/[\s,]+/)[0])
+  const shift = (v: string | undefined, em: number) => {
+    const rel = /^\s*([+-]?[\d.]+)em\s*$/.exec(v ?? '')
+    return rel ? Number(rel[1]) * em : (first(v) ?? 0)
+  }
+  const lines: { x: number; y: number; anchor: string; parts: { t: ReturnType<Lettering>; s: number; dx: number; y: number }[] }[] = []
+  const stack: Style[] = [{ size, anchor }]
+  let y = (first(a.y) ?? 0) + shift(a.dy, size)
+  let dx = 0
+  let space = true
+  const start = (x: number, anc: string) => lines.push({ x, y, anchor: anc, parts: [] })
+  start((first(a.x) ?? 0) + shift(a.dx, size), anchor)
+  for (const t of inner.matchAll(/<\s*(\/?)\s*([\w:.-]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)\s*>|([^<]+)/g)) {
+    if (t[5] !== undefined) {
+      let str = unescapeXML(t[5].replace(/\s+/g, ' '))
+      if (space) str = str.replace(/^ /, '')
+      if (!str) continue
+      space = str.endsWith(' ')
+      const st = stack[stack.length - 1]
+      const g = lettering(str)
+      for (const c of g.missing) missing.add(c)
+      lines[lines.length - 1].parts.push({ t: g, s: st.size * g.capHeight, dx, y })
+      dx = 0
+    } else if (t[1]) {
+      if (stack.length > 1) stack.pop()
+    } else {
+      const b = attrs(t[3])
+      const up = stack[stack.length - 1]
+      const st = { size: fontSize(styleOf(b, 'font-size', classes), up.size), anchor: styleOf(b, 'text-anchor', classes) ?? up.anchor }
+      if (!t[4]) stack.push(st)
+      const x = first(b.x)
+      y = (first(b.y) ?? y) + shift(b.dy, st.size)
+      if (x !== undefined) {
+        start(x + shift(b.dx, st.size), st.anchor)
+        space = true
+      } else dx += shift(b.dx, st.size)
+    }
+  }
+  const before = loops.length
+  for (const l of lines) {
+    const width = l.parts.reduce((w, q) => w + q.dx + q.t.advance * q.s, 0)
+    let x = l.x - (l.anchor === 'middle' ? width / 2 : l.anchor === 'end' ? width : 0)
+    for (const q of l.parts) {
+      x += q.dx
+      for (const loop of q.t.loops) loops.push(transformLoop(loop, mul(m, [q.s, 0, 0, -q.s, x, q.y])))
+      x += q.t.advance * q.s
+    }
+  }
+  return loops.length > before
 }
 
 /** SVG path data (M L H V C S Q T A Z, absolute and relative) into loops (closed subpaths) and open segments. */
@@ -702,41 +962,92 @@ function readDXF(text: string, opts: VectorOptions, what: string): Raw {
       break
     }
   }
-  // The ENTITIES section, split into entities at each group 0.
   const start = pairs.findIndex((p, i) => p[0] === 2 && p[1] === 'ENTITIES' && pairs[i - 1]?.[0] === 0)
   if (start < 0) throw new Error(`${what}: the DXF has no ENTITIES section`)
-  const ents: { type: string; g: [number, string][] }[] = []
-  for (let i = start + 1; i < pairs.length; i++) {
-    const [c, v] = pairs[i]
-    if (c === 0) {
-      if (v === 'ENDSEC') break
-      ents.push({ type: v, g: [] })
-    } else ents[ents.length - 1]?.g.push([c, v])
-  }
+  const all = section(pairs, start)
+  // Paper space (group 67) holds title blocks and sheet frames, not the part.
+  const model = all.filter((x) => !x.g.some((p) => p[0] === 67 && Number(p[1]) === 1))
+  const ents = model.length ? model : all
+  const sheet = all.length - ents.length
+  if (sheet) warnings.push(`${sheet} paper space entit${sheet === 1 ? 'y is' : 'ies are'} left out (sheet frame, title block)`)
+  const blocks = readBlocks(pairs)
   const layers = opts.layer === undefined ? undefined : new Set(Array.isArray(opts.layer) ? opts.layer : [opts.layer])
   const allLayers = new Set<string>()
   const loops: VLoop[] = []
   const open: Seg[] = []
   const ignored = new Map<string, number>()
+  const skip = (t: string) => ignored.set(t, (ignored.get(t) ?? 0) + 1)
+  const noBlock = new Set<string>()
+  const missing = new Set<string>()
+  let texts = 0
+  let placed = 0
   let seen = false
-  const get = (g: [number, string][], code: number, fb = 0) => {
-    const x = g.find((p) => p[0] === code)
-    return x ? Number(x[1]) : fb
+  drawEntities(ents, ID, undefined, [])
+  if (layers && !seen) throw new Error(`${what}: no shapes on layer ${[...layers].join(', ')}; the DXF has layers ${[...allLayers].join(', ') || '(none)'}`)
+  const left = [...ignored].filter(([t]) => !['POINT', 'ATTDEF', 'VIEWPORT'].includes(t))
+  if (left.length) warnings.push(`left out ${left.map(([t, n]) => `${n} ${t}`).join(', ')}`)
+  if (noBlock.size) warnings.push(`block${noBlock.size === 1 ? '' : 's'} ${[...noBlock].join(', ')} not in the file (an external reference: bind it in the CAD program)`)
+  if (texts) warnings.push(textWarning(texts, !!opts.lettering, missing, 'convert it to outlines in the CAD program (TXTEXP)'))
+  if (!layers && allLayers.size > 1) warnings.push(`read every layer (${[...allLayers].join(', ')}); give layer to take only the outline`)
+  // Ends that miss by a little are joined: 1 µm in file units, or 1e-6 of the drawing.
+  return { loops, open, mm, units, tol: Math.max(1e-6, 1e-3 / mm), seen, warnings }
+
+  /** Draws entities through m: the drawing itself, or a block where an INSERT places it (on its layer for layer 0). */
+  function drawEntities(ents: Entity[], m: M, insertLayer: string | undefined, inside: string[]) {
+    const out = { loops: [] as VLoop[], open: [] as Seg[] }
+    for (let e = 0; e < ents.length; e++) {
+      const own = ents[e].g.find((p) => p[0] === 8)?.[1] ?? '0'
+      const layer = own === '0' && insertLayer !== undefined ? insertLayer : own
+      if (ents[e].type === 'INSERT') {
+        insert(ents[e].g, m, layer, inside)
+        continue
+      }
+      if (ents[e].type !== 'VERTEX' && ents[e].type !== 'SEQEND') allLayers.add(layer)
+      e = drawEntity(ents, e, !layers || layers.has(layer), out)
+    }
+    if (out.loops.length + out.open.length) seen = true
+    for (const l of out.loops) loops.push(transformLoop(l, m))
+    for (const s of transformSegs(out.open, m)) open.push(s)
   }
-  for (let e = 0; e < ents.length; e++) {
+
+  function insert(g: [number, string][], m: M, layer: string, inside: string[]) {
+    const name = g.find((p) => p[0] === 2)?.[1] ?? ''
+    const key = name.toLowerCase()
+    const b = blocks.get(key)
+    if (!b) {
+      noBlock.add(`"${name}"`)
+      return
+    }
+    // A block cannot hold itself; a broken file could.
+    if (inside.includes(key)) return
+    const a = (get(g, 50) * Math.PI) / 180
+    const cols = Math.max(1, get(g, 70, 1))
+    const rows = Math.max(1, get(g, 71, 1))
+    const flip: M = get(g, 230, 1) < 0 ? [-1, 0, 0, 1, 0, 0] : ID
+    const at = mul(mul(m, flip), [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), get(g, 10), get(g, 20)])
+    const sx = get(g, 41, 1)
+    const sy = get(g, 42, 1)
+    if (!sx || !sy) return
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        if (++placed > MAX_INSERTS) throw new Error(`${what}: the DXF places more than ${MAX_INSERTS} blocks; pick the layer that holds the outline with layer, or explode only the blocks you need`)
+        drawEntities(b.ents, mul(at, [sx, 0, 0, sy, c * get(g, 44) - b.base[0] * sx, r * get(g, 45) - b.base[1] * sy]), layer, [...inside, key])
+      }
+  }
+
+  /** Draws the entity at e into out when take; returns the index of its last record. */
+  function drawEntity(ents: Entity[], e: number, take: boolean, out: { loops: VLoop[]; open: Seg[] }): number {
+    const { loops, open } = out
     const { type, g } = ents[e]
-    const layer = g.find((p) => p[0] === 8)?.[1] ?? '0'
-    if (type !== 'VERTEX' && type !== 'SEQEND') allLayers.add(layer)
-    if (layers && !layers.has(layer)) {
+    if (!take) {
       if (type === 'POLYLINE') while (e + 1 < ents.length && ents[e + 1].type !== 'SEQEND') e++
-      continue
+      return e
     }
     // Entities drawn in a mirrored object coordinate system (extrusion 0, 0, -1) have X flipped.
     // Only CIRCLE, ARC, LWPOLYLINE and 2D POLYLINE are in that system; LINE, ELLIPSE and SPLINE are in world coordinates.
     const fx = get(g, 230, 1) < 0 ? -1 : 1
     const P = (x: number, y: number): P2 => [x * fx, y]
     const W = (x: number, y: number): P2 => [x, y]
-    const before = loops.length + open.length
     switch (type) {
       case 'LINE':
         open.push({ kind: 'line', a: W(get(g, 10), get(g, 20)), b: W(get(g, 11), get(g, 21)) })
@@ -791,7 +1102,7 @@ function readDXF(text: string, opts: VectorOptions, what: string): Raw {
       case 'POLYLINE': {
         const flags = get(g, 70)
         if (flags & (16 | 64)) {
-          ignored.set('POLYLINE mesh', (ignored.get('POLYLINE mesh') ?? 0) + 1)
+          skip('POLYLINE mesh')
           while (e + 1 < ents.length && ents[e + 1].type !== 'SEQEND') e++
           break
         }
@@ -817,7 +1128,8 @@ function readDXF(text: string, opts: VectorOptions, what: string): Raw {
           if (g[i][0] === 10) ctrl.push(W(Number(g[i][1]), Number(g.find((p, j) => j > i && p[0] === 20)?.[1] ?? 0)))
           if (g[i][0] === 11) fit.push(W(Number(g[i][1]), Number(g.find((p, j) => j > i && p[0] === 21)?.[1] ?? 0)))
         }
-        const pts = ctrl.length >= deg + 1 && knots.length === ctrl.length + deg + 1 ? sampleBSpline(ctrl, knots, deg) : fit.length >= 2 ? fit : ctrl
+        const weights = g.filter((p) => p[0] === 41).map((p) => Number(p[1]))
+        const pts = ctrl.length >= deg + 1 && knots.length === ctrl.length + deg + 1 ? sampleBSpline(ctrl, knots, deg, weights.length === ctrl.length ? weights : undefined) : fit.length >= 2 ? fit : ctrl
         if (pts.length < 2) break
         const segs: Seg[] = []
         for (let i = 0; i + 1 < pts.length; i++) if (dist(pts[i], pts[i + 1]) > 1e-12) segs.push({ kind: 'line', a: pts[i], b: pts[i + 1] })
@@ -829,17 +1141,108 @@ function readDXF(text: string, opts: VectorOptions, what: string): Raw {
       case 'VERTEX':
       case 'SEQEND':
         break
+      case 'TEXT':
+      case 'ATTRIB':
+      case 'MTEXT':
+        texts++
+        if (opts.lettering) for (const l of dxfText(type, g, fx, opts.lettering, missing)) loops.push(l)
+        break
       default:
-        ignored.set(type, (ignored.get(type) ?? 0) + 1)
+        skip(type)
     }
-    if (loops.length + open.length > before) seen = true
+    return e
   }
-  if (layers && !seen) throw new Error(`${what}: no shapes on layer ${[...layers].join(', ')}; the DXF has layers ${[...allLayers].join(', ') || '(none)'}`)
-  const skip = [...ignored].filter(([t]) => !['POINT', 'ATTDEF', 'VIEWPORT'].includes(t))
-  if (skip.length) warnings.push(`left out ${skip.map(([t, n]) => `${n} ${t}`).join(', ')}${skip.some(([t]) => t === 'INSERT') ? ' (block references: explode them in the CAD program)' : ''}${skip.some(([t]) => /TEXT/.test(t)) ? ' (text: convert it to outlines)' : ''}`)
-  if (!layers && allLayers.size > 1) warnings.push(`read every layer (${[...allLayers].join(', ')}); give layer to take only the outline`)
-  // Ends that miss by a little are joined: 1 µm in file units, or 1e-6 of the drawing.
-  return { loops, open, mm, units, tol: Math.max(1e-6, 1e-3 / mm), seen, warnings }
+}
+
+type Entity = { type: string; g: [number, string][] }
+
+/** More placed blocks than this is not a part outline. */
+const MAX_INSERTS = 20_000
+
+const get = (g: [number, string][], code: number, fb = 0) => {
+  const x = g.find((p) => p[0] === code)
+  return x ? Number(x[1]) : fb
+}
+
+/** The records of the section whose name is at start, split at each group 0. */
+function section(pairs: [number, string][], start: number): Entity[] {
+  const out: Entity[] = []
+  for (let i = start + 1; i < pairs.length; i++) {
+    const [c, v] = pairs[i]
+    if (c === 0) {
+      if (v === 'ENDSEC') break
+      out.push({ type: v, g: [] })
+    } else out[out.length - 1]?.g.push([c, v])
+  }
+  return out
+}
+
+function readBlocks(pairs: [number, string][]): Map<string, { base: P2; ents: Entity[] }> {
+  const blocks = new Map<string, { base: P2; ents: Entity[] }>()
+  const start = pairs.findIndex((p, i) => p[0] === 2 && p[1] === 'BLOCKS' && pairs[i - 1]?.[0] === 0)
+  if (start < 0) return blocks
+  let cur: { base: P2; ents: Entity[] } | undefined
+  for (const r of section(pairs, start)) {
+    if (r.type === 'BLOCK') {
+      cur = { base: [get(r.g, 10), get(r.g, 20)], ents: [] }
+      // Flags 4 and 8: an external reference, whose shapes are in another file.
+      if (!(get(r.g, 70) & 12)) blocks.set((r.g.find((p) => p[0] === 2)?.[1] ?? '').toLowerCase(), cur)
+    } else if (r.type === 'ENDBLK') cur = undefined
+    else cur?.ents.push(r)
+  }
+  return blocks
+}
+
+/** Outlines of a TEXT, ATTRIB or MTEXT: its height is the cap height. */
+function dxfText(type: string, g: [number, string][], fx: number, lettering: Lettering, missing: Set<string>): VLoop[] {
+  const h = get(g, 40, 1)
+  const raw = g.filter((p) => p[0] === 1 || (type === 'MTEXT' && p[0] === 3)).map((p) => p[1]).join('')
+  const special = (s: string) =>
+    s
+      .replace(/\\U\+([\da-f]{4})/gi, (_, c: string) => String.fromCharCode(parseInt(c, 16)))
+      .replace(/%%([cdp])/gi, (_, c: string) => ({ c: 'Ø', d: '°', p: '±' })[c.toLowerCase()]!)
+      .replace(/%%[uok]/gi, '')
+  let lines: string[]
+  let m: M
+  let across: number
+  let up: (n: number) => number
+  const step = (5 / 3) * get(g, 44, 1)
+  if (type === 'MTEXT') {
+    const plain = special(raw)
+      .replace(/\\S([^;]*?)[\^#/]([^;]*);/g, '$1/$2')
+      .replace(/\\[ACFHQTWfp][^;\\]*;/g, '')
+      .replace(/\\[LlOoKk]/g, '')
+      .replace(/\\~/g, ' ')
+      .replace(/(^|[^\\])[{}]+/g, '$1')
+    lines = plain.split(/\\P/).map((l) => l.replace(/\\([\\{}])/g, '$1'))
+    const dir = g.some((p) => p[0] === 11) ? Math.atan2(get(g, 21), get(g, 11)) : (get(g, 50) * Math.PI) / 180
+    m = [Math.cos(dir) * h, Math.sin(dir) * h, -Math.sin(dir) * h, Math.cos(dir) * h, get(g, 10), get(g, 20)]
+    const attach = get(g, 71, 1) - 1
+    across = (attach % 3) / 2
+    const row = Math.floor(attach / 3)
+    up = (n) => (row === 0 ? -1 : row === 1 ? ((n - 1) * step - 1) / 2 : (n - 1) * step)
+  } else {
+    lines = [special(raw)]
+    const ha = get(g, 72)
+    const va = get(g, type === 'ATTRIB' ? 74 : 73)
+    // Aligned and fitted text (3, 5) starts at the first point; other alignments use the second.
+    const second = (ha !== 0 || va !== 0) && ha !== 3 && ha !== 5
+    const a = (get(g, 50) * Math.PI) / 180
+    const mirror = get(g, 71)
+    const wide = get(g, 41, 1) * (mirror & 2 ? -1 : 1)
+    const tall = mirror & 4 ? -1 : 1
+    const slant = Math.tan((get(g, 51) * Math.PI) / 180)
+    const at: M = [Math.cos(a) * h, Math.sin(a) * h, -Math.sin(a) * h, Math.cos(a) * h, get(g, second ? 11 : 10), get(g, second ? 21 : 20)]
+    m = mul(mul([fx, 0, 0, 1, 0, 0], at), [wide, 0, slant * tall, tall, 0, 0])
+    across = ha === 1 || ha === 4 ? 0.5 : ha === 2 ? 1 : 0
+    up = () => (ha === 4 || va === 2 ? -0.5 : va === 3 ? -1 : 0)
+  }
+  return lines.flatMap((line, i) => {
+    const t = lettering(line)
+    for (const c of t.missing) missing.add(c)
+    const place = mul(m, [1, 0, 0, 1, -t.advance * across, up(lines.length) - i * step])
+    return t.loops.map((l) => transformLoop(l, place))
+  })
 }
 
 /** Polyline vertices (with bulges: arcs to the next vertex, tan(θ/4), positive counter-clockwise). */
@@ -865,7 +1268,7 @@ function polyline(vs: { p: P2; bulge: number }[], closed: boolean, loops: VLoop[
 }
 
 /** Points along a B-spline (de Boor), about 8 per control point. */
-function sampleBSpline(ctrl: P2[], knots: number[], p: number): P2[] {
+function sampleBSpline(ctrl: P2[], knots: number[], p: number, weights?: number[]): P2[] {
   const lo = knots[p]
   const hi = knots[ctrl.length]
   const n = Math.max(16, ctrl.length * 8)
@@ -874,15 +1277,19 @@ function sampleBSpline(ctrl: P2[], knots: number[], p: number): P2[] {
     const t = lo + ((hi - lo) * s) / n
     let k = p
     while (k < ctrl.length - 1 && t >= knots[k + 1]) k++
-    const d = Array.from({ length: p + 1 }, (_, j) => [...ctrl[j + k - p]] as P2)
+    // Weighted points (x·w, y·w, w): a circle saved as a spline is a rational one.
+    const d = Array.from({ length: p + 1 }, (_, j) => {
+      const w = weights?.[j + k - p] ?? 1
+      return [ctrl[j + k - p][0] * w, ctrl[j + k - p][1] * w, w]
+    })
     for (let r = 1; r <= p; r++) {
       for (let j = p; j >= r; j--) {
         const den = knots[j + 1 + k - r] - knots[j + k - p]
         const al = den === 0 ? 0 : (t - knots[j + k - p]) / den
-        d[j] = [(1 - al) * d[j - 1][0] + al * d[j][0], (1 - al) * d[j - 1][1] + al * d[j][1]]
+        d[j] = d[j].map((v, c) => (1 - al) * d[j - 1][c] + al * v)
       }
     }
-    out.push(d[p])
+    out.push([d[p][0] / d[p][2], d[p][1] / d[p][2]])
   }
   return out
 }

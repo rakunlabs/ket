@@ -518,9 +518,20 @@ function makeDecimate(k: Kernel, f: Extract<Feature, { type: 'decimate' }>, warn
       if (!s) throw new Error(`tolerance ${tol} mm loses the shape of "${f.target}" (${round(size, 1)} mm across: too few triangles left or the volume changes by more than half); use a smaller tolerance, e.g. ${round(Math.max(size / 500, tol / 10), 3)} mm`)
       out = s
       used = tol
-      if (budget !== undefined && out.triangles > budget) {
-        // Coarser than the tolerance is not allowed: say how far the budget is.
-        warnings.push(`tolerance ${tol} mm leaves ${out.triangles} triangles, over max_triangles ${budget}; a larger tolerance or a higher budget meets it`)
+      if (budget !== undefined) {
+        const r = withinBudget(src, budget, size)
+        if (r.body.triangles <= budget && r.tol <= tol) {
+          // The budget needs less than the tolerance allows: keep the finer mesh.
+          out.delete()
+          out = r.body
+          used = r.tol
+        } else {
+          if (out.triangles > budget)
+            warnings.push(
+              `tolerance ${tol} mm leaves ${out.triangles} triangles, over max_triangles ${budget}; ${r.body.triangles <= budget ? `the budget needs tolerance ${Number(r.tol.toPrecision(3))} mm` : `no tolerance that keeps the shape meets it (at best ${r.body.triangles} triangles)`}`,
+            )
+          r.body.delete()
+        }
       }
     } else {
       const r = withinBudget(src, budget, size)

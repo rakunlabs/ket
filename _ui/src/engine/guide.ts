@@ -721,8 +721,9 @@ it changes, so every dimension can be an expression over parameters.
   gap, coplanar faces and the move or length change that fixes it.
 - A drawing (logo, laser-cut part, gasket) becomes a solid with extrude
   profile { kind: "svg" | "dxf", url or text }: holes stay holes; layer
-  (DXF) or id (SVG) take part of the file, fit sets the width in mm. Read
-  the warnings: open segments are left out.
+  (DXF) or id (SVG) take part of the file, fit sets the width in mm.
+  DXF blocks are read where they are inserted; text only with letters: true
+  (in Ket's font). Read the warnings: open segments are left out.
 - Prefer one shell over many cuts for enclosures; add clearance (0.2-0.5 mm)
   for parts that must fit together when 3D printed.
 - Variants of one design (board sizes, a bigger battery): keep one model

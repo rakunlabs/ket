@@ -147,6 +147,8 @@ export interface DrawingProfile {
   layer?: string | string[]
   /** SVG: only the element with this id (a path or a group). */
   id?: string
+  /** Draw the file's text as outlines in Ket's font (default: left out with a warning). */
+  letters?: boolean
   /** Extra factor after the file's units (SVG: viewBox/width, else 96 dpi px; DXF: $INSUNITS). */
   scale?: Expr
   /** Scale so the drawing is this wide (X), mm; replaces scale. */

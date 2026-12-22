@@ -58,8 +58,9 @@ function drawingFields(kind: 'svg' | 'dxf') {
       .describe(`The ${K} file: ket:asset/<id>/<file>.${kind} (uploaded with upload_asset or the Import button) or an https URL on an allowed model host; downloaded before the build like import. Or give text`),
     text: z.string().max(2_000_000).optional().describe(`The ${K} file content itself (a small drawing written by hand or pasted), instead of url`),
     ...(kind === 'dxf'
-      ? { layer: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe('Only entities on this layer (or these layers), e.g. "OUTLINE" or "CUT"; without it every layer is read') }
+      ? { layer: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe('Only entities on this layer (or these layers), e.g. "OUTLINE" or "CUT"; without it every layer is read. Blocks are read where they are inserted; their layer 0 shapes are on the insert\'s layer') }
       : { id: z.string().optional().describe('Only the element with this id (a path or a group <g id>), e.g. the logo out of a page') }),
+    letters: z.boolean().optional().describe('Draw the text in the file as outlines too, in Ket\'s font (IBM Plex Mono; the original font is not in the file, so widths differ). Text inside an outline is cut out of it. Default false: text is left out with a warning, since it is often only a note'),
     scale: expr.optional().describe(kind === 'svg' ? 'Extra factor after the file\'s units (width/height with mm or in and a viewBox set the size; plain px are 96 per inch)' : 'Extra factor after $INSUNITS (a unitless DXF is read as mm; 25.4 for an inch drawing without units)'),
     fit: expr.optional().describe('Scale the drawing so it is this wide along the plane\'s first axis, mm (replaces scale): a logo 40 mm wide'),
     center: vec2.optional().describe('Put the middle of the drawing\'s box here, plane coordinates (default: where the file has it, the SVG\'s bottom-left corner or the DXF origin at 0, 0)'),
