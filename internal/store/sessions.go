@@ -130,12 +130,15 @@ func (st *SessionStore) Save(r *http.Request, w http.ResponseWriter, sess *sessi
 
 func validID(id string) bool { return id != "" && len(id) <= 256 }
 
-func expiry(ttl time.Duration) any {
+// lifetime is a TTL in seconds for SQL, nil for none. Expiry is always
+// computed and compared with the database's clock: the server's may differ,
+// and so may each replica's.
+func lifetime(ttl time.Duration) any {
 	if ttl <= 0 {
 		return nil
 	}
 
-	return time.Now().Add(ttl)
+	return ttl.Seconds()
 }
 
 func encode(values map[string]any) ([]byte, error) {
@@ -168,7 +171,7 @@ func (st *SessionStore) LoadByID(ctx context.Context, id string) (map[string]any
 	}
 	var raw []byte
 	err := st.db.QueryRowContext(ctx,
-		`SELECT data FROM auth_sessions WHERE id = $1 AND (expires_at IS NULL OR expires_at > now())`, id).Scan(&raw)
+		`SELECT data FROM auth_sessions WHERE id = $1 AND (expires_at IS NULL OR expires_at > clock_timestamp())`, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sessionstore.ErrNoSession
 	}
@@ -188,8 +191,8 @@ func (st *SessionStore) SaveByID(ctx context.Context, id string, values map[stri
 		return err
 	}
 	_, err = st.db.ExecContext(ctx,
-		`INSERT INTO auth_sessions (id, data, expires_at) VALUES ($1, $2, $3)
-		ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, expires_at = EXCLUDED.expires_at`, id, raw, expiry(ttl))
+		`INSERT INTO auth_sessions (id, data, expires_at) VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3::float8))
+		ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, expires_at = EXCLUDED.expires_at`, id, raw, lifetime(ttl))
 	if err != nil {
 		return fmt.Errorf("save session; %w", err)
 	}
@@ -222,15 +225,15 @@ func (st *SessionStore) TransactByID(ctx context.Context, id string, ttl time.Du
 	defer func() { _ = tx.Rollback() }()
 
 	var raw []byte
-	var expires sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT data, expires_at FROM auth_sessions WHERE id = $1 FOR UPDATE`, id).Scan(&raw, &expires)
+	var expired bool
+	err = tx.QueryRowContext(ctx, `SELECT data, COALESCE(expires_at <= clock_timestamp(), false) FROM auth_sessions WHERE id = $1 FOR UPDATE`, id).Scan(&raw, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sessionstore.ErrNoSession
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock session; %w", err)
 	}
-	if expires.Valid && !expires.Time.After(time.Now()) {
+	if expired {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE id = $1`, id); err != nil {
 			return nil, err
 		}
@@ -261,14 +264,9 @@ func (st *SessionStore) TransactByID(ctx context.Context, id string, ttl time.Du
 		if err != nil {
 			return nil, err
 		}
-		exp := any(nil)
-		if expires.Valid {
-			exp = expires.Time
-		}
-		if ttl > 0 {
-			exp = time.Now().Add(ttl)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE auth_sessions SET data = $2, expires_at = $3 WHERE id = $1`, id, data, exp); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE auth_sessions SET data = $2, expires_at = COALESCE(clock_timestamp() + make_interval(secs => $3::float8), expires_at) WHERE id = $1`,
+			id, data, lifetime(ttl)); err != nil {
 			return nil, err
 		}
 	}
