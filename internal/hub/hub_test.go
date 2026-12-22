@@ -64,6 +64,26 @@ func TestCallWaitsForProposalBranch(t *testing.T) {
 	}
 }
 
+// A session that has not been greeted yet takes no calls: the browser
+// refuses commands that arrive before hello.
+func TestJoiningSessionTakesNoCalls(t *testing.T) {
+	h := New(nil, config.Hub{CallTimeout: time.Second})
+	p := &store.Project{ID: "p1", MainBranch: "main"}
+	pr := &project{id: p.ID, branch: "main", main: true}
+	s := &Session{ID: "s1", project: pr, hub: h, conn: &fakeConn{}}
+	s.joining.Store(true)
+	pr.sessions = []*Session{s}
+	h.projects[key(p.ID, "main")] = pr
+
+	if h.executor(p, "") != nil || h.BranchOpen(p, "") {
+		t.Fatal("a joining session must not be offered for calls")
+	}
+	s.joining.Store(false)
+	if h.executor(p, "") != s || !h.BranchOpen(p, "") {
+		t.Fatal("a joined session must take calls")
+	}
+}
+
 func TestCallOnProposalWithoutBrowser(t *testing.T) {
 	old := BranchFollowTimeout
 	BranchFollowTimeout = 100 * time.Millisecond

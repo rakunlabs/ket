@@ -24,9 +24,12 @@ export async function createProject(page: Page, name: string) {
   return page.url().split('#/p/')[1].split(/[/?]/)[0]
 }
 
-/** The sidebar entry of a feature. */
+/** The sidebar entry of a feature in the tab on screen (the other open tabs stay mounted, hidden). */
 export function feature(page: Page, name: string) {
-  return page.locator('li button').filter({ has: page.locator('span', { hasText: new RegExp(`^${name}$`) }) })
+  return page
+    .locator('li button')
+    .filter({ has: page.locator('span', { hasText: new RegExp(`^${name}$`) }) })
+    .filter({ visible: true })
 }
 
 /** A personal MCP token, minted by the signed-in browser. */
@@ -92,7 +95,8 @@ export class MCP {
     const text = res.content.find((c) => c.type === 'text')?.text ?? ''
     if (res.isError) throw new Error(`${name}: ${text}`)
     try {
-      return JSON.parse(text)
+      // What others changed since the last call comes after the answer.
+      return JSON.parse(text.split('\n\n[others on this project')[0])
     } catch {
       return text
     }

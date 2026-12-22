@@ -13,6 +13,8 @@ class Router {
 
   go(path: string) {
     location.hash = path
+    // hashchange comes later: until then a page would render, and setQuery would write back, the old route.
+    this.path = location.hash.slice(1) || '/'
   }
 
   get project(): string | undefined {

@@ -121,6 +121,10 @@ type Session struct {
 	pending sync.Map // call id → chan callResult
 	agents  sync.Map // author → running call count (*atomic.Int32)
 	closed  atomic.Bool
+	// joining is set until the hello frame is queued: the session already
+	// gets broadcasts, but a call sent before hello would be refused by the
+	// browser as not connected.
+	joining atomic.Bool
 
 	// out queues frames for the writer goroutine, so a slow browser does
 	// not hold up the others; done stops it. Nil: send writes directly.
@@ -208,6 +212,7 @@ func (h *Hub) Join(ctx context.Context, p *store.Project, branchID string, conn 
 		h.projects[k] = pr
 	}
 	s := &Session{ID: h.id("s"), project: pr, hub: h, conn: conn, Viewer: viewer, User: user, joined: time.Now()}
+	s.joining.Store(true)
 	s.start()
 	pr.sessions = append(pr.sessions, s)
 	h.mu.Unlock()
@@ -222,6 +227,7 @@ func (h *Hub) Join(ctx context.Context, p *store.Project, branchID string, conn 
 		h.Leave(s)
 		return nil, err
 	}
+	s.joining.Store(false)
 	h.BroadcastPresence(ctx, p.ID)
 
 	return s, nil
@@ -537,7 +543,7 @@ func (h *Hub) executor(p *store.Project, branchID string, user ...string) *Sessi
 		var any *Session
 		for i := len(pr.sessions) - 1; i >= 0; i-- {
 			s := pr.sessions[i]
-			if s.Viewer {
+			if s.Viewer || s.joining.Load() {
 				continue
 			}
 			if owner == "" || s.User == owner {
@@ -695,7 +701,8 @@ func (h *Hub) Activity(ctx context.Context, projectID, author, text string) {
 	h.Notify(ctx, projectID, map[string]any{"t": "activity", "author": author, "name": h.AgentName(projectID, author), "text": text})
 }
 
-// BranchOpen reports whether a browser (not read-only) has the branch open.
+// BranchOpen reports whether a browser (not read-only) has the branch open
+// and is ready for calls.
 func (h *Hub) BranchOpen(p *store.Project, branchID string) bool {
 	if branchID == "" {
 		branchID = p.MainBranch
@@ -704,7 +711,7 @@ func (h *Hub) BranchOpen(p *store.Project, branchID string) bool {
 	defer h.mu.Unlock()
 	if pr := h.projects[key(p.ID, branchID)]; pr != nil {
 		for _, s := range pr.sessions {
-			if !s.Viewer {
+			if !s.Viewer && !s.joining.Load() {
 				return true
 			}
 		}
