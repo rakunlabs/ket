@@ -1,4 +1,4 @@
-// The guide every agent gets (MCP instructions and the chat system prompt).
+// The guide every agent gets (the MCP instructions).
 // It teaches the workflow; the tool descriptions teach the details.
 
 export const GUIDE = `# Ket: parametric CAD for agents
@@ -38,7 +38,9 @@ it changes, so every dimension can be an expression over parameters.
 - expect_revision on a change refuses it when the design moved since the
   revision you read; without it, a plain change is put on top of theirs.
 - undo only takes back your own last change; fix with a new change instead
-  of force (force only when the user asks). cancel_operation stops only
+  of force (force only when the user asks). To go further back when the
+  user wants an earlier design: get_history, compare_versions, then
+  restore_version (a new change on top; nothing is lost). cancel_operation stops only
   your own queued commands.
 - For larger or parallel work use start_proposal: it opens in its own tab,
   the others keep working on the design, and accepting replays it on top
@@ -59,6 +61,16 @@ it changes, so every dimension can be an expression over parameters.
 6. render (iso + another view) to look at the result when it matters, or
    section to see inside. Compare the picture with the intent.
 7. Summarize for the user in a few lines.
+
+## Photos, sketches and marks from the user
+- A photo or a hand sketch gives shape, not scale. Take the dimensions
+  written on it; for the rest use a known object in it (a coin, a USB-C
+  plug, a hand) or ask for one key size. Make every guessed size a
+  parameter and list the guesses in the summary. Render from the same side
+  as the picture and compare before calling it done.
+- When the user marked a place in the 3D view ("here", "this"), get_marks
+  gives their words, the faces and edges under the mark with sizes and the
+  feature that made them, coordinates and the picture. Change that place, not the whole part.
 
 ## AI-first diagnose and repair
 - Start with get_document and get_problems. The latter combines history,
@@ -82,7 +94,7 @@ it changes, so every dimension can be an expression over parameters.
   design. get_history shows the failed operation and last good sequence;
   use a compatible build or undo to that sequence, never silently skip it.
 - cancel_operation interrupts local kernel work and queued calls, preserves
-  saved operations and rebuilds. It does not stop a server AI conversation.
+  saved operations and rebuilds.
 - Finish by naming remaining errors, untyped pins and manufacturer/physical
   checks that still need a human. Never claim upload, payment or DFM approval.
 
@@ -120,6 +132,10 @@ it changes, so every dimension can be an expression over parameters.
   set_motion adds joints for other moving bodies and physics for loose
   ones (balls, loads) that fall and collide; check with get_motion and
   simulate.
+- try_it pushes and pulls the design as a real object: does it stand, does
+  a push roll it and turn the gears, does a hook hold 10 N without tipping
+  (held: true when screwed down). Toys and mechanisms moved by hand need
+  no motor: check them with a push, then tell the user to press Try it.
 - Soft parts (a TPU foot, a rubber bumper, a silicone gripper pad, foam):
   physics body with soft: { material, pin }. They squash and spring back in
   Play (NeDO neural solver on WebGPU); pin fastens one to the body it sits
@@ -385,6 +401,19 @@ it changes, so every dimension can be an expression over parameters.
   model it once, then instance it with translate/rotate. Each instance is
   its own body (checks, explode, joints, STEP product) and follows the
   source. pattern instead when the copies should be one merged body.
+
+## Making it (printer, saw or paper)
+- Ask how the user will make it before choosing walls and joints: printer
+  (which one), wood and hand tools, laser, card and scissors.
+- Printed: set_printer, then plan_print (side down, supports, plates, what
+  is too big) with image: true; export: true gives a 3MF per plate.
+- Boards and sheets: model at real stock thickness, cut_list with stock for
+  what to buy and how to cut it; export_template for shaped or drilled parts
+  (1:1 PDF over several pages), export_dxf or export_flat for a laser.
+- set_build_steps once the design is settled: one action per step, every
+  body in one step, hardware and tools named. get_build pictures: true to
+  check the order, and again after any later change (problems says what went
+  stale). export_build_guide is the page for the workbench.
 
 ## LEGO-compatible bricks (LDraw)
 - Real parts from the official LDraw library: find_bricks (by words,

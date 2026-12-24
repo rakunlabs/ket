@@ -23,7 +23,8 @@ import { type MotionPlan, motionPlan } from './motion'
 import { type Mechanisms, mechanismReport, mechanismStates } from './mechanisms'
 import { autorouteBoard } from './pcb/autoroute'
 import { type ResolvedBoard, resolveBoard } from './pcb/board'
-import type { AutorouteOptions, AutorouteResult, BrickReport, ProfileSource, SweepOptions } from './registry'
+import { type PrintPlan, placedMesh, planPrint } from './print-plan'
+import type { AutorouteOptions, AutorouteResult, BrickReport, PlacedBodies, PrintPlanOptions, ProfileSource, SweepOptions } from './registry'
 import { type View, boxOf, pathsToLines } from './drawing'
 import { drc, ratsnest } from './pcb/drc'
 import { type ZoneFill, fillZones } from './pcb/zones'
@@ -40,7 +41,7 @@ import { runCheck } from './kernel/checks'
 import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
-import { simulateMotion, sweepMotion } from './kernel/motion-run'
+import { type TrySpec, simulateMotion, sweepMotion, tryDesign } from './kernel/motion-run'
 import { type Placed, placeBricks } from './bricks'
 import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
@@ -1546,28 +1547,57 @@ export class Kernel {
    * models replaces part_* blocks with the vendor meshes (OBJ text by
    * part ref), sewn into faces.
    */
-  async export(format: 'step' | 'stl' | '3mf', names: string[], models: Record<string, string> = {}): Promise<Blob> {
+  /** A body as one closed triangle mesh: mesh bodies as they are, B-rep bodies tessellated finely. */
+  private triangles(n: string): TriMesh {
+    const c = this.cache.get(n)
+    if (!c) throw new Error(`no feature "${n}"`)
+    if (isMesh(c.shape)) return c.shape.triMesh()
+    // OpenCascade meshes each face on its own: the corners along a shared
+    // edge are repeated, so the file would have open edges (slicers show
+    // them as cracks or fail to fill thin walls). Rebuild it as one closed
+    // manifold solid, the same way imported meshes are checked.
+    const m = (c.shape as Shape3D).mesh({ tolerance: 0.01, angularTolerance: 0.1 })
+    const body = meshFromTriangles(m.vertices, m.triangles, `exporting "${n}"`)
+    try {
+      return body.triMesh()
+    } finally {
+      body.delete()
+    }
+  }
+
+  /** Pushes and pulls the design as a physical object (try_it). */
+  tryIt(doc: Doc, spec: TrySpec): Promise<Record<string, unknown>> {
+    return tryDesign(this, doc, spec)
+  }
+
+  /** Bodies laid on a printer's bed (plan_print). */
+  printPlan(o: PrintPlanOptions): PrintPlan {
+    return planPrint(
+      o.items.map((it) => {
+        const parts = it.bodies.map((n) => this.triangles(n))
+        if (parts.length === 1) return { ...it, mesh: parts[0] }
+        const positions = new Float32Array(parts.reduce((s, p) => s + p.positions.length, 0))
+        const triangles = new Uint32Array(parts.reduce((s, p) => s + p.triangles.length, 0))
+        let [v, t] = [0, 0]
+        for (const p of parts) {
+          positions.set(p.positions, v)
+          triangles.set(p.triangles.map((i) => i + v / 3), t)
+          v += p.positions.length
+          t += p.triangles.length
+        }
+        return { ...it, mesh: { positions, triangles } }
+      }),
+      o.bed,
+      { gap: o.gap },
+    )
+  }
+
+  async export(format: 'step' | 'stl' | '3mf', names: string[], models: Record<string, string> = {}, placed?: PlacedBodies): Promise<Blob> {
     if (!names.length) throw new Error('nothing to export: the model has no bodies')
     if (format !== 'step') {
       // Triangles: mesh bodies as they are, B-rep bodies tessellated finely.
       const objects = names.map((n) => {
-        const c = this.cache.get(n)
-        if (!c) throw new Error(`no feature "${n}"`)
-        let mesh: TriMesh
-        if (isMesh(c.shape)) mesh = c.shape.triMesh()
-        else {
-          // OpenCascade meshes each face on its own: the corners along a shared
-          // edge are repeated, so the file would have open edges (slicers show
-          // them as cracks or fail to fill thin walls). Rebuild it as one closed
-          // manifold solid, the same way imported meshes are checked.
-          const m = (c.shape as Shape3D).mesh({ tolerance: 0.01, angularTolerance: 0.1 })
-          const body = meshFromTriangles(m.vertices, m.triangles, `exporting "${n}"`)
-          try {
-            mesh = body.triMesh()
-          } finally {
-            body.delete()
-          }
-        }
+        const mesh = placed?.[n] ? placedMesh(this.triangles(n), placed[n]) : this.triangles(n)
         const f = this.doc?.features.find((x) => x.name === n)
         const material = f?.material ? this.doc?.materials?.find((x) => x.name === f.material) : undefined
         return { name: n, mesh, color: material?.color ?? f?.color }

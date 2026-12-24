@@ -5,6 +5,7 @@ import RAPIER from '@dimforge/rapier3d-compat'
 import { type Doc, bodies } from '../doc'
 import { createWorld, drivenPose, initPhysics, rotate } from '../physics'
 import { type SoftWorld, createSoftWorld } from '../soft-world'
+import { createTryWorld, tryWeights } from '../try-world'
 import type { Kernel } from '../kernel'
 import type { SweepOptions } from '../registry'
 import { type Body, bodyBox, boxesApart, brepToMesh, isMesh, meshCenter, overlapVolume, quatAxisAngle } from './shapes'
@@ -110,6 +111,58 @@ export async function simulateMotion(k: Kernel, doc: Doc, seconds: number, sampl
   } finally {
     world.dispose()
     soft?.dispose()
+  }
+}
+
+export interface TrySpec {
+  held?: boolean
+  push?: { body: string; force: [number, number, number]; at?: [number, number, number]; from?: number; to?: number }[]
+  seconds: number
+  samples: number
+}
+
+/** Pushes and pulls the design headless (try_it). */
+export async function tryDesign(k: Kernel, doc: Doc, spec: TrySpec): Promise<Record<string, unknown>> {
+  await initPhysics()
+  const plan = k.motion(doc)
+  const names = k.build(doc).bodies
+  const meshes = k.meshes({ bodies: names } as BuildResult)
+  if (!meshes.length) throw new Error('nothing to try: the design has no bodies')
+  for (const p of spec.push ?? []) if (!meshes.some((m) => m.name === p.body)) throw new Error(`push: "${p.body}" is not a visible body; bodies are ${names.join(', ')}`)
+  const world = createTryWorld(meshes, plan, tryWeights(doc), { held: spec.held })
+  const middle = new Map(meshes.map((m) => [m.name, meshCenter(m)]))
+  const r = (v: number, d = 1) => Math.round(v * 10 ** d) / 10 ** d || 0
+  const dt = 1 / 60
+  const total = Math.max(1, Math.round(spec.seconds / dt))
+  const every = Math.max(1, Math.round(total / spec.samples))
+  const shots: Record<string, unknown>[] = []
+  try {
+    let tipped: number | undefined
+    for (let i = 1; i <= total; i++) {
+      const t = (i - 1) * dt
+      world.push((spec.push ?? []).filter((p) => t >= (p.from ?? 0) && t < (p.to ?? Infinity)).map((p) => ({ body: p.body, at: p.at ?? middle.get(p.body)!, force: p.force })))
+      world.step(dt)
+      const s = world.state()
+      if (!spec.held && s.tilt > 45) tipped ??= i * dt
+      if (i % every && i !== total) continue
+      const poses = world.poses()
+      const moved = (n: string) => {
+        const p = poses.get(n)!
+        const c = middle.get(n)!
+        const q = rotate(p.q, c)
+        return [0, 1, 2].map((d) => r(q[d] + p.t[d] - c[d]))
+      }
+      shots.push({
+        t: r(i * dt, 2),
+        ...(plan.param ? { [plan.param]: r(world.value(), 2) } : {}),
+        ...(spec.held ? {} : { moved: s.base.t.map((x) => r(x)), tilt: r(s.tilt) }),
+        ...(s.joints.length ? { joints: Object.fromEntries(s.joints.map((j) => [j.body, `${r(j.amount)}${j.kind === 'rotate' ? '°' : ' mm'}`])) } : {}),
+        ...(plan.physics.length ? { loose: Object.fromEntries(plan.physics.filter((p) => poses.has(p.name)).map((p) => [p.name, moved(p.name)])) } : {}),
+      })
+    }
+    return { held: !!spec.held, mass_g: r(world.mass * 1000), ...(spec.held ? {} : { stands: tipped === undefined, ...(tipped !== undefined ? { tipped_over_at: r(tipped, 2), fix: 'widen the foot, lower the centre of mass or fasten it (held: true)' } : {}) }), samples: shots, ...(world.notes.length ? { notes: world.notes } : {}), ...(plan.problems.length ? { problems: plan.problems } : {}) }
+  } finally {
+    world.dispose()
   }
 }
 

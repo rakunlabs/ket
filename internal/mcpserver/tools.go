@@ -1,6 +1,5 @@
-// Package mcpserver turns the command catalog into tools. The same Tools
-// value backs the MCP endpoint and the built-in chat agent, so an external
-// agent and the in-app one see exactly the same capabilities.
+// Package mcpserver turns the command catalog into the tools of the MCP
+// endpoint, the one way agents work on designs.
 package mcpserver
 
 import (
@@ -18,15 +17,6 @@ import (
 	"github.com/rakunlabs/ket/internal/hub"
 	"github.com/rakunlabs/ket/internal/parts"
 	"github.com/rakunlabs/ket/internal/store"
-)
-
-// Scope is who calls a tool. The agent works inside one project; MCP
-// clients name the project in each call.
-type Scope int
-
-const (
-	ScopeMCP Scope = iota
-	ScopeAgent
 )
 
 // Tool is one callable tool with its JSON schema.
@@ -53,8 +43,6 @@ type Result struct {
 
 // Call is the context of one tool call.
 type Call struct {
-	// ProjectID is set by the agent; MCP calls resolve it from arguments.
-	ProjectID string
 	// BranchID is the branch to work on; empty = main.
 	BranchID string
 	Author   string
@@ -143,93 +131,89 @@ const (
 	toolListTemplates = "list_templates"
 )
 
-// List returns the tools for a scope.
-func (t *Tools) List(scope Scope) []Tool {
+// List returns every tool.
+func (t *Tools) List() []Tool {
 	var out []Tool
 
-	if scope == ScopeMCP {
-		out = append(out,
-			Tool{
-				Name:        toolListProjects,
-				Description: "List projects with their id, name and whether a browser has them open (commands need the project open in Ket in a browser, because the geometry kernel runs there; open_project opens one in a tab).",
-				Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
-				ReadOnly:    true,
-			},
-			Tool{
-				Name:        toolCreateProject,
-				Description: "Create a new project, empty or from a server template (list_templates), and open it in a tab of the user's Ket window, so modelling commands can run on it right away.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"template":{"type":"string","description":"Start from this template (id or name, see list_templates)"},"activate":{"type":"boolean","description":"Switch the user's window to the new tab (default true)."}},"required":["name"]}`),
-			},
-			Tool{
-				Name:        toolOpenProject,
-				Description: "Open a project in a tab of the user's Ket window (several projects can be open side by side, one tab each) and make it the project your later calls work on, so they need no project argument. Use it to pick the project the user means yourself; the user does not have to open it, also when Ket only shows its project list. Waits until the tab is ready. Commands on a closed project open it in a background tab by themselves.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{"project":{"type":"string","description":"Project id or name."},"activate":{"type":"boolean","description":"Switch the user's window to the tab (default true). Use false to work in the background."}},"required":["project"]}`),
-				ReadOnly:    true,
-			},
-			Tool{
-				Name:        toolCloseProject,
-				Description: "Close the project's tab in the user's Ket windows when you are done with it. The design is saved; nothing is lost.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{"project":{"type":"string","description":"Project id or name."}},"required":["project"]}`),
-				ReadOnly:    true,
-			},
-			Tool{
-				Name:        toolListTemplates,
-				Description: "List the server's templates (starting points for create_project template) and blocks (pieces to put into a design: insert_block with block: <name>), with their descriptions.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["template","block"]}}}`),
-				ReadOnly:    true,
-			},
-			Tool{
-				Name:        toolReload,
-				Description: "Reload the user's Ket windows so they load the UI this server serves (after the UI was rebuilt, or when a command answers \"unknown command ... older build\"). Waits until the open projects are connected again; designs are saved, nothing is lost. A UI built into the binary only changes when the server restarts; with server.ui_dir set, a rebuild is picked up at once.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
-				ReadOnly:    true,
-			},
-		)
-	}
+	out = append(out,
+		Tool{
+			Name:        toolListProjects,
+			Description: "List projects with their id, name and whether a browser has them open (commands need the project open in Ket in a browser, because the geometry kernel runs there; open_project opens one in a tab).",
+			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+			ReadOnly:    true,
+		},
+		Tool{
+			Name:        toolCreateProject,
+			Description: "Create a new project, empty or from a server template (list_templates), and open it in a tab of the user's Ket window, so modelling commands can run on it right away.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"template":{"type":"string","description":"Start from this template (id or name, see list_templates)"},"activate":{"type":"boolean","description":"Switch the user's window to the new tab (default true)."}},"required":["name"]}`),
+		},
+		Tool{
+			Name:        toolOpenProject,
+			Description: "Open a project in a tab of the user's Ket window (several projects can be open side by side, one tab each) and make it the project your later calls work on, so they need no project argument. Use it to pick the project the user means yourself; the user does not have to open it, also when Ket only shows its project list. Waits until the tab is ready. Commands on a closed project open it in a background tab by themselves.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"project":{"type":"string","description":"Project id or name."},"activate":{"type":"boolean","description":"Switch the user's window to the tab (default true). Use false to work in the background."}},"required":["project"]}`),
+			ReadOnly:    true,
+		},
+		Tool{
+			Name:        toolCloseProject,
+			Description: "Close the project's tab in the user's Ket windows when you are done with it. The design is saved; nothing is lost.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"project":{"type":"string","description":"Project id or name."}},"required":["project"]}`),
+			ReadOnly:    true,
+		},
+		Tool{
+			Name:        toolListTemplates,
+			Description: "List the server's templates (starting points for create_project template) and blocks (pieces to put into a design: insert_block with block: <name>), with their descriptions.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["template","block"]}}}`),
+			ReadOnly:    true,
+		},
+		Tool{
+			Name:        toolReload,
+			Description: "Reload the user's Ket windows so they load the UI this server serves (after the UI was rebuilt, or when a command answers \"unknown command ... older build\"). Waits until the open projects are connected again; designs are saved, nothing is lost. A UI built into the binary only changes when the server restarts; with server.ui_dir set, a rebuild is picked up at once.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+			ReadOnly:    true,
+		},
+	)
 
-	out = append(out, t.collabList(scope)...)
+	out = append(out, t.collabList()...)
 
-	if scope == ScopeMCP {
-		out = append(out,
-			Tool{
-				Name:        toolPropose,
-				Description: "Work on a proposal instead of the design itself: your following changes go to a new branch that the user reviews in Ket and accepts or rejects. Use it for larger changes, for options, or so several agents can work at once without stepping on each other: each proposal opens in its own tab and the others keep working on the design. Accepting a proposal made on an older design replays it on top of the current one.",
-				Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Short name, e.g. \"thinner walls\""}}}`), scope),
-			},
-			Tool{
-				Name:        toolFinish,
-				Description: "Stop working on the proposal: later changes go to the design again. The proposal stays for the user to accept or reject in Ket.",
-				Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
-			},
-		)
-	}
+	out = append(out,
+		Tool{
+			Name:        toolPropose,
+			Description: "Work on a proposal instead of the design itself: your following changes go to a new branch that the user reviews in Ket and accepts or rejects. Use it for larger changes, for options, or so several agents can work at once without stepping on each other: each proposal opens in its own tab and the others keep working on the design. Accepting a proposal made on an older design replays it on top of the current one.",
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"Short name, e.g. \"thinner walls\""}}}`)),
+		},
+		Tool{
+			Name:        toolFinish,
+			Description: "Stop working on the proposal: later changes go to the design again. The proposal stays for the user to accept or reject in Ket.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+	)
 
 	out = append(out,
 		Tool{
 			Name:        toolListAssets,
 			Description: "List the model files uploaded to the project (STL, 3MF, STEP, with the Import model button in Ket) with the url to give import, and for a 3MF its objects (import one with url#<id>).",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`)),
 			ReadOnly:    true,
 		},
 		Tool{
 			Name:        toolUploadAsset,
 			Description: t.uploadDescription(),
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step, .stp, .glb, .obj, .ply, or .svg/.dxf for a drawing"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","description":"File name with extension: .stl, .3mf, .step, .stp, .glb, .obj, .ply, or .svg/.dxf for a drawing"},"data_base64":{"type":"string","description":"The file's content, base64, for small files (a few MB). Leave it out to get an upload link instead."}},"required":["name"]}`)),
 		},
 		Tool{
 			Name:        toolUndo,
 			Description: "Undo the last change of the project, when it is yours. Refused when the last change is another person's or agent's (it would remove their work): fix your change with a new one instead, or set force: true only when the user asked you to undo it. expect_revision refuses the undo when the design is no longer at that revision.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`)),
 		},
 		Tool{
 			Name:        toolRedo,
 			Description: "Redo the last undone change of the project, when it is yours (force: true for anyone's, only when the user asks).",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"},"expect_revision":{"type":"integer","minimum":0}}}`)),
 		},
 	)
 
 	for _, c := range t.cat.Commands {
-		schema := t.schema(c.Schema, scope)
+		schema := t.schema(c.Schema)
 		if c.Name == "insert_block" {
 			schema = withServerBlock(schema)
 		}
@@ -313,12 +297,8 @@ func describe(c catalog.Command) string {
 	return b.String()
 }
 
-// schema adds the project argument for MCP callers.
-func (t *Tools) schema(raw json.RawMessage, scope Scope) json.RawMessage {
-	if scope != ScopeMCP {
-		return raw
-	}
-
+// schema adds the project argument.
+func (t *Tools) schema(raw json.RawMessage) json.RawMessage {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return raw
@@ -505,7 +485,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 	mutate := cmd.Kind == catalog.KindMutate
 	// Claims guard the design; a proposal is the agent's own branch.
 	if mutate && call.BranchID == "" {
-		if err := t.checkClaims(ctx, p, call.Author, clean); err != nil {
+		if err := t.checkClaims(ctx, p, call.Author, name, clean); err != nil {
 			return Result{}, err
 		}
 	}
@@ -525,8 +505,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false, call.BranchID); oerr == nil {
 			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
 		} else if call.BranchID != "" {
-			// No Ket window to open it in (the built-in assistant's user
-			// closed theirs): a just-made proposal tab may still connect.
+			// No Ket window to open it in: a just-made proposal tab may still connect.
 			opts.Wait = true
 			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
 		}

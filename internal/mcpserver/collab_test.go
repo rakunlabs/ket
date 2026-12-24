@@ -43,7 +43,7 @@ func TestCollabTools(t *testing.T) {
 	}
 	tools := NewTools(cat, nil, nil)
 	byName := map[string]Tool{}
-	for _, tool := range tools.List(ScopeMCP) {
+	for _, tool := range tools.List() {
 		byName[tool.Name] = tool
 	}
 	for name := range collabTools {

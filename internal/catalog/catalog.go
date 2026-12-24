@@ -1,6 +1,6 @@
 // Package catalog holds the command catalog generated from the UI engine
 // (_ui/scripts/gen-catalog.ts). It is the single source of truth for the
-// tools MCP and the built-in agent expose: every command the browser can run
+// tools MCP exposes: every command the browser can run
 // is described here with its JSON schema.
 package catalog
 

@@ -283,6 +283,9 @@ JLCPCB can panelize for the customer, so this is last.
 
 ### 21. Chat compaction and usage tracking (M)
 
+Removed again in December 2026 with the built-in chat: agents connect over
+MCP and bring their own model. What follows is the plan as it was.
+
 `prune` in `internal/agent/agent.go` only drops old images, and the loop
 stops at `MaxSteps`.
 

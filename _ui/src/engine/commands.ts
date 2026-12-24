@@ -972,6 +972,14 @@ define({
     })
     if (next.decals) next.decals = next.decals.map((d) => ({ ...d, target: ren(d.target) }))
     if (next.groups) next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.map(ren) }))
+    if (next.build) {
+      const b = next.build
+      next.build = {
+        ...b,
+        ...(b.steps ? { steps: b.steps.map((s) => (s.adds ? { ...s, adds: s.adds.map(ren) } : s)) } : {}),
+        ...(b.down ? { down: Object.fromEntries(Object.entries(b.down).map(([n, d]) => [ren(n), d])) } : {}),
+      }
+    }
     if (next.presentation) {
       const p = next.presentation
       next.presentation = {
@@ -1066,6 +1074,10 @@ define({
     if (next.groups) {
       next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.filter((b) => !drop.has(b)) })).filter((g) => g.bodies.length)
       if (!next.groups.length) delete next.groups
+    }
+    if (next.build?.down) {
+      next.build = { ...next.build, down: Object.fromEntries(Object.entries(next.build.down).filter(([n]) => !drop.has(n))) }
+      if (!Object.keys(next.build.down!).length) delete next.build.down
     }
     return {
       doc: next,

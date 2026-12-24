@@ -44,9 +44,6 @@ func (t *Tools) openProjects(ctx context.Context) ([]*store.Project, error) {
 // pick one itself: it may open any project, Ket's project list need not
 // show one.
 func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call Call) (*store.Project, error) {
-	if call.ProjectID != "" {
-		return t.store.GetProject(ctx, call.ProjectID)
-	}
 
 	var ref string
 	if raw, ok := m[projectProp]; ok {

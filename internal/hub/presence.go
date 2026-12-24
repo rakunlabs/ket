@@ -2,7 +2,7 @@ package hub
 
 // Presence: who works on a project right now. People are the signed-in
 // users with a tab open (what each one has selected, which view); agents
-// are the MCP clients and assistants that called a tool on the project
+// are the MCP clients that called a tool on the project
 // lately (their name, what they say they are doing, the objects they work
 // on). Every tab of the project gets the list as it changes:
 //
@@ -29,7 +29,7 @@ var AgentIdle = 10 * time.Minute
 
 // Member is one person or agent working on a project.
 type Member struct {
-	// ID is the author id ops carry ("user:ana", "mcp:<session>@ana", "ai:<conversation>").
+	// ID is the author id ops carry ("user:ana", "mcp:<session>@ana").
 	ID   string `json:"id"`
 	Kind string `json:"kind"` // person | agent
 	Name string `json:"name"`
@@ -90,9 +90,6 @@ func defaultName(info AgentInfo) string {
 	}, client)
 	if client == "" {
 		client = "agent"
-		if strings.HasPrefix(info.Author, "ai:") {
-			client = "assistant"
-		}
 	}
 
 	return client + "-" + shortID(info.Author)

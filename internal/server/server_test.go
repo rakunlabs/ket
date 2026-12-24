@@ -62,7 +62,7 @@ func testServer(t *testing.T) (*Server, *httptest.Server) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	set, err := settings.Load(ctx, st, settings.Settings{})
+	set, err := settings.Load(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}

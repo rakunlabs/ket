@@ -4,7 +4,7 @@
 //   - A browser that edits commits the op it already applied; the hub
 //     writes it to the op log and broadcasts it to the other sessions of the
 //     project.
-//   - MCP and the built-in agent call a command through the hub; it is sent
+//   - MCP clients call a command through the hub; it is sent
 //     to one session of the project (the executor), which runs it, commits
 //     the op if it is a mutation, and answers with the result.
 //
@@ -22,8 +22,8 @@
 //	{"t":"ack","id":"c1","seq":13} / {"t":"nack","id":"c1","error":"...","head":13}
 //	{"t":"op","seq":13,"op":{...},"author":"..."}      another session's op
 //	{"t":"head","head":11,"top":13}                    after undo/redo
-//	{"t":"call","id":"k1","cmd":"box","args":{...},"author":"ai:...","expect":12}
-//	{"t":"activity","author":"ai:...","text":"..."}   what an agent is doing
+//	{"t":"call","id":"k1","cmd":"box","args":{...},"author":"mcp:...","expect":12}
+//	{"t":"activity","author":"mcp:...","text":"..."}   what an agent is doing
 //	{"t":"presence",...} / {"t":"note",...}           see presence.go
 package hub
 

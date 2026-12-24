@@ -10,7 +10,8 @@ import Manifold from 'manifold-3d'
 import manifoldWasmUrl from 'manifold-3d/manifold.wasm?url'
 
 import type { Doc, Selector } from './doc'
-import type { AutorouteOptions, ProfileSource, SweepOptions } from './registry'
+import type { AutorouteOptions, PlacedBodies, PrintPlanOptions, ProfileSource, SweepOptions } from './registry'
+import type { TrySpec } from './kernel/motion-run'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions } from './kernel/game'
@@ -85,10 +86,12 @@ export type WorkerRequest =
   | { id: number; type: 'between'; a: string | [number, number, number]; b: string | [number, number, number] }
   | { id: number; type: 'sketch'; name: string }
   | { id: number; type: 'board'; drc?: boolean }
-  | { id: number; type: 'export'; format: 'step' | 'stl' | '3mf'; names: string[]; models?: Record<string, string> }
+  | { id: number; type: 'export'; format: 'step' | 'stl' | '3mf'; names: string[]; models?: Record<string, string>; placed?: PlacedBodies }
+  | { id: number; type: 'print_plan'; opts: PrintPlanOptions }
   | { id: number; type: 'gears' }
   | { id: number; type: 'motion' }
   | { id: number; type: 'simulate'; seconds: number; samples: number }
+  | { id: number; type: 'try'; spec: TrySpec }
   | { id: number; type: 'game'; opts: GameExportOptions }
   | { id: number; type: 'sweep'; opts: SweepOptions }
   | { id: number; type: 'mechanisms' }
@@ -198,7 +201,13 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         result = await k.sectionImage(req.names, req.axis, req.at)
         break
       case 'export':
-        result = await k.export(req.format, req.names, req.models)
+        result = await k.export(req.format, req.names, req.models, req.placed)
+        break
+      case 'try':
+        result = await k.tryIt(doc!, req.spec)
+        break
+      case 'print_plan':
+        result = k.printPlan(req.opts)
         break
       case 'gears':
         result = k.gearReport()

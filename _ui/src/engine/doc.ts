@@ -667,6 +667,8 @@ export interface Doc {
   explode?: Explode
   /** How the design is presented (display only): labelled callouts and a guided tour. */
   presentation?: Presentation
+  /** How it is made: the printer, which way parts print, tools and assembly steps. */
+  build?: BuildInfo
   /** Named sets of bodies (the lid with its clear windows): export and select them together. */
   groups?: BodyGroup[]
   /** Named variants of the design: parameter values that replace the base ones. */
@@ -726,6 +728,27 @@ export function withConfiguration(doc: Doc, configuration: string | undefined): 
  */
 export interface Explode {
   steps: { names: string[]; offset: Vec3E; note?: string }[]
+}
+
+/** What the person who builds the design needs (changes no geometry). */
+export interface BuildInfo {
+  /** A printer of PRINTERS, or a bed of its own size. */
+  printer?: string
+  bed?: [number, number, number]
+  /** Per body, the model direction that lies on the print bed. */
+  down?: Record<string, '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z'>
+  tools?: string[]
+  steps?: BuildStep[]
+}
+
+export interface BuildStep {
+  title: string
+  text?: string
+  /** Bodies put in place, or a prefix ending in "*". */
+  adds?: string[]
+  /** Things used that are not bodies (glue, wood screws). */
+  hardware?: string[]
+  view?: TourView
 }
 
 /** A named set of bodies that belong together, e.g. a printed shell and the clear parts printed into it. */

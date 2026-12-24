@@ -67,7 +67,7 @@
         <button class="btn btn-ghost ml-auto px-1.5" onclick={() => (open = false)}><X size={15} /></button>
       </div>
       <p class="mb-3 text-ink-2">
-        Editors change the design and use the assistant; viewers watch and export. Share with a group to give all its members access. Account roles still apply: a read-only account stays read-only.
+        Editors change the design, also with their agents; viewers watch and export. Share with a group to give all its members access. Account roles still apply: a read-only account stays read-only.
       </p>
 
       {#if access.isOwner}

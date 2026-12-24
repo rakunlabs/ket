@@ -18,6 +18,7 @@ export async function prepareOperation(ctx: Ctx, op: Op, kernelFor: (doc: Doc) =
   for (const [i, step] of (args as { steps: Op[] }).steps.entries()) {
     try {
       if (step.cmd === 'batch') throw new Error('batches cannot be nested')
+      if (step.cmd === 'restore_version') throw new Error('restore_version replaces the whole design: call it on its own, then batch the changes on top')
       const current = { ...ctx, doc, kernel: kernelFor(doc), projectOps: [...(ctx.projectOps ?? []), ...prepared] }
       const next = await prepareOperation(current, step, kernelFor)
       doc = applyOp(doc, next).doc

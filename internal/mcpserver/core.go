@@ -34,7 +34,7 @@ var coreCommands = map[string]bool{
 // CoreTools is the tool list of core mode: projects, proposals, the core
 // commands and the two that reach the rest.
 func (t *Tools) CoreTools() []Tool {
-	all := t.List(ScopeMCP)
+	all := t.List()
 	commands := map[string]bool{}
 	for _, c := range t.cat.Commands {
 		commands[c.Name] = true
@@ -126,7 +126,7 @@ func (t *Tools) findCommands(args json.RawMessage) (Result, error) {
 		c := t.cat.Commands[h.i]
 		m := map[string]any{"name": c.Name, "group": c.Group, "kind": string(c.Kind), "description": c.Description, "tool": coreCommands[c.Name]}
 		if withSchema {
-			m["schema"] = json.RawMessage(t.schema(c.Schema, ScopeMCP))
+			m["schema"] = json.RawMessage(t.schema(c.Schema))
 			if len(c.Examples) > 0 {
 				m["examples"] = c.Examples
 			}
@@ -150,7 +150,7 @@ func (t *Tools) runCommand(ctx context.Context, args json.RawMessage, call Call)
 		return Result{}, errors.New("run_command runs Ket commands, not itself")
 	}
 	known := false
-	for _, tool := range t.List(ScopeMCP) {
+	for _, tool := range t.List() {
 		if tool.Name == in.Command {
 			known = true
 			break

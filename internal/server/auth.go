@@ -25,7 +25,6 @@ import (
 const (
 	permRead     = "projects:read"
 	permWrite    = "projects:write"
-	permAI       = "ai:use"
 	permSettings = "settings:write"
 )
 

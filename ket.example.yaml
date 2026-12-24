@@ -4,7 +4,7 @@
 #
 # This file holds infrastructure only. Everything else is set in the app:
 # open Ket, sign up (the first account is the administrator), then
-# Settings → AI providers, Users, Access & server, PCB tools.
+# Settings → Users, Groups, Sign-in providers, Access & server.
 
 log_level: info
 

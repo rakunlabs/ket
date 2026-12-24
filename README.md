@@ -6,8 +6,8 @@
 [![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/rakunlabs/ket/ci.yml?branch=main&logo=github&style=flat-square&label=ci)](https://github.com/rakunlabs/ket/actions)
 
 Parametric CAD and PCB design in one document, built to be driven by AI.
-Describe a part or a board in the chat panel, or point Claude Code / Cursor
-at the MCP endpoint, and watch it being modelled, routed, checked and
+Point your AI agent (Claude Code, OpenCode, Codex, Cursor, ...) at the MCP
+endpoint, describe a part or a board, and watch it being modelled, routed, checked and
 rendered live in the browser. The board and its parts are bodies of the 3D
 model, so an enclosure is designed around them with the same parameters.
 
@@ -32,9 +32,6 @@ make build && ./bin/ket  # http://localhost:8080
 Open Ket and create the first account: it becomes the administrator (and
 owns any projects made before accounts). Then **Settings**:
 
-- **AI providers**: any OpenAI-compatible endpoint (OpenAI, OpenRouter,
-  Ollama, vLLM...), with a connection test. Keys are encrypted in the
-  database and never sent back to the browser.
 - **Users**: add people, roles (admin, editor, viewer), disable, reset
   passwords.
 - **Groups**: teams of users; share a project with a group to give all its
@@ -46,8 +43,7 @@ owns any projects made before accounts). Then **Settings**:
 - **Access & server**: open sign-up, role of new accounts, public URL.
 
 `ket.yaml` (optional, see `ket.example.yaml`) holds infrastructure only:
-database DSN, port, base path. An `ai:` section from an older config seeds
-the settings once, on first start.
+database DSN, port, base path.
 
 Releases are made by GoReleaser on a `v*` tag: archives for Linux, macOS
 and Windows (amd64, arm64) and a multi-arch image on ghcr.io. `make
@@ -92,7 +88,7 @@ The two ways of working on the UI:
 
 Commands live in the TypeScript registry under `_ui/src/engine`. After
 adding or changing one, run `make gen` so `internal/catalog/catalog.json`,
-and with it the MCP tools and the built-in agent, match it.
+and with it the MCP tools, match it.
 
 Checks before a commit:
 
@@ -121,11 +117,11 @@ orders or pays automatically. See [project files and manufacturing](docs/project
 for the versioned format, external-asset limitations and readiness checks.
 
 ```
-MCP client ─┐                         ┌─ browser tab (Svelte UI)
-            ├─ Go server ──WebSocket──┤   command registry + op log
-chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM)
+                                      ┌─ browser tab (Svelte UI)
+MCP client ─── Go server ──WebSocket──┤   command registry + op log
+               (ada, hub)             └─ kernel worker (OpenCascade WASM)
                     │
-                 PostgreSQL: projects, op log, conversations
+                 PostgreSQL: projects, op log
 ```
 
 - **The document** is JSON: parameters (numbers or expressions such as
@@ -135,12 +131,12 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   features that changed are recomputed.
 - **One command registry** (`_ui/src/engine`) defines every operation with
   a zod schema. `pnpm gen` writes `internal/catalog/catalog.json`, which the
-  server turns into MCP tools and the agent's tools. The UI, MCP and the
-  chat agent therefore have exactly the same capabilities.
+  server turns into MCP tools. The UI and agents therefore have exactly
+  the same capabilities.
 - **Op log**: every change is one op (`{cmd, args}`, or an atomic `batch`)
   in PostgreSQL. Undo/redo move the head; replaying 1..head rebuilds the
   document. Other tabs get each op live.
-- **The hub** relays a tool call from MCP or the agent to the browser that
+- **The hub** relays a tool call from MCP to the browser that
   has the project open; the browser runs it and answers with a compact
   result (what changed, bounding boxes, volumes, errors, warnings).
 - **Tabs**: several projects open side by side, one tab each (Alt+1..9).
@@ -207,7 +203,7 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   stock problems; prices refresh daily.
 - **Loft and sweep**: blend between sections; sweep a profile along a path
   with rounded bends.
-- **Proposals**: the agent (chat "propose", or `start_proposal` over MCP)
+- **Proposals**: the agent (`start_proposal`)
   works on a branch that opens in its own tab, so the design stays open in
   the project's tab. The proposal tab shows the changes against the current
   design and accepts or rejects it; a proposal made on an older design is
@@ -234,14 +230,8 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   2.1 or personal tokens, op log authors per user. Login sessions live in
   PostgreSQL (signed and encrypted with keys generated on first start), so
   restarts keep everyone signed in. Projects belong to their creator and are shared
-  with people or groups as viewer or editor (Share button); MCP and the assistant see
+  with people or groups as viewer or editor (Share button); agents see
   only what the user may see.
-- **Chat agent** (`internal/agent`): the tool loop runs on the server
-  against any OpenAI-compatible endpoint, so API keys stay on the server.
-  Renders go to vision models as images. Usage is recorded per user and
-  project (as the provider reports it, else estimated), an optional monthly
-  token limit applies per user, and long conversations are summarized so
-  each request stays small.
 - **Mechanisms and motion**: involute gears (spur, helical, herringbone,
   internal, rack, worm, bevel) meshed by solved centers and phases;
   planetary, cam, Geneva and belt drives; joints and simple physics
@@ -313,6 +303,21 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
   Blender, with its own generators such as Tripo or Hunyuan3D) can make an
   organic part there and fit hard parts around it here; no generator API is
   needed in Ket itself.
+- **Marks**: **Change** (A) in the 3D view: click a place or circle an area
+  and write what should change; your agent reads the words, the picture and
+  the faces, sizes and features under the mark (`get_marks`). Model files and drawings can be dropped on the view.
+- **Versions**: History → restore shows what going back changes and brings an
+  earlier design back as a new change, so nothing is lost
+  (`compare_versions`, `restore_version`).
+- **Build**: the Build panel lays the printed parts on your printer's bed
+  (side down, supports, plates, one 3MF per plate: `set_printer`,
+  `plan_print`), lists what to buy and make, and shows the assembly steps in
+  the 3D view (`set_build_steps`, `get_build`, `export_build_guide`). Without
+  a printer: `cut_list` plans boards and cuts, `export_template` writes 1:1
+  paper templates over several pages.
+- **Try it**: pull and push the design with the mouse as a real object: it
+  stands or tips, wheels roll, gears and linkages turn with the part you
+  move (`try_it` for agents: forces in newtons). Rigid parts, an estimate.
 - **Drawings**: hidden-line views with dimensions as SVG, PDF or DXF.
 - **Electrical rules**: pin intent from datasheets (`set_pin_rules`) and
   `run_erc` for driver conflicts, no-connects and required pins.
@@ -333,26 +338,25 @@ chat panel ─┘  (ada, hub, agent)      └─ kernel worker (OpenCascade WASM
 ```
 cmd/ket/            main: into.Init(run)
 internal/config/    chu config: infrastructure only (KET_ env prefix)
-internal/settings/  admin settings (AI providers, sign-up, PCB tools), encrypted keys
+internal/settings/  admin settings (sign-up, public URL), encrypted secrets
 internal/sso/       OAuth2 / OIDC sign-in providers, claim → role/group sync
 internal/store/     PostgreSQL (pgx) + muz migrations
 internal/hub/       browser sessions, op commits, command relay
 internal/catalog/   generated command catalog (catalog.json)
 internal/mcpserver/ tools from the catalog; MCP streamable HTTP
-internal/agent/     built-in chat agent (OpenAI-compatible)
 internal/auth/      ada Auth Kit (copied reference: users, roles, OAuth wiring)
 internal/parts/     LCSC/EasyEDA parts proxy + cache
-internal/server/    ada routes, websocket, SSE chat, embedded UI
+internal/server/    ada routes, websocket, embedded UI
 _ui/src/engine/     document, expressions, commands, kernel (replicad),
                     sketches (planegcs)
 _ui/src/engine/pcb/ footprints, board, DRC, ratsnest, autoroute, Gerber
 _ui/src/lib/        session (op log + sync), kernel worker client, 3D scene
-_ui/src/components/ sidebar, viewport, chat
+_ui/src/components/ sidebar, viewport, panels
 ```
 
 ## Roadmap
 
-1. ~~Skeleton, op log, MCP, chat agent, CAD primitives and operations~~
+1. ~~Skeleton, op log, MCP, CAD primitives and operations~~
 2. ~~Constrained 2D sketches (planegcs), revolve~~
 3. ~~PCB: LCSC parts, nets by pin name, autoroute, DRC, Gerber/BOM/CPL~~
 4. ~~Board ↔ enclosure: outline from a sketch, part blocks as bodies, fit checks~~
@@ -364,7 +368,7 @@ _ui/src/components/ sidebar, viewport, chat
 10. ~~[Roadmap phases 0–4](docs/roadmap.md): E2E tests and releases, configurations,
     mechanical features, drawings, instances, keep-outs, teardrops, stackups,
     differential pairs, KiCad import/export, interactive routing, sheets,
-    panels, assistant usage and compaction, MCP core mode, templates and blocks~~
+    panels, MCP core mode, templates and blocks~~
 
 What is planned next, and how each item is verified, lives in
 [docs/roadmap.md](docs/roadmap.md).

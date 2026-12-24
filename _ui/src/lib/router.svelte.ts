@@ -24,7 +24,7 @@ class Router {
   /** The settings tab, when on #/settings. */
   get settings(): string | undefined {
     const m = /^\/settings(?:\/([^/?]+))?/.exec(this.path)
-    return m ? (m[1] ?? 'ai') : undefined
+    return m ? (m[1] ?? 'users') : undefined
   }
 
   /** Query parameters of the current route (#/?q=x). */

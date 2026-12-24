@@ -70,7 +70,23 @@
     const el = event.currentTarget as HTMLInputElement
     const file = el.files?.[0]
     el.value = ''
-    if (!file) return
+    if (file) await importFile(file)
+  }
+
+  /** Files dropped on the workspace, one after the other. */
+  export async function importFiles(files: File[]) {
+    if (busy) return toasts.show('Another file is still being added.', 'error')
+    for (const f of files) {
+      if (!/\.(stl|3mf|step|stp|glb|obj|ply|svg|dxf)$/i.test(f.name)) {
+        toasts.show(`${f.name}: drop STEP, STL, 3MF, GLB, OBJ, PLY, SVG or DXF files.`, 'error')
+        continue
+      }
+      await importFile(f)
+      if (error) toasts.show(error, 'error')
+    }
+  }
+
+  async function importFile(file: File) {
     busy = `Uploading ${file.name}…`
     error = ''
     try {
@@ -79,6 +95,7 @@
       if (up.objects && up.objects.length > 1) {
         // A slicer project: let the user choose which objects to bring in.
         picked = { ...picked, [up.id]: [] }
+        open = true
         busy = ''
         return
       }

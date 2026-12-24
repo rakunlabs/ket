@@ -21,7 +21,7 @@ import (
 // list: the everyday commands, plus find_commands and run_command for the
 // rest. The default is every command as its own tool.
 func (t *Tools) Handler(base func(*http.Request) string) http.Handler {
-	full := t.server(t.List(ScopeMCP), t.Guide())
+	full := t.server(t.List(), t.Guide())
 	core := t.server(t.CoreTools(), t.Guide()+"\n\n## Tools in this session\nOnly the everyday commands are tools here. For any other command named in this guide, call find_commands (by words or group) to get its schema, then run_command.")
 	pick := func(r *http.Request) *mcp.Server {
 		if r.URL.Query().Get("tools") == "core" || strings.EqualFold(r.Header.Get("X-Ket-Tools"), "core") {

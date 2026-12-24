@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { Bot, ChevronLeft, Download, Focus, GitBranch, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
+  import { Bot, ChevronLeft, Download, Focus, GitBranch, Hammer, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import Chat from '../components/Chat.svelte'
   import AccountMenu from '../components/AccountMenu.svelte'
   import Logo from '../components/Logo.svelte'
   import ThemeToggle from '../components/ThemeToggle.svelte'
   import ProposalBar from '../components/ProposalBar.svelte'
+  import BuildPanel from '../components/BuildPanel.svelte'
   import TeamPanel from '../components/TeamPanel.svelte'
   import ShareDialog from '../components/ShareDialog.svelte'
   import ImportModel from '../components/ImportModel.svelte'
@@ -16,12 +16,11 @@
   import BoardView from '../components/BoardView.svelte'
   import SchematicView from '../components/SchematicView.svelte'
   import Viewport from '../components/Viewport.svelte'
-  import { api, type Project, type ProviderInfo, type TemplateInfo } from '../lib/api'
+  import { api, type Project, type TemplateInfo } from '../lib/api'
   import { ProjectAccess, provideAccess } from '../lib/access.svelte'
   import { NotYoursError, Session } from '../lib/session.svelte'
   import { type Tab, tabs } from '../lib/tabs.svelte'
   import { toasts } from '../lib/toasts'
-  import type { DesignProblem } from '../engine/problems'
 
   let { tab, visible }: { tab: Tab; visible: boolean } = $props()
 
@@ -34,32 +33,12 @@
   provideAccess(access)
   let project = $state<Project>()
   let loadError = $state('')
-  // The assistant panel starts closed; the choice is kept per browser.
-  const CHAT_KEY = 'ket.chat'
-  let showChat = $state(chatOpen())
   let showTeam = $state(false)
+  let showBuild = $state(false)
   const others = $derived(session.people.filter((p) => !session.isMe(p.id)).length + session.agents.length)
-
-  function chatOpen(): boolean {
-    try {
-      return localStorage.getItem(CHAT_KEY) === 'open'
-    } catch {
-      return false
-    }
-  }
-  let providers = $state<ProviderInfo[]>([])
-  const canChat = $derived(account.can('ai:use') && access.canEdit && providers.length > 0)
-
-  function toggleChat() {
-    showChat = !showChat
-    try {
-      if (showChat) localStorage.setItem(CHAT_KEY, 'open')
-      else localStorage.removeItem(CHAT_KEY)
-    } catch {
-      // Storage blocked: the choice lasts for this page.
-    }
-  }
   let viewport = $state<Viewport>()
+  let importModel = $state<ImportModel>()
+  let dropping = $state(false)
   let boardView = $state<BoardView>()
   let mode = $state<'3d' | 'pcb' | 'sch'>('3d')
   let schView = $state<SchematicView>()
@@ -75,17 +54,11 @@
     })
   })
 
-  function requestRepair(problem: DesignProblem) {
-    showChat = true
-    session.assistantRequest = { prompt: `Please investigate and repair this design problem on a proposal branch.\nProblem ID: ${problem.id}\n${problem.message}\nAffected objects: ${problem.objects.join(', ') || '(see report)'}\nGuidance: ${problem.fix}\nStart with get_document and get_problems for current evidence. Use preview_changes for a focused repair, then apply it on the proposal. Preserve unrelated work; do not delete/weaken checks or invent electrical pin types. Finish with get_problems and relevant renders; state any remaining problems and verification limits.` }
-  }
-
   onMount(async () => {
     try {
       project = await api.project(projectID)
       access.access = project.access
       if (!tab.branch) tabs.rename(tab.id, project.name)
-      if (account.can('ai:use')) providers = await api.providers().catch(() => [])
       await session.open()
     } catch (e) {
       loadError = (e as Error).message
@@ -356,13 +329,10 @@
         </details>
       {/if}
       {#if session.doc.pcb}<button class="btn" onclick={() => exportFab()}><Download size={14} /> Gerber</button>{/if}
-      <ImportModel {projectID} {session} canEdit={access.canEdit} />
+      <ImportModel bind:this={importModel} {projectID} {session} canEdit={access.canEdit} />
       <ExportModel {session} name={project?.name ?? 'model'} />
-      {#if canChat}
-        <button class={['btn', showChat && 'on']} aria-pressed={showChat} onclick={toggleChat}>
-          <Bot size={14} /> Assistant
-        </button>
-      {/if}
+      <button class={['btn', showBuild && 'on']} aria-pressed={showBuild} title="Build: print plates, shopping list, templates and assembly steps" onclick={() => { showBuild = !showBuild; if (showBuild) mode = '3d' }}><Hammer size={14} /> Build</button>
+      <a class="btn hover:no-underline" href="#/settings/about" title="Work on this design with an AI agent (Claude Code, OpenCode, Codex, ...) over MCP"><Bot size={14} /> Connect agent</a>
       {#if session.building}<button class="btn text-xs" onclick={() => session.run('cancel_operation', {}, session.me).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
       {#if project}<ShareDialog {project} />{/if}
       <ThemeToggle />
@@ -384,17 +354,35 @@
     <div class="note danger m-6">{loadError}</div>
   {:else}
     <div class="flex min-h-0 flex-1">
-      <Sidebar {session} onrepair={canChat ? requestRepair : undefined} />
-      <main class="relative min-w-0 flex-1">
+      <Sidebar {session} />
+      <main
+        class="relative min-w-0 flex-1"
+        ondragover={(e) => {
+          if (!access.canEdit || !e.dataTransfer?.types.includes('Files')) return
+          e.preventDefault()
+          dropping = true
+        }}
+        ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dropping = false }}
+        ondrop={(e) => {
+          dropping = false
+          const files = [...(e.dataTransfer?.files ?? [])]
+          if (!access.canEdit || !files.length) return
+          e.preventDefault()
+          void importModel?.importFiles(files)
+        }}
+      >
+        {#if dropping}
+          <div class="pointer-events-none absolute inset-2 z-20 grid place-items-center border-2 border-dashed border-sel-ink bg-bg/70"><span class="pop px-4 py-2 font-medium">Drop a model or drawing to add it</span></div>
+        {/if}
         <div class={['absolute inset-0', mode !== '3d' && 'invisible']}><Viewport bind:this={viewport} {session} active={mode === '3d'} /></div>
         <div class={['absolute inset-0', mode !== 'pcb' && 'invisible']}><BoardView bind:this={boardView} {session} active={mode === 'pcb'} /></div>
         <div class={['absolute inset-0', mode !== 'sch' && 'invisible']}><SchematicView bind:this={schView} {session} /></div>
       </main>
+      {#if showBuild}
+        <BuildPanel {session} name={project?.name ?? 'design'} onclose={() => (showBuild = false)} />
+      {/if}
       {#if showTeam}
         <TeamPanel {session} {projectID} canEdit={access.canEdit} onclose={() => (showTeam = false)} />
-      {/if}
-      {#if showChat && canChat}
-        <Chat {session} {projectID} {providers} />
       {/if}
     </div>
   {/if}

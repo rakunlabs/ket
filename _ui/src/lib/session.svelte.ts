@@ -13,6 +13,8 @@
 // their own changes and cancel only their own queued commands.
 
 import { type Doc, type Op, applyOp, command, emptyDoc, mutationReport, parseArgs, prepareOperation, replayOperations } from '../engine'
+import type { PrintPlan } from '../engine/print-plan'
+import type { Mark } from '../engine/marks'
 import type { BuildResult, MeshData, SketchLines } from '../engine/kernel'
 import type { BoardRenderOptions, Ctx, RenderOptions, Services } from '../engine/registry'
 import type { BoardState } from '../engine/pcb/state'
@@ -78,7 +80,12 @@ export interface Proposal {
 export class Session {
   recovery = $state<import('../engine/operations').ReplayFailure>()
   focusTarget = $state<import('../engine/registry').FocusTarget>()
-  assistantRequest = $state<{ prompt: string }>()
+  /** The print plan the 3D view shows on the printer's bed; undefined: the assembly. */
+  printView = $state.raw<PrintPlan>()
+  /** Bodies the 3D view shows for a build step: there so far, and new in it. */
+  stepView = $state.raw<{ present: string[]; adds: string[]; view?: string }>()
+  /** Places the user marked in the 3D view, for agents (get_marks); the last few of this tab. */
+  marks = $state.raw<Mark[]>([])
   // The document, build result and log are replaced as a whole, never edited in place: raw state. A deep
   // proxy makes every read of a large document (a routed board) a tracked one, in drawing and in JSON alike.
   doc = $state.raw<Doc>(emptyDoc())
@@ -581,6 +588,7 @@ export class Session {
       recovery: this.recovery,
       focus: (target: import('../engine/registry').FocusTarget) => { this.focusTarget = target },
       kernelFor: (doc: Doc) => this.kernel.api(doc),
+      marks: this.marks,
       revision: this.head,
       interrupt: () => this.interruptOperation(author),
     }

@@ -36,6 +36,9 @@ export function diffDocs(main: Doc, next: Doc): Change[] {
   out.push(...compare('material', main.materials, next.materials, (m) => m.name))
   out.push(...compare('decal', main.decals, next.decals, (d) => d.name, (d) => d.target))
   out.push(...compare('group', main.groups, next.groups, (g) => g.name, (g) => g.bodies.join(', ')))
+  if ((main.build?.printer ?? main.build?.bed?.join()) !== (next.build?.printer ?? next.build?.bed?.join())) out.push({ kind: 'changed', what: 'printer', detail: next.build?.printer ?? next.build?.bed?.join(' × ') })
+  if (JSON.stringify(main.build?.down) !== JSON.stringify(next.build?.down)) out.push({ kind: 'changed', what: 'print directions' })
+  if (JSON.stringify([main.build?.steps, main.build?.tools]) !== JSON.stringify([next.build?.steps, next.build?.tools])) out.push({ kind: 'changed', what: 'build steps', detail: `${main.build?.steps?.length ?? 0} → ${next.build?.steps?.length ?? 0}` })
   const mp = main.pcb
   const np = next.pcb
   if (!mp && np) out.push({ kind: 'added', what: 'board' })

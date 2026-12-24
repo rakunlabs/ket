@@ -1,6 +1,7 @@
 // Three.js scene for the model: the interactive viewport and offscreen
 // renders for agents (fixed camera views, highlights, section cuts).
 
+import { samplesIn } from './lasso'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
@@ -214,8 +215,74 @@ export class Scene3D {
     return v
   }
 
+  private bedGroup = new THREE.Group()
+  private onBed: Map<string, { t: V3; q: [number, number, number, number] }> | undefined
+
+  /**
+   * The parts as they lie on the printer's plates (plan_print), side by side,
+   * with everything that is not printed hidden; undefined goes back to the
+   * assembly. Display only.
+   */
+  setPrintBed(plan: import('../engine/print-plan').PrintPlan | undefined) {
+    if (!plan && !this.onBed) return
+    for (const o of [...this.bedGroup.children]) {
+      this.bedGroup.remove(o)
+      disposeTree(o)
+    }
+    if (!plan) this.onBed = undefined
+    else {
+      const [w, d] = plan.bed
+      this.onBed = new Map(plan.placements.flatMap((p) => p.bodies.map((n) => [n, { q: p.q, t: [p.t[0] + p.plate * (w + 30), p.t[1], p.t[2]] as V3 }] as const)))
+      for (let i = 0; i < Math.max(1, plan.plates); i++) {
+        const pts: THREE.Vector3[] = []
+        for (let x = 0; x <= w + 1e-6; x += w / Math.round(w / 20)) pts.push(new THREE.Vector3(x, 0, 0), new THREE.Vector3(x, d, 0))
+        for (let y = 0; y <= d + 1e-6; y += d / Math.round(d / 20)) pts.push(new THREE.Vector3(0, y, 0), new THREE.Vector3(w, y, 0))
+        const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: EDGE, transparent: true, opacity: 0.4 }))
+        const plate = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({ color: EDGE, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }))
+        plate.position.set(w / 2, d / 2, -0.05)
+        lines.add(plate)
+        lines.position.x = i * (w + 30)
+        this.bedGroup.add(lines)
+      }
+    }
+    for (const g of [this.sketchGroup, this.partGroup, this.copperGroup]) g.visible = !plan
+    this.placeBodies()
+    this.frame()
+  }
+
+  private step: { present: Set<string>; adds: Set<string> } | undefined
+
+  /** A build step: only what is there so far, the new parts tinted; undefined shows everything. Display only. */
+  setStep(s: { present: string[]; adds: string[]; view?: string } | undefined) {
+    if (!s && !this.step) return
+    const first = !this.step
+    this.step = s && { present: new Set(s.present), adds: new Set(s.adds) }
+    this.setMeshes(this.meshes)
+    if (s) {
+      const shot = this.shotOf(s.view, first ? undefined : s.present)
+      this.camera.position.copy(shot.position)
+      this.controls.target.copy(shot.target)
+      this.controls.update()
+      this.updateClipping()
+    }
+  }
+
   /** Puts every body (and part model) at its pose plus its display offset. */
   private placeBodies() {
+    if (this.onBed) {
+      for (const o of this.model.children) {
+        const p = this.onBed.get(o.userData.name as string)
+        o.visible = !!p
+        if (!p) continue
+        o.quaternion.set(...p.q)
+        o.position.set(...p.t)
+      }
+      return
+    }
+    const step = this.step
+    for (const o of this.model.children) o.visible = !step || step.present.has(o.userData.name as string)
+    if (step) for (const o of this.partGroup.children) o.visible = step.present.has(o.userData.name as string)
+    this.copperGroup.visible = !step || step.present.has('board')
     for (const o of this.model.children) {
       const name = o.userData.name as string
       const p = this.poses?.get(name)
@@ -230,9 +297,26 @@ export class Scene3D {
     }
     for (const o of this.partGroup.children) {
       const base = o.userData.base as THREE.Vector3 | undefined
-      if (base) o.position.copy(base).add(this.offsetOf(o.userData.name as string))
+      if (!base) continue
+      const turn = (o.userData.turn ??= o.quaternion.clone()) as THREE.Quaternion
+      const p = this.poses?.get(o.userData.name as string)
+      o.position.copy(base)
+      o.quaternion.copy(turn)
+      if (p) {
+        const q = new THREE.Quaternion(...p.q)
+        o.position.applyQuaternion(q).add(new THREE.Vector3(...p.t))
+        o.quaternion.premultiply(q)
+      }
+      o.position.add(this.offsetOf(o.userData.name as string))
     }
-    for (const o of this.copperGroup.children) o.position.copy(this.offsetOf('board'))
+    const board = this.poses?.get('board')
+    for (const o of this.copperGroup.children) {
+      o.position.copy(this.offsetOf('board'))
+      o.quaternion.identity()
+      if (!board) continue
+      o.quaternion.set(...board.q)
+      o.position.add(new THREE.Vector3(...board.t))
+    }
     this.placeTraces()
   }
 
@@ -677,6 +761,7 @@ export class Scene3D {
     this.scene.add(this.model)
     this.scene.add(this.sketchGroup)
     this.scene.add(this.partGroup)
+    this.scene.add(this.bedGroup)
     this.scene.add(this.copperGroup)
     this.scene.add(this.measureGroup)
     this.scene.add(this.capGroup)
@@ -794,10 +879,10 @@ export class Scene3D {
     for (const m of meshes) {
       if (hidden.has(m.name) || next.has(m.name)) continue
       const selected = m.name === this.selected
-      const sig = `${look}|${selected}|${m.key}|${m.color}|${m.opacity}|${m.material ? JSON.stringify(m.material) : ''}|${m.decals ? JSON.stringify(m.decals) : ''}`
+      const sig = `${look}|${selected}|${m.key}|${m.color}|${m.opacity}|${this.step?.adds.has(m.name) ?? false}|${m.material ? JSON.stringify(m.material) : ''}|${m.decals ? JSON.stringify(m.decals) : ''}`
       const old = this.shown.get(m.name)
       if (old && old.sig === sig && old.vertices === m.vertices && old.colors === m.colors) next.set(m.name, old)
-      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, undefined, this.clip, true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
+      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, this.step?.adds.has(m.name) ? HIGHLIGHT : undefined, this.clip, true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
     }
     for (const [name, old] of this.shown) {
       if (next.get(name) === old) continue
@@ -1024,7 +1109,7 @@ export class Scene3D {
   frame(dir: THREE.Vector3 = new THREE.Vector3(0.8, -1, 0.75), names?: string[]) {
     const box = new THREE.Box3()
     if (names?.length) for (const object of this.model.children) if (names.includes(object.userData.name)) box.expandByObject(object)
-    if (box.isEmpty()) box.setFromObject(this.model)
+    if (box.isEmpty()) box.setFromObject(this.onBed ? this.bedGroup : this.model)
     if (box.isEmpty()) box.set(new THREE.Vector3(-50, -50, 0), new THREE.Vector3(50, 50, 30))
     const center = box.getCenter(new THREE.Vector3())
     const size = box.getSize(new THREE.Vector3()).length()
@@ -1064,6 +1149,87 @@ export class Scene3D {
     }
     const p = hit.point
     return { name, face, point: [round(p.x), round(p.y), round(p.z)] }
+  }
+
+  /**
+   * What lies under a mark on the canvas (CSS px): the face or edge at a
+   * point, or the faces inside a drawn outline with their share of it. Points
+   * are as built, also when bodies are exploded, moved or playing.
+   */
+  markHits(outline: { x: number; y: number }[]): { name: string; face?: number; edge?: number; point: V3; normal?: V3; share?: number }[] {
+    const r = this.canvas.getBoundingClientRect()
+    const built = (name: string, p: V3): V3 => {
+      const o = this.model.children.find((c) => c.userData.name === name)
+      if (!o) return p
+      o.updateMatrixWorld()
+      const v = o.worldToLocal(new THREE.Vector3(...p))
+      return [round(v.x), round(v.y), round(v.z)]
+    }
+    if (outline.length < 3) {
+      const [x, y] = [r.left + outline[0].x, r.top + outline[0].y]
+      const hit = this.pick(x, y)
+      if (!hit) return []
+      const edge = this.pickEdge(x, y)
+      return [{ name: hit.name, point: built(hit.name, hit.point), ...(edge ? { edge: edge.edge } : hit.face >= 0 ? { face: hit.face } : {}) }]
+    }
+    const groups = new Map<string, { name: string; face: number; points: V3[] }>()
+    let total = 0
+    for (const p of samplesIn(outline)) {
+      total++
+      const hit = this.pick(r.left + p.x, r.top + p.y)
+      if (!hit) continue
+      const key = `${hit.name}|${hit.face}`
+      if (!groups.has(key)) groups.set(key, { name: hit.name, face: hit.face, points: [] })
+      groups.get(key)!.points.push(hit.point)
+    }
+    return [...groups.values()]
+      .sort((a, b) => b.points.length - a.points.length)
+      .slice(0, 6)
+      // The middle sample, not the average: that one is on the surface.
+      .map((g) => ({ name: g.name, point: built(g.name, g.points[g.points.length >> 1]), ...(g.face >= 0 ? { face: g.face } : {}), share: g.points.length / total }))
+  }
+
+  /** Where the camera looks (unit vector). */
+  lookDirection(): V3 {
+    const d = this.camera.getWorldDirection(new THREE.Vector3())
+    return [round(d.x), round(d.y), round(d.z)]
+  }
+
+  /** The view as on screen with a mark drawn in red, as a JPEG data URL. */
+  markPicture(outline: { x: number; y: number }[], max = 1280): string {
+    const w = this.canvas.clientWidth || 1
+    const h = this.canvas.clientHeight || 1
+    const k = Math.min(max / Math.max(w, h), this.canvas.width / w)
+    const c = document.createElement('canvas')
+    c.width = Math.round(w * k)
+    c.height = Math.round(h * k)
+    const g = c.getContext('2d')!
+    g.fillStyle = '#fff'
+    g.fillRect(0, 0, c.width, c.height)
+    g.drawImage(this.canvas, 0, 0, c.width, c.height)
+    g.strokeStyle = '#e11d1d'
+    g.lineWidth = 3 * k
+    g.beginPath()
+    if (outline.length < 3) g.arc(outline[0].x * k, outline[0].y * k, 16 * k, 0, Math.PI * 2)
+    else outline.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)))
+    g.closePath()
+    g.stroke()
+    return c.toDataURL('image/jpeg', 0.88)
+  }
+
+  /** The point under the cursor on the plane through at that faces the camera: where a pulled body is taken. */
+  dragPoint(clientX: number, clientY: number, at: V3): V3 {
+    const r = this.canvas.getBoundingClientRect()
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera)
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), new THREE.Vector3(...at))
+    const p = ray.ray.intersectPlane(plane, new THREE.Vector3())
+    return p ? [p.x, p.y, p.z] : at
+  }
+
+  /** Off while the pointer draws on the view instead of turning it. */
+  setOrbit(on: boolean) {
+    this.controls.enabled = on
   }
 
   /**

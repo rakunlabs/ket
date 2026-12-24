@@ -20,7 +20,7 @@ export async function createProject(page: Page, name: string) {
   await page.getByLabel('New project name').fill(name)
   await page.getByRole('button', { name: 'Create' }).click()
   await page.waitForURL(/#\/p\//)
-  await expect(page.getByText('Features', { exact: true })).toBeVisible()
+  await expect(page.getByText('Features', { exact: true }).filter({ visible: true })).toBeVisible()
   return page.url().split('#/p/')[1].split(/[/?]/)[0]
 }
 

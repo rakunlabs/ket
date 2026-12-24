@@ -20,7 +20,6 @@ import (
 	abind "github.com/rakunlabs/ada/utils/bind"
 
 	"github.com/rakunlabs/ket/internal/access"
-	"github.com/rakunlabs/ket/internal/agent"
 	"github.com/rakunlabs/ket/internal/auth/users"
 	"github.com/rakunlabs/ket/internal/catalog"
 	"github.com/rakunlabs/ket/internal/config"
@@ -39,7 +38,6 @@ type Deps struct {
 	Store   *store.Store
 	Hub     *hub.Hub
 	Tools   *mcpserver.Tools
-	Agent   *agent.Agent
 	Catalog *catalog.Catalog
 	Parts   *parts.Service
 	// Tickets are the open upload links upload_asset handed out.
@@ -125,7 +123,6 @@ func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
 	root.HandleFunc("/mcp", mcpHandler.ServeHTTP, mcpGuard...)
 	root.HandleFunc(apiPrefix+"/projects/{id}/ws", s.websocket, g.with(permRead)...)
 	root.HandleFunc(apiPrefix+"/app/ws", s.appWebsocket, g.with(permRead)...)
-	root.HandleFunc(apiPrefix+"/conversations/{id}/messages", s.chat, g.with(permAI)...)
 	// Model uploads are large raw bodies; outside the compressing group.
 	root.POST(apiPrefix+"/projects/{id}/uploads", s.uploadAsset, g.with(permWrite)...)
 	// Upload links from upload_asset: the one-time token is the permission.
@@ -133,8 +130,6 @@ func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
 
 	// /info is public: the version and the MCP address.
 	root.GET(apiPrefix+"/info", s.info)
-	// Testing a provider can take a while; outside the compressing group.
-	root.POST(apiPrefix+"/settings/test-provider", s.testProvider, g.with(permSettings)...)
 
 	api := root.Group(apiPrefix, append([]func(http.Handler) http.Handler{mencoding.Middleware()}, g.api()...)...)
 	s.routes(api)
@@ -155,14 +150,11 @@ func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
 }
 
 func (s *Server) routes(api *ada.Mux) {
-	read, write, ai := s.guard.can(permRead), s.guard.can(permWrite), s.guard.can(permAI)
+	read, write := s.guard.can(permRead), s.guard.can(permWrite)
 
 	api.GET("/me", s.me)
-	api.GET("/providers", s.providers, s.guard.can(permAI))
 	api.GET("/settings", s.getSettings, s.guard.can(permSettings))
 	api.PUT("/settings", s.putSettings, s.guard.can(permSettings))
-	api.GET("/settings/usage", s.usage, s.guard.can(permSettings))
-	api.GET("/me/usage", s.myUsage, ai)
 	api.GET("/catalog", s.catalog, read)
 
 	api.GET("/templates", s.listTemplates, read)
@@ -210,12 +202,6 @@ func (s *Server) routes(api *ada.Mux) {
 	api.POST("/projects/{id}/notes", s.addNote, write)
 	api.POST("/projects/{id}/notes/{note}/resolve", s.resolveNote, write)
 	api.DELETE("/projects/{id}/claims/{object}", s.releaseClaim, write)
-
-	api.GET("/projects/{id}/conversations", s.listConversations, ai)
-	api.POST("/projects/{id}/conversations", s.createConversation, ai)
-	api.GET("/conversations/{id}", s.getConversation, ai)
-	api.DELETE("/conversations/{id}", s.deleteConversation, ai)
-	api.POST("/conversations/{id}/stop", s.stopConversation, ai)
 
 	api.GET("/parts/search", s.searchParts, read)
 	api.GET("/parts/{lcsc}", s.getPart, read)

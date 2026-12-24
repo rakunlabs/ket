@@ -4,7 +4,7 @@
 
 import { applyOp, command, replayOperations, type Op } from '../engine'
 
-/** Authors that are agents (MCP clients, the assistant), not people. */
+/** Authors that are agents (MCP clients; "ai:" is the built-in chat of older versions), not people. */
 export function isAgent(author: string) {
   return author.startsWith('mcp') || author.startsWith('ai:')
 }

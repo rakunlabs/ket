@@ -32,59 +32,46 @@ func TestSettings(t *testing.T) {
 		}
 	})
 
-	seed := Settings{Providers: []Provider{{Name: "oa", Model: "gpt-x", APIKey: "sk-secret"}}}
-	s, err := Load(ctx, st, seed)
+	s, err := Load(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cur := s.Get()
-	if cur.Providers[0].BaseURL != "https://api.openai.com/v1" || cur.DefaultRole != "editor" || cur.MaxSteps != 40 {
-		t.Fatalf("defaults: %+v", cur)
+	if s.Get().DefaultRole != "editor" || s.Get().Signup {
+		t.Fatalf("defaults: %+v", s.Get())
 	}
 
-	// Keys are encrypted at rest and never in the public view.
-	var raw string
-	_ = st.DB().QueryRow(`SELECT value::text FROM settings WHERE key = 'settings'`).Scan(&raw)
-	if strings.Contains(raw, "sk-secret") || !strings.Contains(raw, "enc:v1:") {
-		t.Fatalf("stored settings leak the key: %s", raw)
-	}
-	pub := s.Public()
-	if pub.Providers[0].APIKey != "" || !pub.Providers[0].HasKey {
-		t.Fatalf("public view: %+v", pub.Providers[0])
-	}
-
-	// Saving without a key keeps the stored one; clear_keys removes it.
 	var seen Settings
 	s.OnChange(func(v Settings) { seen = v })
 	next := s.Get()
-	next.Providers[0].APIKey = ""
-	next.Providers[0].Model = "gpt-y"
-	if _, err := s.Update(ctx, next, nil, []string{"admin", "editor"}, "test"); err != nil {
+	next.Signup = true
+	next.PublicURL = "https://ket.example.com"
+	if _, err := s.Update(ctx, next, []string{"admin", "editor"}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if s.Get().Providers[0].APIKey != "sk-secret" || seen.Providers[0].Model != "gpt-y" {
-		t.Fatal("update lost the key or skipped the hook")
+	again, err := Load(ctx, st)
+	if err != nil || again.Get() != next || seen != next {
+		t.Fatalf("reload: %+v, hook %+v, %v", again.Get(), seen, err)
 	}
-	again, err := Load(ctx, st, Settings{})
-	if err != nil || again.Get().Providers[0].APIKey != "sk-secret" {
-		t.Fatalf("reload: %v", err)
+
+	// Settings saved by a version with AI providers still load.
+	_, _ = st.DB().Exec(`UPDATE settings SET value = '{"signup":true,"default_role":"viewer","providers":[{"name":"oa","api_key":"enc:v1:x"}],"max_steps":40}' WHERE key = 'settings'`)
+	if old, err := Load(ctx, st); err != nil || old.Get().DefaultRole != "viewer" || !old.Get().Signup {
+		t.Fatalf("older settings: %v", err)
 	}
-	next = s.Get()
-	next.Providers[0].APIKey = ""
-	_, _ = s.Update(ctx, next, []string{"oa"}, nil, "test")
-	if s.Get().Providers[0].APIKey != "" {
-		t.Fatal("clear_keys did not clear")
+
+	// Secrets sealed for other packages open again, and are not readable as stored.
+	sealed, err := s.Seal("client-secret")
+	if err != nil || strings.Contains(sealed, "client-secret") {
+		t.Fatalf("seal: %q %v", sealed, err)
+	}
+	if plain, err := again.Open(sealed); err != nil || plain != "client-secret" {
+		t.Fatalf("open: %q %v", plain, err)
 	}
 
 	// Validation speaks to the admin.
 	bad := s.Get()
-	bad.Providers = append(bad.Providers, Provider{Name: "oa", Model: "m"})
-	if _, err := s.Update(ctx, bad, nil, nil, "test"); err == nil || !strings.Contains(err.Error(), `two providers are named "oa"`) {
-		t.Fatalf("duplicate: %v", err)
-	}
-	bad = s.Get()
 	bad.DefaultRole = "boss"
-	if _, err := s.Update(ctx, bad, nil, []string{"admin", "editor"}, "test"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if _, err := s.Update(ctx, bad, []string{"admin", "editor"}, "test"); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("role: %v", err)
 	}
 }

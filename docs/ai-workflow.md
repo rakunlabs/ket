@@ -1,6 +1,6 @@
 # AI-first verification and repair
 
-Ket's command registry is the interface for both MCP and the built-in assistant.
+Ket's command registry is the interface of the MCP tools and the UI.
 The Problems panel uses the same diagnostics; there is no separate UI-only checker.
 
 ## Recommended loop
@@ -65,9 +65,8 @@ undo model and replaces the redo tail, so inspect/back up history first.
 
 `cancel_operation` interrupts the local executor and queued work, then rebuilds
 the saved design. Already-saved operations are not undone. A pending preparation
-that completes later cannot commit after cancellation. This does **not** stop a
-server-side AI conversation or a remote provider request; stop the conversation
-separately. Kernel failures/timeouts reject requests and allow a fresh worker.
+that completes later cannot commit after cancellation. It does not stop the
+agent itself: stop that in its own client. Kernel failures/timeouts reject requests and allow a fresh worker.
 Keyboard focus now uses normal Tab navigation; **Shift+V** cycles 3D/PCB/SCH.
 
 ## Fabrication corrections

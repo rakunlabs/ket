@@ -1,5 +1,5 @@
 // Command registry: the one list of everything that can be done to a
-// project. The UI, MCP clients and the built-in agent all go through it.
+// project. The UI and MCP clients both go through it.
 //
 // A command validates its arguments with zod. Mutations return the next
 // document; the session records {cmd, args} in the op log, and replaying
@@ -12,10 +12,12 @@ import type { View } from './drawing'
 import type { BuildResult, CheckResult, EdgeInfo, FaceInfo, Kernel, MeshData, SketchFrame } from './kernel'
 import type { MotionPlan } from './motion'
 import type { BoardState } from './pcb/state'
+import type { PrintPlacement, PrintPlan } from './print-plan'
 import type { RouteQuality } from './pcb/route-metrics'
 import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
+import type { TrySpec } from './kernel/motion-run'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions, GameExportResult } from './kernel/game'
@@ -56,13 +58,18 @@ export interface KernelAPI {
   sketch(name: string): Promise<SolvedSketch & { frame?: SketchFrame; frame_error?: string }>
   /** The resolved board with DRC and ratsnest; undefined without a PCB. */
   board(opts?: { drc?: boolean }): Promise<BoardState | undefined>
-  export(format: 'step' | 'stl' | '3mf', names: string[], models?: Record<string, string>): Promise<Blob>
+  /** placed: bodies as they lie on a print plate (STL, 3MF) instead of as built. */
+  export(format: 'step' | 'stl' | '3mf', names: string[], models?: Record<string, string>, placed?: PlacedBodies): Promise<Blob>
+  /** Lays bodies on a printer's bed without changing them. */
+  printPlan(opts: PrintPlanOptions): Promise<PrintPlan>
   /** Solved gears: placement, sizes, ratios, warnings. */
   gears(): Promise<Record<string, unknown>[]>
   /** What Play moves. */
   motion(): Promise<MotionPlan>
   /** Runs physics headless; where loose bodies go. */
   simulate(seconds: number, samples: number): Promise<Record<string, unknown>>
+  /** Pushes and pulls the design as a physical object (try_it). */
+  tryIt(spec: TrySpec): Promise<Record<string, unknown>>
   /** Bodies as a GLB scene for game engines: budgeted meshes, LODs, colliders, textures, animation. */
   game(opts: GameExportOptions): Promise<GameExportResult>
   /** Steps the driven parameter and reports bodies that overlap. */
@@ -99,6 +106,14 @@ export interface BrickReport {
   connectors?: Connector[]
   bbox?: [[number, number, number], [number, number, number]]
   error?: string
+}
+
+export type PlacedBodies = Record<string, Pick<PrintPlacement, 'q' | 't'>>
+
+export interface PrintPlanOptions {
+  items: { name: string; bodies: string[]; down?: [number, number, number] }[]
+  bed: [number, number, number]
+  gap?: number
 }
 
 /** What export_dxf takes the outline from. */
@@ -165,10 +180,12 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     section: async (names, axis, at) => (await build(), kernel.sectionImage(names, axis, at)),
     sketch: async (n) => (await build(), kernel.sketchReport(n)),
     board: async (o) => (await build(), kernel.boardState(doc, o)),
-    export: async (f, names, models) => (await build(), kernel.export(f, names, models)),
+    export: async (f, names, models, placed) => (await build(), kernel.export(f, names, models, placed)),
+    printPlan: async (o) => (await build(), kernel.printPlan(o)),
     gears: async () => (await build(), kernel.gearReport()),
     motion: async () => (await build(), kernel.motion(doc)),
     simulate: async (s, n) => (await build(), kernel.simulate(doc, s, n)),
+    tryIt: async (s) => (await build(), kernel.tryIt(doc, s)),
     game: async (o) => (await build(), kernel.game(o)),
     sweep: async (o) => (await build(), kernel.sweep(doc, o)),
     mechanisms: async () => (await build(), kernel.mechanismReport()),
@@ -200,6 +217,8 @@ export interface Ctx {
   /** The document is the last good prefix, not the full stored history. */
   recovery?: ReplayFailure
   focus?(target: FocusTarget): void
+  /** Places the user marked in this tab's 3D view, oldest first; only in the browser. */
+  marks?: import('./marks').Mark[]
   /** Isolated document context for dry runs; never commits or updates the UI. */
   kernelFor?(doc: Doc): KernelAPI
   revision?: number

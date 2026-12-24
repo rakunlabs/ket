@@ -19,7 +19,7 @@ func TestCoreTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := NewTools(cat, nil, nil)
-	full := tools.List(ScopeMCP)
+	full := tools.List()
 	core := tools.CoreTools()
 	if len(core) >= len(full)/2 {
 		t.Fatalf("core mode has %d tools of %d: it should be much shorter", len(core), len(full))

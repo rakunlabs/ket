@@ -333,7 +333,7 @@
     <div class="theme-dark grid h-full place-items-center bg-transparent text-ink-3">
       <div class="max-w-sm text-center">
         <div class="mb-1 font-medium text-ink">No board yet</div>
-        Ask the assistant, e.g. <em>“Make a 40 × 25 mm board with USB-C power and a 3.3 V LDO.”</em>
+        Ask your agent, e.g. <em>“Make a 40 × 25 mm board with USB-C power and a 3.3 V LDO.”</em>
       </div>
     </div>
   {:else}

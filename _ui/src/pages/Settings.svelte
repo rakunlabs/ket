@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { Bot, Info, LogIn, ShieldCheck, UsersRound, User } from '@lucide/svelte'
+  import { Info, LogIn, ShieldCheck, UsersRound, User } from '@lucide/svelte'
 
   import TopBar from '../components/TopBar.svelte'
-  import ProvidersSettings from '../components/settings/ProvidersSettings.svelte'
   import GeneralSettings from '../components/settings/GeneralSettings.svelte'
   import UsersSettings from '../components/settings/UsersSettings.svelte'
   import GroupsSettings from '../components/settings/GroupsSettings.svelte'
@@ -12,7 +11,6 @@
   import { router } from '../lib/router.svelte'
 
   const TABS = [
-    { id: 'ai', label: 'AI providers', icon: Bot, perm: 'settings:write' },
     { id: 'users', label: 'Users', icon: User, perm: 'users:read' },
     { id: 'groups', label: 'Groups', icon: UsersRound, perm: 'users:read' },
     { id: 'sso', label: 'Sign-in providers', icon: LogIn, perm: 'settings:write' },
@@ -46,8 +44,7 @@
       <main class="min-w-0 flex-1 overflow-y-auto">
         <div class="mx-auto max-w-3xl px-8 py-6">
           {#key tab?.id}
-            {#if tab?.id === 'ai'}<ProvidersSettings />
-            {:else if tab?.id === 'users'}<UsersSettings />
+            {#if tab?.id === 'users'}<UsersSettings />
             {:else if tab?.id === 'groups'}<GroupsSettings />
             {:else if tab?.id === 'sso'}<SSOSettings />
             {:else if tab?.id === 'general'}<GeneralSettings />

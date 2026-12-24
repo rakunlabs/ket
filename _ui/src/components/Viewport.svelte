@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, CircuitBoard, RulerDimensionLine, Pencil, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, Eye, Focus, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, RulerDimensionLine, Pencil, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, MessageSquarePlus, Eye, Focus, Hand, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
   import { Player } from '../lib/player.svelte'
+  import { Trial } from '../lib/try.svelte'
   import { Tour } from '../lib/tour.svelte'
   // The offline viewer's script, bundled by Vite into one file with three.js (export_viewer inlines it).
   import viewerRuntimeUrl from '../viewer/runtime.ts?worker&url'
@@ -22,6 +23,7 @@
   import { toasts } from '../lib/toasts'
   import { type DimShape, arrowPoints, dragDelta, dropOverlaps, faceCamera, fmtValue, layoutDims, scaleLine, snapValue } from '../lib/dim-draw'
   import { elementSources, elementText, pairLine } from '../lib/element-info'
+  import type { Mark, MarkHit } from '../engine/marks'
   import { type BodyDimensions, type DimLine, type Dimension, dimLines, fromDocValue, toDocValue } from '../engine/dimensions'
 
   let { session, active = true }: { session: Session; active?: boolean } = $props()
@@ -94,6 +96,7 @@
   )
   const SPEEDS = [0.25, 0.5, 1, 2, 4]
   async function play() {
+    trial.stop()
     if (player.paused) return player.resume()
     try {
       const plan = (await session.run('get_motion', {})) as import('../engine/motion').MotionPlan
@@ -168,8 +171,123 @@
   }
 
   function toggleRuler() {
+    trial.stop()
     ruler = !ruler
+    if (ruler && marking) toggleMarking()
     clearRuler()
+  }
+
+  // ── Try: pull and push the design with the mouse (physics; the document never changes) ──
+  const trial = new Trial((p) => scene?.setPoses(p))
+  onDestroy(() => trial.stop())
+  async function startTrial() {
+    if (session.printView) session.printView = undefined
+    if (session.stepView) session.stepView = undefined
+    if (marking) toggleMarking()
+    if (inspecting) toggleInspect()
+    ruler = false
+    clearRuler()
+    clearElements()
+    dimEdit = undefined
+    player.reset()
+    try {
+      await trial.start(session.doc, session.meshes, (await session.run('get_motion', {})) as MotionPlan)
+    } catch (e) {
+      toasts.show((e as Error).message, 'error')
+    }
+  }
+  $effect(() => {
+    void session.meshes
+    untrack(() => trial.stop())
+  })
+  let pullAt: [number, number, number] | undefined
+  function pull(e: PointerEvent) {
+    const hit = e.button === 0 ? scene?.pick(e.clientX, e.clientY) : undefined
+    if (!hit || !trial.grab(hit.name, hit.point)) return false
+    pullAt = hit.point
+    scene?.setOrbit(false)
+    canvas.setPointerCapture(e.pointerId)
+    return true
+  }
+  function letGo() {
+    if (!pullAt) return
+    pullAt = undefined
+    trial.release()
+    scene?.setOrbit(!marking)
+  }
+
+  // The Build panel shows the print plates, or a step with the parts that are there so far.
+  $effect(() => {
+    const plan = session.printView
+    if (!scene) return
+    if (plan) untrack(() => { trial.stop(); player.reset(); clearElements(); if (marking) toggleMarking(); if (inspecting) toggleInspect() })
+    scene.setPrintBed(plan)
+  })
+  $effect(() => {
+    if (session.stepView) untrack(() => trial.stop())
+    scene?.setStep(session.stepView)
+  })
+
+  // ── Change: point at a place or circle an area and say what to change there ──
+  let marking = $state(false)
+  let stroke = $state<{ x: number; y: number }[]>([])
+  let markDraft = $state<{ kind: 'point' | 'area'; hits: MarkHit[]; image: string; direction: [number, number, number]; revision: number; at: { x: number; y: number } }>()
+  let markWish = $state('')
+  let markId = 0
+  function toggleMarking() {
+    trial.stop()
+    if (!marking && session.printView) return toasts.show('Leave the print bed view to mark a place on the design.')
+    marking = !marking
+    clearMark()
+    if (marking) {
+      ruler = false
+      clearRuler()
+      if (inspecting) toggleInspect()
+      clearElements()
+    }
+  }
+  function clearMark() {
+    stroke = []
+    markDraft = undefined
+    markWish = ''
+  }
+  $effect(() => {
+    scene?.setOrbit(!marking)
+  })
+  const canvasPoint = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+  async function finishMark() {
+    if (!scene || !stroke.length) return
+    const xs = stroke.map((p) => p.x)
+    const ys = stroke.map((p) => p.y)
+    const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
+    // A click with a shaky hand is a point.
+    if (size < 8) stroke = [stroke[0]]
+    const kind = stroke.length < 3 ? 'point' : 'area'
+    const hits: MarkHit[] = scene.markHits(stroke)
+    const draft = { kind, hits, image: scene.markPicture(stroke), direction: scene.lookDirection(), revision: session.head, at: { x: Math.max(8, Math.min(Math.max(...xs) + 12, host.clientWidth - 296)), y: Math.max(48, Math.min(Math.min(...ys), host.clientHeight - 180)) } } as const
+    markDraft = { ...draft }
+    // Sizes and the feature behind the main faces, so the model need not ask.
+    const detailed = await Promise.all(
+      hits.map(async (h, i) => {
+        if (i > 2 || !measurable(h.name) || (h.face === undefined && h.edge === undefined)) return h
+        const facts = await session.run('measure_element', { name: h.name, ...(h.edge !== undefined ? { edge: h.edge } : { face: h.face }) }).catch(() => undefined)
+        return facts ? { ...h, facts: facts as Record<string, unknown> } : h
+      }),
+    )
+    if (markDraft?.image === draft.image) markDraft = { ...markDraft, hits: detailed }
+  }
+  function saveMark() {
+    const d = markDraft
+    const text = markWish.trim()
+    if (!d || !text) return
+    const mark: Mark = { id: ++markId, kind: d.kind, text, hits: $state.snapshot(d.hits) as MarkHit[], direction: d.direction, revision: d.revision, at: new Date().toISOString(), image: d.image }
+    session.marks = [...session.marks, mark].slice(-5)
+    marking = false
+    clearMark()
+    toasts.show('Marked. Tell your agent to look at your mark; it sees the place, the picture and your words.')
   }
 
   /** Inspect: pull the assembly apart (explode slider) and drag bodies
@@ -179,8 +297,10 @@
   let movedCount = $state(0)
   const hasExplode = $derived(!!session.doc.explode?.steps.length)
   function toggleInspect() {
+    trial.stop()
     inspecting = !inspecting
     if (inspecting) {
+      if (marking) toggleMarking()
       ruler = false
       clearRuler()
       if (hasExplode && explode === 0) explode = 1
@@ -418,7 +538,7 @@
 
   let dimShapes = $state<DimShape[]>([])
   /** Dimensions follow the model as built: hidden while bodies are moved for viewing (play, explode, inspect, tour). */
-  const dimsHidden = $derived(tour.playing || player.playing || player.paused || inspecting || explode > 0)
+  const dimsHidden = $derived(trial.on || !!session.printView || !!session.stepView || tour.playing || player.playing || player.paused || inspecting || explode > 0)
   let dimsFrame: { lines: DimLine[]; view: string } | undefined
   // While a label is dragged its line must not be dropped for covering another.
   const keepKey = $derived(drag?.key)
@@ -613,6 +733,7 @@
 
   function startTour() {
     if (!hasTour) return
+    trial.stop()
     ruler = false
     clearRuler()
     if (inspecting) toggleInspect()
@@ -676,6 +797,9 @@
     } else poke()
     if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
+    if (e.key === 'Escape' && trial.on) return trial.stop()
+    if (e.key === 'Escape' && marking) return void (markDraft ? clearMark() : toggleMarking())
+    if (e.key === 'a' && !e.ctrlKey && !e.metaKey && !e.altKey && access.canEdit) return toggleMarking()
     if (e.key === 'Escape' && drag) return void (drag = undefined)
     if (e.key === 'Escape' && dimEdit) return void (dimEdit = undefined)
     if (e.key === 'Escape' && second && !ruler && !inspecting) return void ((second = undefined), (pair = undefined))
@@ -795,10 +919,23 @@
 
   function onPointerDown(e: PointerEvent) {
     poke()
+    if (marking) {
+      if (e.button !== 0) return
+      clearMark()
+      canvas.setPointerCapture(e.pointerId)
+      stroke = [canvasPoint(e)]
+      return
+    }
+    if (trial.on && pull(e)) return
     down = { x: e.clientX, y: e.clientY }
   }
 
   function onPointerUp(e: PointerEvent) {
+    if (trial.on) return letGo()
+    if (marking) {
+      if (!markDraft) void finishMark()
+      return
+    }
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
     if (ruler) {
       const p = rulerPick(e)
@@ -824,6 +961,17 @@
   }
 
   function onMove(e: PointerEvent) {
+    if (trial.on) {
+      if (pullAt) trial.drag(scene!.dragPoint(e.clientX, e.clientY, pullAt))
+      return
+    }
+    if (marking) {
+      if (!stroke.length || markDraft || !(e.buttons & 1)) return
+      const p = canvasPoint(e)
+      const last = stroke[stroke.length - 1]
+      if (Math.hypot(p.x - last.x, p.y - last.y) > 3) stroke = [...stroke, p]
+      return
+    }
     if (e.buttons) return
     if (ruler) {
       hover = rulerPick(e)
@@ -878,7 +1026,8 @@
 <div bind:this={host} class="absolute inset-0">
   <canvas
     bind:this={canvas}
-    class="block size-full"
+    class={['block size-full', marking && 'cursor-crosshair', trial.on && (trial.pulling ? 'cursor-grabbing' : 'cursor-grab')]}
+    onpointercancel={letGo}
     onpointerdown={onPointerDown}
     onwheel={poke}
     onpointerup={onPointerUp}
@@ -906,12 +1055,12 @@
     <div class="pointer-events-none absolute inset-0 grid place-items-center">
       <div class="pop corners max-w-sm p-4 text-center text-ink-2">
         <div class="mb-1 font-medium text-ink">Empty design</div>
-        Ask the assistant, e.g. <em>“Make an enclosure for a 50 × 26 mm board with a USB-C opening on the left.”</em>
+        <a class="pointer-events-auto text-link hover:underline" href="#/settings/about">Connect your agent</a> over MCP and ask, e.g. <em>“Make an enclosure for a 50 × 26 mm board with a USB-C opening on the left.”</em>
       </div>
     </div>
   {/if}
 
-  <div class="absolute top-2 left-2 flex gap-1 [&>*]:shrink-0">
+  <div class="pointer-events-none absolute top-2 right-2 left-2 flex flex-wrap gap-1 [&>*]:pointer-events-auto [&>*]:shrink-0">
     <div class="flex border border-line-strong bg-surface/90" role="radiogroup" aria-label="Shading">
       {#each SHADINGS as s (s.id)}
         {@const Icon = s.icon}
@@ -969,6 +1118,12 @@
     </div>
     {#if ruler}
       <span class="self-center border border-line bg-surface/90 px-2 py-0.5 text-[11px] text-ink-2">snaps to corners, midpoints, centers and edges · <kbd>Alt</kbd> free point · <kbd>Esc</kbd> clear</span>
+    {/if}
+    {#if access.canEdit}
+      <button class={['btn px-2', marking && 'on']} aria-pressed={marking} onclick={toggleMarking} title="Change: click a place or circle an area, then say what should change there (A)">
+        <MessageSquarePlus size={14} />
+        {#if marking}<span class="text-xs">click or circle what to change</span>{/if}
+      </button>
     {/if}
     <button class={['btn px-2', inspecting && 'on']} aria-pressed={inspecting} onclick={toggleInspect} title="Inspect: pull the parts apart and drag them around to look; the design does not change (E)">
       <Move3d size={14} />
@@ -1035,8 +1190,15 @@
     {/if}
   </div>
 
-  {#if !empty}
+  {#if !empty && !session.printView}
     <div class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 border border-line-strong bg-surface/95 px-1.5 py-1 text-xs shadow-[var(--shadow-pop)]">
+      <button class={['btn btn-ghost px-1.5', trial.on && 'on']} aria-pressed={trial.on} onclick={() => (trial.on ? trial.stop() : startTrial())} title="Try it: pull and push the parts with the mouse; the design does not change"><Hand size={14} /><span class="text-[11px] whitespace-nowrap">Try it</span></button>
+      {#if trial.on}
+        <span class="px-1 text-[11px] whitespace-nowrap text-ink-2">{trial.pulling ? `pulling ${trial.pulling}` : 'drag a part to pull it'}</span>
+        <label class="flex items-center gap-1 text-[11px] whitespace-nowrap" title="Hold the still parts in place, as when screwed to a wall"><input type="checkbox" checked={trial.held} onchange={(e) => { trial.held = e.currentTarget.checked; void startTrial() }} /> held in place</label>
+        <button class="btn btn-ghost px-1.5" onclick={startTrial} title="Put everything back and start again" aria-label="Start again"><RotateCcw size={13} /></button>
+        {#if trial.note}<span class="max-w-56 truncate text-[11px] text-ink-3" title={trial.note}>{trial.note}</span>{/if}
+      {/if}
       {#if player.playing}
         <button class="btn btn-ghost px-1.5" onclick={() => player.pause()} title="Pause (Space)"><Pause size={14} /></button>
       {:else}
@@ -1099,6 +1261,49 @@
         {s.line.text}
       </button>
     {/each}
+  {/if}
+
+  {#if marking && stroke.length}
+    <svg class="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden="true">
+      {#if stroke.length < 3}
+        <circle cx={stroke[0].x} cy={stroke[0].y} r="16" fill="none" stroke="var(--danger)" stroke-width="2.5" />
+      {:else}
+        <polygon points={stroke.map((p) => `${p.x},${p.y}`).join(' ')} fill="var(--danger)" fill-opacity="0.08" stroke="var(--danger)" stroke-width="2.5" stroke-linejoin="round" />
+      {/if}
+    </svg>
+  {/if}
+  {#if markDraft}
+    <form
+      class="pop corners absolute z-10 w-72 p-2 text-xs"
+      style="left: {markDraft.at.x}px; top: {markDraft.at.y}px"
+      aria-label="Change here"
+      onsubmit={(e) => {
+        e.preventDefault()
+        saveMark()
+      }}
+    >
+      <div class="mb-1 truncate font-mono text-[11px] text-ink-2">{[...new Set(markDraft.hits.map((h) => h.name))].join(', ') || 'empty space'}</div>
+      <!-- svelte-ignore a11y_autofocus -->
+      <textarea
+        class="input w-full resize-none px-1.5 py-1 text-xs"
+        rows="3"
+        autofocus
+        bind:value={markWish}
+        placeholder="What should change here?"
+        aria-label="What should change here"
+        onkeydown={(e) => {
+          if (e.key === 'Escape') clearMark()
+          else if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            saveMark()
+          }
+        }}
+      ></textarea>
+      <div class="mt-1.5 flex justify-end gap-1">
+        <button type="button" class="btn btn-ghost px-2 py-0.5 text-[11px]" onclick={clearMark}>cancel</button>
+        <button type="submit" class="btn px-2 py-0.5 text-[11px]" disabled={!markWish.trim()}>mark for agents</button>
+      </div>
+    </form>
   {/if}
 
   {#if element && elementAt}

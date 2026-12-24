@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -144,8 +146,16 @@ func (s *Server) rebaseBranch(c *ada.Context) error {
 	if err != nil {
 		return httpErr(err)
 	}
-	s.detachConversations(c, b)
 	s.Hub.Notify(ctx, b.ProjectID, map[string]any{"t": "branch", "event": "accepted", "branch": b.ID, "head": head})
 
 	return c.SendJSON(map[string]any{"head": head})
+}
+
+// decodeJSON reads a same-origin JSON body (at most 1 MB).
+func decodeJSON(r *http.Request, v any) error {
+	if ct := r.Header.Get("Content-Type"); ct != "application/json" && !strings.HasPrefix(ct, "application/json;") {
+		return errors.New("send Content-Type: application/json")
+	}
+
+	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v)
 }

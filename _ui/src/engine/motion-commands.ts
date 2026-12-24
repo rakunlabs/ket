@@ -125,6 +125,35 @@ define({
 })
 
 define({
+  name: 'try_it',
+  group: 'query',
+  kind: 'query',
+  description:
+    'Push and pull the design as a real object and read what it does (the Try button lets the user do the same with the mouse). The parts that do not move against each other stand on the floor as one object, or are held in place with held: true (screwed to a wall, clamped to a desk). push applies forces in newtons at points of bodies for a time: a toy pushed at its back, a coat (10 N ≈ 1 kg) on a hook, a finger on the rim of a lamp. Joints of the motion (gears, cams, linkages, wheels) turn with whatever part is pushed and keep their ratios, other joint mates swing within their limits, wheels roll by friction, loose bodies (set_motion physics) fall. Returns how far it moved and tilted, whether it tipped over, the driven parameter and every joint, at sample times. Without push: does it stand by itself. Weights come from materials (set_material density; else plastic). An estimate: parts are rigid, joints have no play, a body of several unjoined parts moves as one; strength is fea.',
+  args: z.object({
+    held: z.boolean().optional().describe('Hold the still parts in place (default false: standing on the floor)'),
+    push: z
+      .array(
+        z.object({
+          body: featureRef,
+          force: v3n.describe('Newtons [x, y, z]; [0, 0, -10] hangs about 1 kg'),
+          at: v3n.optional().describe('Point on the body, mm as built (default its middle)'),
+          from: z.number().min(0).optional().describe('Start, s (default 0)'),
+          to: z.number().positive().optional().describe('End, s (default the whole run)'),
+        }),
+      )
+      .max(12)
+      .optional(),
+    seconds: z.number().positive().max(20).optional().describe('Default 3'),
+    samples: z.number().int().min(1).max(20).optional().describe('Snapshots (default 4)'),
+  }),
+  examples: [{ push: [{ body: 'chassis', force: [2, 0, 0], to: 1 }] }, { held: true, push: [{ body: 'hook', force: [0, 0, -20] }] }, {}],
+  async run(ctx, a) {
+    return ctx.kernel.tryIt({ ...a, seconds: a.seconds ?? 3, samples: a.samples ?? 4 })
+  },
+})
+
+define({
   name: 'simulate',
   group: 'query',
   kind: 'query',

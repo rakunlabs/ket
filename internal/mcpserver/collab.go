@@ -41,51 +41,51 @@ const (
 	claimMax     = 2 * time.Hour
 )
 
-func (t *Tools) collabList(scope Scope) []Tool {
+func (t *Tools) collabList() []Tool {
 	objects := `{"type":"array","items":{"type":"string"},"description":"Names of features, sketches, parameters, components (refs) or nets"}`
 	return []Tool{
 		{
 			Name:        toolPresence,
 			Description: "Who works on this project right now: people with it open (what they have selected, which view) and agents (name, status, what they work on, their proposal branch), the objects claimed and by whom, and the newest notes. Call it when you start on a project that others may work on, and before changing something big.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{}}`)),
 			ReadOnly:    true,
 		},
 		{
 			Name:        toolActivity,
 			Description: "Who changed the project and when, from the stored history (no browser needed): the last change (revision, command, author, time), each contributor with their number of changes and first/last time, and the newest changes with author and time. author: only that author's changes (an id from contributors); before: page back from a revision. Use it to catch up on a project before working on it, or to see what someone did.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"author":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"before":{"type":"integer","minimum":1}}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"author":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"before":{"type":"integer","minimum":1}}}`)),
 			ReadOnly:    true,
 		},
 		{
 			Name:        toolStatus,
 			Description: "Tell the others on the project who you are and what you are doing, shown in Ket next to your changes: name (short, e.g. \"enclosure-agent\"), status (\"routing the power nets\"), objects you work on. Set it when you start and when your task changes; done: true when you finish (releases your claims).",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","maxLength":40},"status":{"type":"string","maxLength":200},"objects":`+objects+`,"done":{"type":"boolean"}}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","maxLength":40},"status":{"type":"string","maxLength":200},"objects":` + objects + `,"done":{"type":"boolean"}}}`)),
 		},
 		{
 			Name:        toolAddNote,
 			Description: "Leave a note on the project for the people and agents working on it: a question, a handover (\"wall is 2.5 now, check the lid fit\"), a request (\"don't touch usb_cutout, I'm moving the connector\"). to: one person or agent (their name or id from get_presence), else everyone. objects: what it is about. reply_to answers a note. Agents it is for see it in their next tool answer; people see it in Ket.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":4000},"to":{"type":"string"},"objects":`+objects+`,"reply_to":{"type":"string"}},"required":["text"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":4000},"to":{"type":"string"},"objects":` + objects + `,"reply_to":{"type":"string"}},"required":["text"]}`)),
 		},
 		{
 			Name:        toolNotes,
 			Description: "Read the project's notes (open ones by default, oldest first): questions, handovers and requests from the people and agents on it. mine: only notes to you (or to everyone); since: an ISO time; resolved: include done ones.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"mine":{"type":"boolean"},"since":{"type":"string"},"resolved":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"mine":{"type":"boolean"},"since":{"type":"string"},"resolved":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}}}`)),
 			ReadOnly:    true,
 		},
 		{
 			Name:        toolResolve,
 			Description: "Mark a note (and its replies) done, once you have answered or acted on it.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`)),
 		},
 		{
 			Name:        toolClaim,
 			Description: "Claim objects you are about to change (features, sketches, parameters, component refs, nets) for some minutes (default 15, max 120), so other agents' changes to them are refused until you release them or the claim runs out. Claim again to extend. Fails, listing who holds them, when another agent has any of them: pick other work, or add_note to that agent. People in Ket are told but not blocked.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"objects":`+objects+`,"minutes":{"type":"number","minimum":1,"maximum":120},"reason":{"type":"string","maxLength":200}},"required":["objects"]}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"objects":` + objects + `,"minutes":{"type":"number","minimum":1,"maximum":120},"reason":{"type":"string","maxLength":200}},"required":["objects"]}`)),
 		},
 		{
 			Name:        toolRelease,
 			Description: "Release your claims (all of them, or the objects named) as soon as you are done with them.",
-			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"objects":`+objects+`}}`), scope),
+			Schema:      t.schema(json.RawMessage(`{"type":"object","properties":{"objects":` + objects + `}}`)),
 		},
 	}
 }
@@ -473,8 +473,11 @@ func touchedObjects(args json.RawMessage) []string {
 	return list
 }
 
+// wholeDesign are the changes that replace everything, claimed objects included.
+var wholeDesign = map[string]bool{"restore_version": true, "import_project": true}
+
 // checkClaims refuses a change to objects another agent has claimed.
-func (t *Tools) checkClaims(ctx context.Context, p *store.Project, author string, args json.RawMessage) error {
+func (t *Tools) checkClaims(ctx context.Context, p *store.Project, author, cmd string, args json.RawMessage) error {
 	if t.store == nil {
 		return nil
 	}
@@ -485,7 +488,7 @@ func (t *Tools) checkClaims(ctx context.Context, p *store.Project, author string
 	touched := touchedObjects(args)
 	var held []store.Claim
 	for _, c := range claims {
-		if c.Author != author && slices.Contains(touched, c.Object) {
+		if c.Author != author && (wholeDesign[cmd] || slices.Contains(touched, c.Object)) {
 			held = append(held, c)
 		}
 	}

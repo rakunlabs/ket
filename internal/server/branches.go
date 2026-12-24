@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/rakunlabs/ada"
@@ -61,7 +60,6 @@ func (s *Server) acceptBranch(c *ada.Context) error {
 		}
 		return httpErr(err)
 	}
-	s.detachConversations(c, b)
 	s.Hub.Notify(ctx, b.ProjectID, map[string]any{"t": "branch", "event": "accepted", "branch": b.ID, "head": head})
 
 	return c.SendJSON(map[string]any{"head": head})
@@ -79,27 +77,9 @@ func (s *Server) rejectBranch(c *ada.Context) error {
 	if err := s.Store.DeleteBranch(ctx, b.ID); err != nil {
 		return httpErr(err)
 	}
-	s.detachConversations(c, b)
 	s.Hub.Notify(ctx, b.ProjectID, map[string]any{"t": "branch", "event": "rejected", "branch": b.ID})
 
 	return c.SendNoContent()
-}
-
-// detachConversations points conversations that worked on b back at main,
-// so the next proposal starts fresh.
-func (s *Server) detachConversations(c *ada.Context, b *store.Branch) {
-	convs, err := s.Store.ListConversations(c.Request.Context(), b.ProjectID)
-	if err != nil {
-		slog.Warn("detach conversations", "branch", b.ID, "error", err)
-		return
-	}
-	for _, conv := range convs {
-		if conv.BranchID != nil && *conv.BranchID == b.ID {
-			if err := s.Store.SetConversationBranch(c.Request.Context(), conv.ID, ""); err != nil {
-				slog.Warn("detach conversation", "conversation", conv.ID, "error", err)
-			}
-		}
-	}
 }
 
 // branch loads the branch in the path and checks access to its project.

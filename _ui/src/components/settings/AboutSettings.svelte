@@ -108,7 +108,7 @@
 
 <h3 class="mb-1 text-[15px] font-semibold">Connect an AI agent over MCP</h3>
 <p class="mb-3 text-ink-2">
-  Agents work on your projects through the same commands as the built-in assistant, and see only the projects you can see. Keep the project open in a browser tab: the
+  Agents work on your projects through the same commands as the UI, and see only the projects you can see. Keep the project open in a browser tab: the
   geometry kernel runs there.
 </p>
 

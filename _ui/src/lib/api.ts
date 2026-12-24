@@ -41,28 +41,10 @@ export interface ProjectActivity {
 
 export type Access = 'owner' | 'editor' | 'viewer'
 
-export interface ProviderIn {
-  name: string
-  /** The name before a rename, so the stored key follows. */
-  previous_name?: string
-  base_url: string
-  api_key?: string
-  model: string
-  vision: boolean
-  temperature?: number
-}
-
 export interface AdminSettings {
   public_url: string
   signup: boolean
   default_role: string
-  providers: (ProviderIn & { has_key: boolean })[]
-  default_provider?: string
-  max_steps: number
-  /** History size, in estimated tokens, at which older turns are summarized. */
-  compact_tokens: number
-  /** Tokens one user may spend per calendar month; 0 = no limit. */
-  monthly_tokens: number
 }
 
 export interface TemplateInfo {
@@ -74,21 +56,6 @@ export interface TemplateInfo {
   created_by?: string
   updated_at: string
 }
-
-export interface UsageRow {
-  day: string
-  user: string
-  project_id?: string
-  project?: string
-  provider: string
-  model: string
-  requests: number
-  prompt_tokens: number
-  completion_tokens: number
-  estimated?: boolean
-}
-
-export type AdminSettingsIn = Omit<AdminSettings, 'providers'> & { providers: ProviderIn[]; clear_keys?: string[] }
 
 export interface AdminUser {
   id: string
@@ -220,12 +187,6 @@ export interface Info {
   go?: string
 }
 
-export interface ProviderInfo {
-  name: string
-  model: string
-  vision: boolean
-}
-
 export interface Me {
   auth: boolean
   id?: string
@@ -239,20 +200,6 @@ export interface Me {
 export function can(me: Me | undefined, perm: string): boolean {
   if (!me) return false
   return me.permissions.some((p) => p === '*' || p === perm || (p.endsWith('*') && perm.startsWith(p.slice(0, -1))))
-}
-
-export interface Conversation {
-  id: string
-  project_id: string
-  title: string
-  updated_at: string
-}
-
-export interface ChatMessage {
-  role: 'user' | 'assistant' | 'tool' | 'system'
-  content?: string | { type: string; text?: string; image_url?: { url: string } }[]
-  tool_calls?: { id: string; function: { name: string; arguments: string } }[]
-  tool_call_id?: string
 }
 
 /** Base path of the app: the directory index.html was served from. */
@@ -303,7 +250,6 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export const api = {
   info: () => req<Info>('GET', '/info'),
   me: () => req<Me>('GET', '/me'),
-  providers: () => req<ProviderInfo[]>('GET', '/providers'),
   logout: () => fetch(`${base}/logout`, { method: 'POST' }),
   tokens: () => req<{ id: string; name: string; client_id: string; created_at: string; expires_at: string }[]>('GET', '/tokens'),
   createToken: (name: string, days: number) => req<{ id: string; token: string }>('POST', '/tokens', { name, days }),
@@ -314,10 +260,7 @@ export const api = {
     return req<{ items: ProjectItem[]; total: number }>('GET', `/projects?${p}`)
   },
   settings: () => req<{ settings: AdminSettings; roles: { name: string; description?: string; permissions: string[] }[] }>('GET', '/settings'),
-  saveSettings: (s: AdminSettingsIn) => req<{ settings: AdminSettings }>('PUT', '/settings', s),
-  usage: (days = 30) => req<{ days: number; rows: UsageRow[]; monthly_limit: number }>('GET', `/settings/usage?days=${days}`),
-  myUsage: () => req<{ used: number; limit: number }>('GET', '/me/usage'),
-  testProvider: (p: ProviderIn) => req<{ ok: boolean; message: string }>('POST', '/settings/test-provider', p),
+  saveSettings: (s: AdminSettings) => req<{ settings: AdminSettings }>('PUT', '/settings', s),
   account: () => fetch(`${base}/api/account`).then((r) => r.json() as Promise<{ username: string; name?: string; email?: string; has_password: boolean }>),
   changePassword: async (current: string, password: string) => {
     const r = await fetch(`${base}/api/account/password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ current, password }) })
@@ -374,11 +317,6 @@ export const api = {
   addNote: (id: string, note: { text: string; to?: string; objects?: string[]; reply_to?: string }) => req<Note>('POST', `/projects/${id}/notes`, note),
   resolveNote: (id: string, note: string) => req<Note>('POST', `/projects/${id}/notes/${note}/resolve`),
   releaseClaim: (id: string, object: string) => req<void>('DELETE', `/projects/${id}/claims/${encodeURIComponent(object)}`),
-  conversations: (id: string) => req<Conversation[]>('GET', `/projects/${id}/conversations`),
-  createConversation: (id: string) => req<Conversation>('POST', `/projects/${id}/conversations`),
-  conversation: (id: string) => req<{ conversation: Conversation; messages: ChatMessage[] }>('GET', `/conversations/${id}`),
-  deleteConversation: (id: string) => req<void>('DELETE', `/conversations/${id}`),
-  stop: (id: string) => req<{ stopped: boolean }>('POST', `/conversations/${id}/stop`),
   uploads: (id: string) => req<Upload[]>('GET', `/projects/${id}/uploads`),
   deleteUpload: (id: string, upload: string) => req<void>('DELETE', `/projects/${id}/uploads/${upload}`),
   async upload(id: string, file: File): Promise<Upload> {
@@ -410,66 +348,4 @@ export interface Branch {
   parent_id?: string
   base_seq: number
   head_seq: number
-}
-
-export interface AgentEvent {
-  type: 'text' | 'tool_call' | 'tool_result' | 'usage' | 'done' | 'error' | 'branch'
-  delta?: string
-  usage?: { prompt_tokens: number; completion_tokens: number; estimated?: boolean }
-  id?: string
-  name?: string
-  args?: unknown
-  text?: string
-  is_error?: boolean
-  images?: string[]
-  message?: string
-}
-
-/** Sends a chat message and calls onEvent for every streamed event. */
-export async function chat(
-  conversationID: string,
-  text: string,
-  provider: string | undefined,
-  onEvent: (e: AgentEvent) => void,
-  signal?: AbortSignal,
-  propose = false,
-) {
-  const res = await fetch(`${base}/api/v1/conversations/${conversationID}/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, provider, propose }),
-    signal,
-  })
-  if (res.status === 401) await toLogin()
-  if (!res.ok || !res.body) {
-    let msg = res.statusText
-    try {
-      msg = (await res.json()).message ?? msg
-    } catch {
-      // not JSON
-    }
-    throw new Error(msg)
-  }
-
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buf = ''
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buf += value
-    let i: number
-    while ((i = buf.indexOf('\n\n')) >= 0) {
-      const chunk = buf.slice(0, i)
-      buf = buf.slice(i + 2)
-      for (const line of chunk.split('\n')) {
-        if (line.startsWith('data:')) {
-          try {
-            onEvent(JSON.parse(line.slice(5).trim()))
-          } catch {
-            // ignore malformed event
-          }
-        }
-      }
-    }
-  }
 }

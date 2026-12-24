@@ -221,6 +221,7 @@ export function insertBlock(doc: Doc, block: Doc, prefix: string, offset: [numbe
     block.explode && 'explode',
     block.presentation && 'presentation',
     block.groups?.length && 'groups',
+    block.build && 'build steps',
     block.pcb?.keepouts?.length && 'keep-outs',
     block.pcb?.zones?.length && 'pours',
     block.pcb?.artwork?.length && 'board artwork',

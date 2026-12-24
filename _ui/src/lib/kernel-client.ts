@@ -195,10 +195,12 @@ export class KernelClient {
         if (this.checked?.rev !== b.boardRev) this.checked = { rev: b.boardRev, board: await this.send<BoardState | undefined>({ type: 'board', drc: true }) }
         return this.checked.board
       }),
-      export: (format: 'step' | 'stl' | '3mf', names: string[], models?: Record<string, string>) => query<Blob>({ type: 'export', format, names, models }),
+      export: (format: 'step' | 'stl' | '3mf', names: string[], models, placed) => query<Blob>({ type: 'export', format, names, models, placed }),
+      printPlan: (opts) => query({ type: 'print_plan', opts }),
       gears: () => query<Record<string, unknown>[]>({ type: 'gears' }),
       motion: () => query<MotionPlan>({ type: 'motion' }),
       simulate: (seconds: number, samples: number) => query<Record<string, unknown>>({ type: 'simulate', seconds, samples }),
+      tryIt: (spec) => query<Record<string, unknown>>({ type: 'try', spec }),
       game: (opts) => query({ type: 'game', opts }),
       sweep: (opts: SweepOptions) => query<Record<string, unknown>>({ type: 'sweep', opts }),
       mechanisms: () => query<Record<string, unknown>[]>({ type: 'mechanisms' }),

@@ -23,12 +23,7 @@ func TestToolsFromCatalog(t *testing.T) {
 
 	tools := NewTools(cat, nil, nil)
 
-	mcp := tools.List(ScopeMCP)
-	agent := tools.List(ScopeAgent)
-	if len(mcp) != len(agent)+8 {
-		t.Fatalf("MCP has %d tools, agent %d: MCP should add list_projects, create_project, open_project, close_project, list_templates, reload_ui, start_proposal and finish_proposal", len(mcp), len(agent))
-	}
-
+	mcp := tools.List()
 	for _, tool := range mcp {
 		var s map[string]any
 		if err := json.Unmarshal(tool.Schema, &s); err != nil {
@@ -43,15 +38,6 @@ func TestToolsFromCatalog(t *testing.T) {
 		props, _ := s["properties"].(map[string]any)
 		if _, ok := props[projectProp]; !ok {
 			t.Errorf("%s: MCP schema lacks the project argument", tool.Name)
-		}
-	}
-
-	for _, tool := range agent {
-		var s map[string]any
-		_ = json.Unmarshal(tool.Schema, &s)
-		props, _ := s["properties"].(map[string]any)
-		if _, ok := props[projectProp]; ok {
-			t.Errorf("%s: agent schema must not have the project argument", tool.Name)
 		}
 	}
 }

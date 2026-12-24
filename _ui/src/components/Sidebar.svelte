@@ -7,10 +7,10 @@
   import type { CheckResult } from '../engine/kernel'
   import { projectAccess } from '../lib/access.svelte'
   import type { Session } from '../lib/session.svelte'
-  import type { DesignProblem } from '../engine/problems'
+  import { toasts } from '../lib/toasts'
   import ProblemsPanel from './ProblemsPanel.svelte'
 
-  let { session, onrepair }: { session: Session; onrepair?: (problem: DesignProblem) => void } = $props()
+  let { session }: { session: Session } = $props()
   const access = projectAccess()
 
   let tab = $state<'model' | 'history' | 'problems'>('model')
@@ -77,6 +77,34 @@
     }
     return [...m.values()].sort((a, b) => b.last.localeCompare(a.last))
   })
+  /** The version being looked at for a restore, and what going back to it changes. */
+  let restoring = $state<{ seq: number; changes?: { kind: string; what: string; detail?: string }[]; error?: string; busy?: boolean }>()
+  async function considerRestore(seq: number) {
+    if (restoring?.seq === seq) return void (restoring = undefined)
+    restoring = { seq }
+    try {
+      const r = (await session.run('compare_versions', { from: session.head, to: seq })) as { changes: { kind: string; what: string; detail?: string }[] }
+      if (restoring?.seq === seq) restoring = { seq, changes: r.changes }
+    } catch (e) {
+      if (restoring?.seq === seq) restoring = { seq, error: (e as Error).message }
+    }
+  }
+  // The design moved on: what was compared is no longer what a restore would change.
+  $effect(() => {
+    void session.head
+    restoring = undefined
+  })
+  async function restore(seq: number) {
+    if (!restoring) return
+    restoring = { ...restoring, busy: true }
+    try {
+      await session.run('restore_version', { revision: seq }, 'user', { expect: session.head })
+      toasts.show(`Version ${seq} is back. Undo returns to the newer design.`)
+    } catch (e) {
+      if (restoring?.seq === seq) restoring = { seq, error: (e as Error).message }
+    }
+  }
+
   const shownLog = $derived([...session.log].reverse().filter((e) => !who || e.author === who))
   const lastEntry = $derived(session.log.at(-1))
 
@@ -268,7 +296,7 @@
 
       <div class="panel-title flex items-center gap-1.5"><ListChecks size={12} /> Checks</div>
       {#if session.doc.checks.length === 0}
-        <p class="px-3 pb-3 text-xs text-ink-2">No requirements yet. The assistant adds them before modelling.</p>
+        <p class="px-3 pb-3 text-xs text-ink-2">No requirements yet. Agents add them before modelling.</p>
       {/if}
       <ul class="px-1.5 pb-3">
         {#each session.doc.checks as c (c.name)}
@@ -289,7 +317,7 @@
         {/each}
       </ul>
     {:else if tab === 'problems'}
-      <ProblemsPanel {session} {onrepair} />
+      <ProblemsPanel {session} />
     {:else}
       {#if lastEntry}
         <div class="border-b border-line px-3 py-2 text-xs text-ink-2">
@@ -318,14 +346,36 @@
       {/if}
       <ul class="py-1">
         {#each shownLog as e (e.seq)}
-          <li class="flex gap-2 px-3 py-1.5">
+          <li class="group flex gap-2 px-3 py-1.5">
             <span class="num w-6 shrink-0 text-right font-mono text-[11px] text-ink-3">{e.seq}</span>
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="break-words">{e.summary}</div>
               <div class="text-[11px] text-ink-3">
                 <button class="hover:underline" title={`Show only ${author(e.author)}'s changes`} onclick={() => (who = e.author)}>{author(e.author)}</button>
                 · {e.cmd} · <time datetime={e.at} title={new Date(e.at).toLocaleString()}>{ago(e.at)}</time>
+                {#if access.canEdit && e.seq !== session.head && !session.recovery}
+                  · <button class="text-link hover:underline" aria-expanded={restoring?.seq === e.seq} title="Go back to the design as it was after this change; nothing is lost" onclick={() => considerRestore(e.seq)}>restore</button>
+                {/if}
               </div>
+              {#if restoring?.seq === e.seq}
+                <div class="mt-1 border border-line bg-surface p-2 text-[11px]">
+                  {#if restoring.error}
+                    <p class="text-danger">{restoring.error}</p>
+                  {:else if !restoring.changes}
+                    <p class="text-ink-2">Comparing…</p>
+                  {:else if !restoring.changes.length}
+                    <p class="text-ink-2">Same design as now.</p>
+                  {:else}
+                    <p class="mb-1 text-ink-2">Going back to version {e.seq}:</p>
+                    <ul class="max-h-40 space-y-0.5 overflow-y-auto">
+                      {#each restoring.changes as c, i (i)}
+                        <li class="truncate" title={c.detail}><span class={c.kind === 'added' ? 'text-ok' : c.kind === 'removed' ? 'text-danger' : 'text-warn'}>{c.kind}</span> {c.what}</li>
+                      {/each}
+                    </ul>
+                    <button class="btn mt-1.5 px-2 py-0.5 text-[11px]" disabled={restoring.busy} onclick={() => restore(e.seq)}>{restoring.busy ? 'Restoring…' : 'Restore this version'}</button>
+                  {/if}
+                </div>
+              {/if}
             </div>
           </li>
         {:else}

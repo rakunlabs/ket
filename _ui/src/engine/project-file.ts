@@ -9,6 +9,8 @@ import { requireHealthyHistory } from './operations'
 
 export const PROJECT_FILE_LIMIT = 25 * 1024 * 1024
 const MAX_OPS = 20_000
+/** Operations that carry a whole project and replace the document with it. */
+const REPLACES = new Set(['import_project', 'restore_version'])
 const fileSchema = z.object({
   format: z.literal('ket-project'),
   version: z.literal(1),
@@ -20,7 +22,7 @@ function checkOp(op: Op, budget: { remaining: number }, depth = 0): void {
   if (--budget.remaining < 0) throw new Error('project file has more than 20,000 operations, including batch steps')
   if (depth > 8) throw new Error('project file has batches nested more than 8 levels')
   // Imports are flattened by the writer. Do not allow recursively nested files.
-  if (op.cmd === 'import_project') throw new Error('nested project imports are not supported; export the project again first')
+  if (REPLACES.has(op.cmd)) throw new Error('nested project imports are not supported; export the project again first')
   const def = command(op.cmd)
   if (!def || def.kind !== 'mutate') throw new Error(`"${op.cmd}" is not a supported project mutation; update Ket if this file was saved by a newer version`)
   const args = parseArgs(def, op.args)
@@ -52,8 +54,8 @@ export function readProjectFile(data: string): { doc: Doc; ops: Op[] } {
 export function writeProjectFile(operations: Op[]): string {
   let ops: Op[] = []
   for (const op of operations) {
-    if (op.cmd === 'import_project') {
-      // An import replaces the document, so history preceding it is not needed.
+    if (REPLACES.has(op.cmd)) {
+      // It replaces the document, so history preceding it is not needed.
       ops = readProjectFile((op.args as { data: string }).data).ops
     } else ops.push(op)
   }

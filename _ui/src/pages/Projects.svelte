@@ -121,7 +121,7 @@
     }
   }
 
-  /** How an author shows in the list: a person's name, an agent, the assistant. */
+  /** How an author shows in the list: a person's name, an agent, or the built-in chat of older versions. */
   function by(author: string) {
     const me = account.me?.username
     if (me && (author === `user:${me}`)) return 'you'
@@ -261,7 +261,7 @@
               </p>
             {:else if canCreate}
               <p class="font-medium">No projects yet.</p>
-              <p class="mt-1 text-ink-2">Name one above, then ask the assistant to model an enclosure or lay out a board.</p>
+              <p class="mt-1 text-ink-2">Name one above, then <a class="text-link hover:underline" href="#/settings/about">connect your agent</a> and ask it to model an enclosure or lay out a board.</p>
             {:else}
               <p class="font-medium">Nothing is shared with you yet.</p>
               <p class="mt-1 text-ink-2">Ask a project owner to share a project with you.</p>
