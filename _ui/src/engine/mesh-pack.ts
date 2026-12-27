@@ -83,7 +83,10 @@ export function packMeshes(bodies: { name: string; color: string; opacity: numbe
 /** gzip with the platform's CompressionStream, as base64. */
 export async function gzipBase64(data: Uint8Array): Promise<string> {
   const stream = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'))
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+  return base64(new Uint8Array(await new Response(stream).arrayBuffer()))
+}
+
+export function base64(bytes: Uint8Array): string {
   let s = ''
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return btoa(s)

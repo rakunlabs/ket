@@ -159,11 +159,19 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
   (`0603`, `soic8`, `pinrow4`; tscircuit footprinter, ISC), auto placement,
   Ket's own octilinear autorouter in the browser (grid A*, negotiated
   congestion, 45° clean-up; no Java, nothing on the server),
-  JLCPCB DRC, ratsnest, Gerber X2 + Excellon + BOM + CPL zip. The parsing
+  DRC with JLCPCB or PCBWay limits, ratsnest, Gerber X2 + Excellon + BOM + CPL zip. The parsing
   conventions follow Flamingo (MIT).
 - **Copper pours** (Clipper2): clearance to other nets, thermal spokes to
   same-net pads, floating islands dropped; the ratsnest and DRC count pour
   connectivity, Gerber writes them with clear polarity for holes.
+- **Fabrication files, read back**: every export is parsed again and compared
+  with the design (copper, mask, stencil, silkscreen, outline, holes, shorts
+  and opens: `verify_fab`), drawn as the manufacturer sees it (`render_fab`)
+  and compared with an earlier Gerber zip, also from other tools
+  (`compare_fab`). `export_bitmap` writes 1:1 PNGs for boards made at home.
+  The Gerber and Excellon readers are adapted from
+  [VisualGerber](https://github.com/WeSpeakEnglish/VisualGerber) (MIT, see
+  [third-party licenses](THIRD_PARTY_LICENSES.md)).
 - **PCB appearance**: choose solder-mask and silkscreen colors in
   **PCB → Appearance**, then add text or import a PNG/JPEG/WebP logo as
   single-color silkscreen. Artwork appears in 2D/3D and exports to Gerber;

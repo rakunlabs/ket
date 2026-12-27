@@ -1,7 +1,9 @@
 import { z } from 'zod'
 
 import { define, type Ctx } from '../registry'
+import { drc } from './drc'
 import { fabFiles } from './fab'
+import { verifyFab } from './fab-check'
 import { boardStyle } from './artwork'
 import { boardDrills } from './drills'
 import { requireHealthyHistory } from '../operations'
@@ -32,6 +34,9 @@ export async function manufacturingReport(ctx: Ctx, a: z.output<typeof options>)
   const drills = boardDrills(ctx.doc.pcb, st.board)
   const spanFiles = [...new Set(drills.flatMap((h) => (h.span ? [`board-${h.span[0] === 1 || h.span[1] === st.board.layers ? 'Blind' : 'Buried'}-L${h.span[0]}-L${h.span[1]}.drl`] : [])))]
   const stackup = ctx.doc.pcb.stackup
+  // A board checked against one fab's limits may break the other's.
+  const wrongFab = a.manufacturer === 'pcbway' ? ctx.doc.pcb.rules !== 'pcbway' : ctx.doc.pcb.rules === 'pcbway'
+  const otherLimits = wrongFab ? drc({ ...ctx.doc.pcb, rules: a.manufacturer }, st.board, st.zones, st.teardrops) : []
   const special = drills.filter((h) => h.span).length
   return {
     format: 'ket-manufacturing', version: 1,
@@ -57,6 +62,7 @@ export async function manufacturingReport(ctx: Ctx, a: z.output<typeof options>)
       'Prototype package: inspect Gerbers in the manufacturer viewer before ordering.',
       'Electrical DRC and model checks do not verify physical actuator travel, component tolerances, RF keepouts, or manufacturability.',
       stackup ? `Stackup ${stackup.preset ?? 'custom'} is listed in manufacturing.json: select the same build-up in the order form (impedance control is a separate option).` : 'Review stackup, copper weight, finish, mask, panelisation and assembly rotations with the manufacturer.',
+      ...(otherLimits.length ? [`${otherLimits.length} place(s) break ${MANUFACTURERS[a.manufacturer].name}'s standard limits (the board is checked against ${ctx.doc.pcb.rules}): ${otherLimits.slice(0, 3).map((v) => v.message).join('; ')}. Set set_board rules: "${a.manufacturer}" and run run_drc to see and fix them.`] : []),
       ...(special ? [`${special} blind/buried via(s): a separate drill file per layer pair. JLCPCB's standard service does not make blind or buried vias; ask for HDI or use a fab that offers it (PCBWay HDI), or change them to through vias.`] : []),
       ...(erc.coverage.unknown ? [`ERC has ${erc.coverage.unknown} untyped pads. Declare electrical intent from datasheets with set_pin_rules; clean geometry is not circuit validation.`] : []),
       ...erc.issues.filter((p) => p.severity === 'warning').map((p) => `ERC: ${p.message}`),
@@ -85,12 +91,14 @@ define({
     if (!ctx.download) throw new Error('manufacturing export requires an open Ket browser tab')
     const st = (await ctx.kernel.board())!
     const files = fabFiles(ctx.doc.pcb!, st.board, st.zones, st.teardrops)
+    const check = verifyFab(files, { pcb: ctx.doc.pcb!, board: st.board, zones: st.zones, drops: st.teardrops, unrouted: st.ratsnest.unrouted })
+    if (!check.ok) throw new Error(`manufacturing package blocked: the written files differ from the design: ${check.issues.slice(0, 5).map((i) => i.message).join('; ')}. verify_fab lists every place`)
     files['manufacturing.json'] = JSON.stringify(report, null, 2) + '\n'
     files['ORDERING.md'] = `# ${MANUFACTURERS[a.manufacturer].name} prototype handoff\n\nQuantity requested: ${a.quantity}\nLayers: ${report.board.layers}\nThickness: ${report.board.thickness} mm\nBounding dimensions: ${report.board.width.toFixed(2)} x ${report.board.height.toFixed(2)} mm\nSolder mask: ${report.board.solder_mask}\nSilkscreen ink: ${report.board.silkscreen}\n\n1. Open ${report.quote_url}\n2. Upload the Gerber/drill files and inspect all layers, custom silkscreen artwork and drill holes in the manufacturer's viewer.\n3. Confirm the board settings and select the requested mask/ink colors above (Gerber does not set them); choose copper weight, finish and other fabrication options yourself.\n4. For assembly, upload BOM/CPL separately and verify part substitutions, side and rotation. These CSVs use JLCPCB column conventions.\n5. Resolve the warnings below and obtain physical fit/DFM approval before payment.\n\n${report.warnings.map((w) => `- ${w}`).join('\n')}\n\nAPI integration: ${report.api_documentation}\n`
     const { zip } = await import('./zip')
     const blob = zip(files)
     const file = a.filename ?? `board-${a.manufacturer}-prototype.zip`
     await ctx.download(file, blob)
-    return { ok: true, file, bytes: blob.size, files: Object.keys(files), report }
+    return { ok: true, file, bytes: blob.size, files: Object.keys(files), verified: check.checked, report }
   },
 })

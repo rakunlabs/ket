@@ -115,3 +115,31 @@ func TestDrawingAndMeshUploads(t *testing.T) {
 		t.Fatal("an error page named .svg is not a drawing")
 	}
 }
+
+func TestFabZipUpload(t *testing.T) {
+	pack := func(name, text string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		return buf.Bytes()
+	}
+	if _, err := CheckUpload("order.zip", pack("gerber/top.gtl", "G04 top*\n%FSLAX46Y46*%\n%MOMM*%\nM02*\n")); err != nil {
+		t.Fatalf("a zip of Gerber files is taken: %v", err)
+	}
+	if _, err := CheckUpload("models.zip", pack("case.stl", "solid x")); err == nil || !strings.Contains(err.Error(), "no Gerber files") {
+		t.Fatalf("a zip of models is refused with the reason, got %v", err)
+	}
+	if _, err := CheckUpload("broken.zip", []byte("PK\x03\x04")); err == nil {
+		t.Fatal("a broken zip is refused")
+	}
+}

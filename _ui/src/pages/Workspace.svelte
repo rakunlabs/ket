@@ -150,6 +150,18 @@
     toasts.show('Gerber package downloaded.')
   }
 
+  async function checkFab() {
+    fileBusy = true
+    try {
+      const r = (await session.run('verify_fab', {})) as { ok: boolean; summary: string; issues: { message: string }[] }
+      toasts.show(r.ok ? `Checked: ${r.summary}.` : `${r.summary}: ${r.issues.slice(0, 3).map((i) => i.message).join('; ')}`, r.ok ? undefined : 'error')
+    } catch (e) {
+      toasts.show((e as Error).message, 'error')
+    } finally {
+      fileBusy = false
+    }
+  }
+
   let projectInput: HTMLInputElement
   let kicadInput: HTMLInputElement
   let fileBusy = $state(false)
@@ -324,6 +336,7 @@
               <input class="input w-24" type="number" min="1" max="100000" step="1" bind:value={quantity} />
             </label>
             <button class="btn w-full" disabled={fileBusy || session.building || !Number.isInteger(quantity) || quantity < 1 || quantity > 100000} onclick={() => fileAction(() => session.run('export_manufacturing', { manufacturer, quantity, filename: `${project?.name ?? 'board'}-${manufacturer}-prototype.zip` }), 'Prototype package downloaded. Review its ORDERING.md and manufacturing.json before ordering.')}><Download size={14} /> {fileBusy ? 'Preparing package…' : 'Download checked package'}</button>
+            <button class="btn w-full" disabled={fileBusy || session.building} onclick={checkFab}>Check Gerber files against the design</button>
             <a class="text-xs underline" href={quoteUrl} target="_blank" rel="noopener noreferrer">Open manufacturer quote page (new tab)</a>
           </div>
         </details>

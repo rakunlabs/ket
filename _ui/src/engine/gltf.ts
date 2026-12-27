@@ -595,6 +595,19 @@ export async function encodePNG(rgba: Uint8Array, w: number, h: number): Promise
     raw[y * (w * 4 + 1)] = 0
     raw.set(rgba.subarray(y * w * 4, (y + 1) * w * 4), y * (w * 4 + 1) + 1)
   }
+  return pngFile(raw, w, h, 8, 6)
+}
+
+/** Black-and-white pixels (1 bit each, set = white, rows padded to bytes) as a PNG that knows its print size. */
+export async function encodePNG1(bits: Uint8Array, w: number, h: number, dpi: number): Promise<Uint8Array> {
+  const stride = Math.ceil(w / 8)
+  const raw = new Uint8Array(h * (stride + 1))
+  for (let y = 0; y < h; y++) raw.set(bits.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
+  return pngFile(raw, w, h, 1, 0, dpi)
+}
+
+/** raw: the rows, each with its filter byte in front. */
+async function pngFile(raw: Uint8Array, w: number, h: number, depth: number, colorType: number, dpi?: number): Promise<Uint8Array> {
   const idat = await zlib(raw)
   const chunk = (type: string, data: Uint8Array) => {
     const c = new Uint8Array(12 + data.length)
@@ -609,9 +622,18 @@ export async function encodePNG(rgba: Uint8Array, w: number, h: number): Promise
   const dv = new DataView(ihdr.buffer)
   dv.setUint32(0, w)
   dv.setUint32(4, h)
-  ihdr[8] = 8
-  ihdr[9] = 6
-  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))]
+  ihdr[8] = depth
+  ihdr[9] = colorType
+  const phys: Uint8Array[] = []
+  if (dpi) {
+    const perMeter = Math.round(dpi / 0.0254)
+    const p = new Uint8Array(9)
+    new DataView(p.buffer).setUint32(0, perMeter)
+    new DataView(p.buffer).setUint32(4, perMeter)
+    p[8] = 1
+    phys.push(chunk('pHYs', p))
+  }
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), ...phys, chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))]
   const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0))
   let o = 0
   for (const p of parts) {

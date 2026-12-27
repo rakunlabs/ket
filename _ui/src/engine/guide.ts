@@ -269,7 +269,13 @@ it changes, so every dimension can be an expression over parameters.
    vias or long detours; tidy_tracks also drops redundant vias and stubs.
 6. render_board to look at it; export_fab writes the JLCPCB package
    (panel: { nx, ny, method } for a V-score or mouse-bite panel with
-   rails, tooling holes and fiducials when assembly needs one). Big
+   rails, tooling holes and fiducials when assembly needs one). It reads
+   the files back and refuses them when they differ from the design
+   (verify_fab: the same check on its own, also for an uploaded zip).
+   render_fab draws the files as the manufacturer sees them. Before a
+   reorder, compare_fab with the last order's zip (upload_asset) shows
+   what changed. export_bitmap writes 1:1 black-and-white PNGs for
+   etching at home. Ordering at PCBWay: set_board rules pcbway first. Big
    schematics: set_sheet puts parts on sheets (power, usb, mcu);
    render_schematic sheet draws one, nets crossing sheets are labelled.
    manufacturing_quote is local preflight (not a live price quote);

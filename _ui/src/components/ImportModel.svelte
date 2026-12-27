@@ -77,8 +77,8 @@
   export async function importFiles(files: File[]) {
     if (busy) return toasts.show('Another file is still being added.', 'error')
     for (const f of files) {
-      if (!/\.(stl|3mf|step|stp|glb|obj|ply|svg|dxf)$/i.test(f.name)) {
-        toasts.show(`${f.name}: drop STEP, STL, 3MF, GLB, OBJ, PLY, SVG or DXF files.`, 'error')
+      if (!/\.(stl|3mf|step|stp|glb|obj|ply|svg|dxf|zip)$/i.test(f.name)) {
+        toasts.show(`${f.name}: drop STEP, STL, 3MF, GLB, OBJ, PLY, SVG or DXF files, or a .zip of Gerber files.`, 'error')
         continue
       }
       await importFile(f)
@@ -100,6 +100,10 @@
         return
       }
       busy = ''
+      if (isFab(up)) {
+        toasts.show(`${up.name} uploaded. Ask your agent to compare it with this board (compare_fab).`)
+        return
+      }
       if (/\.(svg|dxf)$/i.test(up.name)) {
         // A drawing is an outline, not a body: extrude it on the XY plane.
         const kind = up.name.toLowerCase().endsWith('.svg') ? 'svg' : 'dxf'
@@ -138,6 +142,7 @@
     }
   }
 
+  const isFab = (up: Upload) => /\.zip$/i.test(up.name)
   const size = (b: number) => (b > 1 << 20 ? `${(b / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} kB`)
   const count = (n?: number) => (n ? (n >= 1000 ? `${Math.round(n / 1000)}k triangles` : `${n} triangles`) : '')
 </script>
@@ -147,7 +152,7 @@
   {#if open}
     <div class="pop absolute right-0 top-full z-30 mt-1 w-96 space-y-3 bg-surface p-3">
       <div class="flex items-start gap-2">
-        <p class="min-w-0 flex-1 text-xs text-ink-2">STL, 3MF (also slicer projects), STEP, GLB, OBJ or PLY; or an SVG/DXF drawing, which becomes a 2 mm extrude of its outline (change distance after). Meshes can be cut, joined, patterned, checked and exported as STL or 3MF.</p>
+        <p class="min-w-0 flex-1 text-xs text-ink-2">STL, 3MF (also slicer projects), STEP, GLB, OBJ or PLY; or an SVG/DXF drawing, which becomes a 2 mm extrude of its outline (change distance after); or a .zip of Gerber files to compare with this board. Meshes can be cut, joined, patterned, checked and exported as STL or 3MF.</p>
         <button class="btn btn-ghost px-1" aria-label="Close" onclick={() => (open = false)}><X size={14} /></button>
       </div>
       {#if canEdit}
@@ -162,7 +167,7 @@
                 <Box size={13} class="shrink-0 text-ink-3" />
                 <span class="min-w-0 flex-1 truncate font-medium" title={up.name}>{up.name}</span>
                 <span class="num shrink-0 text-ink-3">{size(up.bytes)}</span>
-                {#if canEdit && !up.objects?.length}
+                {#if canEdit && !up.objects?.length && !isFab(up)}
                   <button class="btn py-0.5 text-xs" disabled={!!busy} onclick={() => importAs([{ name: featureName(up.name), url: up.url }])}>Import</button>
                 {/if}
                 {#if canEdit}
@@ -192,4 +197,4 @@
     </div>
   {/if}
 </div>
-<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp,.glb,.obj,.ply,.svg,.dxf" onchange={onFile} aria-label="Upload a model file" />
+<input bind:this={input} class="hidden" type="file" accept=".stl,.3mf,.step,.stp,.glb,.obj,.ply,.svg,.dxf,.zip" onchange={onFile} aria-label="Upload a model file" />

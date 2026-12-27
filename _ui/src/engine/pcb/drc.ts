@@ -1,5 +1,5 @@
-// Connectivity and design rule checks against JLCPCB's standard 2/4-layer
-// capabilities. Every violation names the objects and the measured value
+// Connectivity and design rule checks against a fab's published limits
+// (JLCPCB standard by default). Every violation names the objects and the measured value
 // so a model can fix it directly.
 
 import { type Pcb, copperLayersOf, viaLayers } from '../doc'
@@ -22,6 +22,8 @@ export const JLCPCB = {
   copperToEdge: 0.3,
   minHole: 0.3,
   holeToHole: 0.5,
+  /** Part pin holes to any plated hole. */
+  pinHoleToHole: 0.5,
   /** Unplated to unplated (JLCPCB same-net hole spacing). */
   npthToNpth: 0.254,
   /** Unplated hole to copper of any net. */
@@ -46,9 +48,28 @@ export const JLCPCB_MULTILAYER: FabRules = {
   holeToHole: 0.2,
 }
 
+/**
+ * PCBWay standard limits as published on their capabilities page (checked 2026-12): 0.1 mm tracks and
+ * spacing, 0.15 mm annular ring, holes from 0.2 mm (0.15 to 0.2 mm costs extra), 11 mil between via
+ * holes, 16 mil between pin holes, 0.25 mm from copper to a milled edge.
+ */
+export const PCBWAY: FabRules = {
+  ...JLCPCB,
+  minTrack: 0.1,
+  minClearance: 0.1,
+  minViaDrill: 0.2,
+  minViaDiameter: 0.5,
+  minAnnular: 0.15,
+  copperToEdge: 0.25,
+  minHole: 0.2,
+  holeToHole: 0.28,
+  pinHoleToHole: 0.406,
+  npthToNpth: 0.28,
+}
+
 /** The fab limits a board is checked and routed against (set_board rules). */
 export function fabRules(b: { rules?: string }): FabRules {
-  return b.rules === 'jlcpcb-multilayer' ? JLCPCB_MULTILAYER : JLCPCB
+  return b.rules === 'jlcpcb-multilayer' ? JLCPCB_MULTILAYER : b.rules === 'pcbway' ? PCBWAY : JLCPCB
 }
 
 export interface Violation {
@@ -607,7 +628,7 @@ export function drc(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], drops: T
       // the MX switch pegs and hot-swap pin holes sit 0.47 mm apart by design.
       // Via to via may come as close as the fab's via hole spacing; a part's pin hole keeps the standard.
       const vias = a.id.startsWith('via ') && c.id.startsWith('via ')
-      const keep = a.npth && c.npth ? R.npthToNpth : vias ? R.holeToHole : JLCPCB.holeToHole
+      const keep = a.npth && c.npth ? R.npthToNpth : vias ? R.holeToHole : R.pinHoleToHole
       if (gap < keep - 1e-6 && !(a.id.split('.')[0] === c.id.split('.')[0] && a.id.includes('.')))
         out.push({ rule: 'hole_to_hole', message: `${a.id} and ${c.id} are ${f(gap)} mm apart; keep ${keep}`, at: pt(a.c) })
     }

@@ -9,6 +9,8 @@ import type { Teardrop } from './teardrops'
 import type { ZoneFill } from './zones'
 import { bboxOf, polyArea, rot } from './geometry'
 import { boardDrills } from './drills'
+import { offset, polygons, unionRegions } from './poly'
+import { artworkRings } from './artwork'
 
 const fmt = (mm: number) => Math.round(mm * 1e6).toString() // 4.6 format, mm
 
@@ -16,6 +18,7 @@ class Gerber {
   private apertures = new Map<string, number>()
   private body: string[] = []
   private next = 10
+  private attrs = ''
 
   constructor(
     private func: string,
@@ -62,6 +65,26 @@ class Gerber {
     this.body.push(`X${fmt(x)}Y${fmt(y)}D03*`)
   }
 
+  /** One region with holes. */
+  fill(rings: Poly[]) {
+    this.polarity(true)
+    this.region(rings[0])
+    if (rings.length < 2) return
+    this.polarity(false)
+    for (const h of rings.slice(1)) this.region(h)
+    this.polarity(true)
+  }
+
+  /** Net and component pin of the following objects (X2 object attributes). */
+  attr(net?: string, pin?: [string, string]) {
+    const lines = [...(net ? [`%TO.N,${escapeX2(net)}*%`] : []), ...(pin ? [`%TO.C,${escapeX2(pin[0])}*%`, `%TO.P,${pin.map(escapeX2).join(',')}*%`] : [])]
+    const key = lines.join()
+    if (key === this.attrs) return
+    if (this.attrs) this.body.push('%TD*%')
+    this.body.push(...lines)
+    this.attrs = key
+  }
+
   toString(): string {
     const head = [
       `%TF.GenerationSoftware,ket,ket,1*%`,
@@ -78,17 +101,18 @@ class Gerber {
   }
 }
 
-function grow(poly: Poly, d: number): Poly {
-  // Offset a convex-ish pad outline outwards from its centroid (good enough
-  // for solder mask expansion of pads).
-  const c = poly.reduce((a, p) => ({ x: a.x + p.x / poly.length, y: a.y + p.y / poly.length }), { x: 0, y: 0 })
-  return poly.map((p) => {
-    const dx = p.x - c.x
-    const dy = p.y - c.y
-    const l = Math.hypot(dx, dy) || 1
-    return { x: p.x + (dx / l) * d, y: p.y + (dy / l) * d }
-  })
-}
+/** Solder mask opening around a pad, mm on every side. */
+const MASK_MARGIN = 0.05
+
+/** Characters with a meaning in Gerber attributes, written as \\uXXXX. */
+const escapeX2 = (s: string) => s.replace(/[*%,\\]|[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+/**
+ * Regions with holes, largest first. A hole is cleared, which also clears
+ * copper drawn there before: what lies inside a hole (a pour in another
+ * pour, an island) has to come after it.
+ */
+const nested = (regions: Poly[][]) => regions.map((r) => ({ r, size: Math.abs(polyArea(r[0])) })).sort((a, c) => c.size - a.size).map((x) => x.r)
 
 /** Pads larger than this (mm²) get a windowpane stencil opening. */
 const PASTE_SPLIT_AREA = 4
@@ -148,23 +172,38 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
 
   for (const layer of copper) {
     const g = new Gerber(fn[layer][1])
-    // Pours first: each outer dark, its holes cleared, then the rest dark.
-    for (const z of zones) {
-      if (z.layer !== layer) continue
-      for (const reg of z.regions) {
-        g.polarity(true)
-        g.region(reg[0])
-        if (reg.length > 1) {
-          g.polarity(false)
-          for (const h of reg.slice(1)) g.region(h)
-        }
-      }
+    const outer = layer === 'F.Cu' || layer === 'B.Cu'
+    // Pours first, then the rest dark on top.
+    const pours = new Map<string, Poly[]>()
+    for (const z of zones) if (z.layer === layer) pours.set(z.net, [...(pours.get(z.net) ?? []), ...z.regions.flat()])
+    // Overlapping pours of a net are one shape, or the holes of one would clear the other.
+    const regions = [...pours].flatMap(([net, rings]) => polygons(unionRegions(rings)).map((r) => ({ net, r })))
+    const netOf = new Map(regions.map((x) => [x.r, x.net]))
+    for (const r of nested(regions.map((x) => x.r))) {
+      g.attr(netOf.get(r))
+      g.fill(r)
     }
     g.polarity(true)
-    for (const p of b.pads) if (p.layers.includes(layer)) g.region(p.outline)
-    for (const t of pcb.tracks) if (t.layer === layer) g.line(t.points, t.width)
-    for (const d of drops) if (d.layer === layer) g.region(d.outline)
-    for (const v of pcb.vias) if (viaLayers(v, b.layers).includes(layer)) g.flash(v.at[0], v.at[1], v.diameter)
+    for (const p of b.pads) {
+      if (!p.layers.includes(layer)) continue
+      g.attr(p.net, outer ? [p.ref, p.pin] : undefined)
+      g.region(p.outline)
+    }
+    for (const t of pcb.tracks) {
+      if (t.layer !== layer) continue
+      g.attr(t.net)
+      g.line(t.points, t.width)
+    }
+    for (const d of drops) {
+      if (d.layer !== layer) continue
+      g.attr(d.net)
+      g.region(d.outline)
+    }
+    for (const v of pcb.vias) {
+      if (!viaLayers(v, b.layers).includes(layer)) continue
+      g.attr(v.net)
+      g.flash(v.at[0], v.at[1], v.diameter)
+    }
     files[fn[layer][0]] = g.toString()
   }
 
@@ -173,7 +212,7 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
     ['B.Cu', 'board-B_Mask.gbs', 'Soldermask,Bot'],
   ] as const) {
     const g = new Gerber(func, 'Negative')
-    for (const p of b.pads) if (p.layers.includes(side)) g.region(grow(p.outline, 0.05))
+    for (const p of b.pads) if (p.layers.includes(side)) for (const r of offset([p.outline], MASK_MARGIN)) if (polyArea(r) > 0) g.region(r)
     files[file] = g.toString()
   }
 
@@ -198,17 +237,7 @@ export function fabFiles(pcb: Pcb, b: ResolvedBoard, zones: ZoneFill[] = [], dro
     // Artwork first: a letter's counter (the hole of an O, A, 8) is cleared with clear polarity, the way the
     // pours do it. Several contours inside one G36 region are drawn filled by many viewers and fabs. Footprint
     // silk is drawn afterwards so a counter never clears it.
-    for (const art of b.artwork ?? []) {
-      if (art.side !== side) continue
-      for (const region of art.regions) {
-        g.polarity(true)
-        g.region(region[0])
-        if (region.length > 1) {
-          g.polarity(false)
-          for (const h of region.slice(1)) g.region(h)
-        }
-      }
-    }
+    for (const r of nested(polygons(artworkRings(b, side)))) g.fill(r)
     g.polarity(true)
     for (const c of b.components) {
       if (c.side !== side) continue

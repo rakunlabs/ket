@@ -39,6 +39,7 @@ archives:
         formats: [zip]
     files:
       - LICENSE
+      - THIRD_PARTY_LICENSES.md
       - README.md
       - ket.example.yaml
 checksum:

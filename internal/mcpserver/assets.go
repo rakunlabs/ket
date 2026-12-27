@@ -14,7 +14,7 @@ import (
 )
 
 func (t *Tools) uploadDescription() string {
-	return "Upload a model file (STL, 3MF, STEP, GLB, OBJ, PLY) or a 2D drawing (SVG, DXF) to the project, as the Import model button in Ket does, and get the url to give import, or a drawing's url to give an extrude profile { kind: \"svg\" | \"dxf\", url } (for a 3MF also its objects: import url#<id>). " +
+	return "Upload a model file (STL, 3MF, STEP, GLB, OBJ, PLY) a 2D drawing (SVG, DXF) or a .zip of Gerber files to the project, as the Import model button in Ket does, and get the url to give import, or a drawing's url to give an extrude profile { kind: \"svg\" | \"dxf\", url } (for a 3MF also its objects: import url#<id>), or a Gerber zip's url to give compare_fab, verify_fab or render_fab. " +
 		"For a file of any size: call with name only; the answer has an upload link and a curl command that sends the file over plain HTTP (PUT, once, within " + parts.UploadTTL.String() + "), and its response has the url and objects. " +
 		"For a small file you can pass data_base64 with the content instead. Without a shell or HTTP client, ask the user to upload with the Import model button."
 }

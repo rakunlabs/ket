@@ -1272,8 +1272,8 @@ export interface Pcb {
   outline: { sketch: string } | { rect: { w: Expr; h: Expr; r?: Expr; center?: Vec2E } }
   thickness: Expr
   layers: LayerCount
-  /** Fab limits it is checked against: jlcpcb (standard) or jlcpcb-multilayer (small vias, 4+ layers). */
-  rules: 'jlcpcb' | 'jlcpcb-multilayer'
+  /** Fab limits it is checked against: jlcpcb (standard), jlcpcb-multilayer (small vias, 4+ layers) or pcbway (standard). */
+  rules: 'jlcpcb' | 'jlcpcb-multilayer' | 'pcbway'
   /** The assembled board gets a conformal coating: outer-layer voltage spacing uses IPC-2221 column A6 instead of B2. */
   conformal_coating?: boolean
   /** Physical layer build-up (set_stackup); thickness follows it when set. */

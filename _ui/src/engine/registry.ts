@@ -260,6 +260,8 @@ export interface Services {
   getModel?(uuid: string): Promise<string>
   /** An official LDraw part with all its subfiles (LEGO-compatible bricks). */
   getLDraw?(part: string): Promise<{ part: string; main: string; files: Record<string, string> }>
+  /** The bytes of an uploaded file (ket:asset/...) or of one from an allowed host. */
+  getAsset?(url: string): Promise<ArrayBuffer>
   /** Price and stock for quantities (LCSC → pieces); refreshed daily. */
   offers?(parts: Record<string, number>): Promise<Offer[]>
 }

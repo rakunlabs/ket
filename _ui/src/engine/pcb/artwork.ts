@@ -4,7 +4,7 @@ import { Clipper, FillRule } from 'clipper2-js'
 
 import type { BoardArtwork, MaskColor, P, Pcb } from '../doc'
 import { num } from '../expr'
-import { fromPaths, polygons, toPaths, union } from './poly'
+import { area, fromPaths, polygons, toPaths, union, unionRegions } from './poly'
 
 export const MASK_COLORS: Record<MaskColor, { label: string; color: string }> = {
   green: { label: 'Green', color: '#1f5a35' },
@@ -56,6 +56,13 @@ export function resolveArtwork(art: BoardArtwork, params: Map<string, number>): 
     return { x: at[0] + x * Math.cos(angle) - y * Math.sin(angle), y: at[1] + x * Math.sin(angle) + y * Math.cos(angle) }
   }
   return { name: art.name, kind: art.kind, side: art.side, at, width, regions: art.regions.map((region) => region.map((ring) => ring.map(transform))) }
+}
+
+/** Printed artwork of a side as one shape, holes (the inside of an O) kept. */
+export function artworkRings(board: { artwork?: ResolvedArtwork[] }, side: 'top' | 'bottom'): P[][] {
+  const turned = (r: P[], sign: number) => (area(r) * sign < 0 ? r.slice().reverse() : r)
+  const regions = (board.artwork ?? []).filter((a) => a.side === side).flatMap((a) => a.regions)
+  return unionRegions(regions.flatMap(([outer, ...holes]) => [turned(outer, 1), ...holes.map((h) => turned(h, -1))]))
 }
 
 /** Black pixels print; white/transparent pixels do not. Rows run top to bottom. */

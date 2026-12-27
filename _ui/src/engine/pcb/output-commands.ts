@@ -9,6 +9,7 @@ import { requireHealthyHistory } from '../operations'
 import { boardStyle } from './artwork'
 import { boardDrills } from './drills'
 import { fabFiles } from './fab'
+import { type FabDesign, verifyFab } from './fab-check'
 import { writeKicadPcb } from './kicad'
 import { readKicadPcb } from './kicad-read'
 import { panelize } from './panel'
@@ -88,7 +89,7 @@ define({
   group: 'pcb',
   kind: 'query',
   description:
-    "Design rule check against JLCPCB's standard capabilities: parts inside the outline and not overlapping, track width, clearance and shorts between nets, copper to edge, drills and hole spacing, printed artwork to exposed pads/edges/holes, plus unrouted nets. Each violation names the objects and the measured value. Fine artwork details still need manufacturer DFM review.",
+    "Design rule check against the fab limits of set_board rules (JLCPCB standard by default): parts inside the outline and not overlapping, track width, clearance and shorts between nets, copper to edge, drills and hole spacing, printed artwork to exposed pads/edges/holes, plus unrouted nets. Each violation names the objects and the measured value. Fine artwork details still need manufacturer DFM review.",
   args: z.object({
     rules: z.array(z.string().min(1)).max(50).optional().describe('Only violations whose rule starts with one of these, e.g. ["silk_"] for the artwork checks or ["clearance", "short"]; unrouted nets are then left out'),
   }),
@@ -142,7 +143,7 @@ define({
   group: 'pcb',
   kind: 'query',
   description:
-    'Write the fabrication ZIP: Gerber X2 copper/mask/silk/outline, solder paste layers for an SMT stencil (SMD pads; exposed pads over 4 mm² as a windowpane grid with ~60 % paste), separate PTH and NPTH Excellon drill files (including rotated G85 slots), BOM and CPL. With panel, an nx × ny panel of the board (V-score or mouse bites, rails with tooling holes and fiducials; most fabs also panelize for you, so use it when the assembly line asks for a panel). Refuses while DRC fails or nets are unrouted unless force is true. A history recovery failure cannot be bypassed.',
+    'Write the fabrication ZIP: Gerber X2 copper/mask/silk/outline, solder paste layers for an SMT stencil (SMD pads; exposed pads over 4 mm² as a windowpane grid with ~60 % paste), separate PTH and NPTH Excellon drill files (including rotated G85 slots), BOM and CPL. With panel, an nx × ny panel of the board (V-score or mouse bites, rails with tooling holes and fiducials; most fabs also panelize for you, so use it when the assembly line asks for a panel). Refuses while DRC fails or nets are unrouted unless force is true, and when reading the files back finds a difference from the design (verify_fab). A history recovery failure cannot be bypassed.',
   args: z.object({
     force: z.boolean().optional(),
     filename: z.string().optional(),
@@ -177,17 +178,26 @@ define({
     }
     let files: Record<string, string>
     let panelInfo: Record<string, unknown> | undefined
+    let design: FabDesign
     if (a.panel) {
       const pn = panelize(ctx.doc.pcb!, st.board, st.zones, st.teardrops, { nx: a.panel.nx, ny: a.panel.ny, method: a.panel.method, gap: a.panel.gap, rails: a.panel.rails, railsOn: a.panel.rails_on })
       files = fabFiles(pn.pcb, pn.board, pn.zones, pn.teardrops)
+      // The boards of a panel are not joined: every net is in several pieces.
+      design = { pcb: pn.pcb, board: pn.board, zones: pn.zones, drops: pn.teardrops, unrouted: pn.pcb.nets.map((n) => n.name) }
       panelInfo = { boards: a.panel.nx * a.panel.ny, size: [pn.width, pn.height], method: a.panel.method, notes: pn.notes }
-    } else files = fabFiles(ctx.doc.pcb!, st.board, st.zones, st.teardrops)
-    if (!ctx.download) return { files: Object.keys(files), ...(panelInfo ? { panel: panelInfo } : {}) }
+    } else {
+      files = fabFiles(ctx.doc.pcb!, st.board, st.zones, st.teardrops)
+      design = { pcb: ctx.doc.pcb!, board: st.board, zones: st.zones, drops: st.teardrops, unrouted: st.ratsnest.unrouted }
+    }
+    const check = verifyFab(files, design)
+    if (!check.ok && !a.force) throw new Error(`the written files differ from the design: ${check.issues.slice(0, 5).map((i) => i.message).join('; ')}. verify_fab lists every place; force: true writes them anyway.`)
+    const verified = { ok: check.ok, ...check.checked, ...(check.ok ? {} : { issues: check.issues.slice(0, 20) }) }
+    if (!ctx.download) return { files: Object.keys(files), verified, ...(panelInfo ? { panel: panelInfo } : {}) }
     const { zip } = await import('./zip')
     const blob = zip(files)
     const name = a.filename ?? (a.panel ? `board-panel-${a.panel.nx}x${a.panel.ny}.zip` : 'board-fab.zip')
     await ctx.download(name, blob)
-    return { ok: true, file: name, files: Object.keys(files), bytes: blob.size, ...(panelInfo ? { panel: panelInfo } : {}) }
+    return { ok: true, file: name, files: Object.keys(files), bytes: blob.size, verified, ...(panelInfo ? { panel: panelInfo } : {}) }
   },
 })
 

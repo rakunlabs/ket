@@ -75,9 +75,9 @@ define({
     thickness: expr.optional().describe('Default 1.6'),
     layers: z.union([z.literal(2), z.literal(4), z.literal(6)]).optional().describe('Copper layers: 2, 4 or 6'),
     rules: z
-      .enum(['jlcpcb', 'jlcpcb-multilayer'])
+      .enum(['jlcpcb', 'jlcpcb-multilayer', 'pcbway'])
       .optional()
-      .describe('Fab limits for DRC, router and fanout: jlcpcb (standard: 0.3/0.5 mm vias, 0.127 mm tracks/spacing) or jlcpcb-multilayer (4+ layers: vias down to 0.15/0.25 mm, 0.2 mm via-to-via holes, 0.09 mm tracks/spacing; 0.2 mm and smaller via holes cost extra). Pick small vias per net class with set_net_class'),
+      .describe('Fab limits for DRC, router and fanout: jlcpcb (standard: 0.3/0.5 mm vias, 0.127 mm tracks/spacing) or jlcpcb-multilayer (4+ layers: vias down to 0.15/0.25 mm, 0.2 mm via-to-via holes, 0.09 mm tracks/spacing; 0.2 mm and smaller via holes cost extra) or pcbway (standard: 0.2/0.5 mm vias, 0.15 mm annular ring, 0.1 mm tracks/spacing). Pick small vias per net class with set_net_class'),
     z: expr.optional().describe('Height of the bottom face, default 0'),
     teardrops: z
       .union([z.literal(false), z.literal(true), z.object({ length: z.number().min(0.3).max(3).optional(), width: z.number().min(0.3).max(1).optional() })])

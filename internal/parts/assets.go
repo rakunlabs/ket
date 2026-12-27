@@ -140,6 +140,39 @@ func isModelName(n string) bool {
 	return false
 }
 
+// isFabZip: a zip of fabrication files, for compare_fab, verify_fab and render_fab.
+func isFabZip(n string) bool { return strings.EqualFold(path.Ext(n), ".zip") }
+
+// maxFabText is how much of a zip entry is read to recognize a Gerber file.
+const maxFabText = 64 << 10
+
+// hasGerber says whether a zip holds at least one RS-274X file.
+func hasGerber(data []byte) (bool, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return false, fmt.Errorf("read zip; %w", err)
+	}
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return false, fmt.Errorf("open %s; %w", f.Name, err)
+		}
+		head, err := io.ReadAll(io.LimitReader(rc, maxFabText))
+		rc.Close()
+		if err != nil {
+			return false, fmt.Errorf("read %s; %w", f.Name, err)
+		}
+		if bytes.Contains(head, []byte("%FS")) && bytes.Contains(head, []byte("%MO")) {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // MaxUpload is the largest model file that can be uploaded.
 const MaxUpload = 200 << 20
 
@@ -188,8 +221,8 @@ func CleanUploadName(raw string) (string, error) {
 
 // CheckUploadName says whether a file name is one import (or a profile) can read.
 func CheckUploadName(name string) error {
-	if !isModelName(name) {
-		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step, .stp, .glb (glTF binary from Blender, a game engine or a 3D generator), .obj or .ply for import, or a .svg/.dxf drawing for an extrude profile", name)
+	if !isModelName(name) && !isFabZip(name) {
+		return fmt.Errorf("%q is not a model file: upload .stl, .3mf, .step, .stp, .glb (glTF binary from Blender, a game engine or a 3D generator), .obj or .ply for import, a .svg/.dxf drawing for an extrude profile, or a .zip of Gerber files for compare_fab", name)
 	}
 
 	return nil
@@ -232,6 +265,17 @@ func CheckUpload(name string, data []byte) ([]ThreeMFObject, error) {
 		}
 
 		return objs, nil
+	}
+	if isFabZip(name) {
+		ok, err := hasGerber(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if !ok {
+			return nil, fmt.Errorf("%s has no Gerber files (RS-274X); a .zip is only taken as a set of fabrication files, upload models on their own", name)
+		}
+
+		return nil, nil
 	}
 	if !looksLikeModel(data) {
 		return nil, fmt.Errorf("%s is not a STEP, STL, GLB, OBJ, PLY, SVG or DXF file", name)

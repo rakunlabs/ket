@@ -79,7 +79,8 @@ world geometry, routing obstacles, 2D/3D, CAD and fabrication.
 Drilling is exported as separate `board-PTH.drl` and `board-NPTH.drl` files, with
 G85 slot endpoints. The former mixed `board.drl` is no longer emitted; upload both
 new drill files. Gerber and drill inspection in an independent manufacturer
-viewer remains mandatory. Physical fit and manufacturer DFM are not certified.
+viewer remains mandatory. (`verify_fab` now reads the files back and compares
+them with the design; look at the manufacturer's preview before paying.) Physical fit and manufacturer DFM are not certified.
 
 ## Remaining roadmap
 
