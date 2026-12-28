@@ -257,3 +257,40 @@ test('a file dropped on the view is imported', async () => {
   await expect(feature(page, 'plate')).toBeVisible()
   expect((await mcp.call('measure', { project: p, name: 'plate' })).size).toEqual([20, 10, 2])
 })
+
+test('a design carries its README and version in its .ket file', async () => {
+  const id = await createProject(page, 'E2E versioned')
+  await mcp.call('box', { project: id, name: 'shell_body', size: [20, 20, 5] })
+  const shown = page.locator('header').filter({ visible: true })
+  const panel = page.getByLabel('README and version', { exact: true }).filter({ visible: true })
+
+  await shown.getByRole('button', { name: 'README' }).click()
+  await panel.getByLabel('Edit the README').click()
+  await panel.getByLabel('README (markdown)').fill('# Sensor box\n\nPrint in **PETG**.\n\n<img src=x onerror="window.pwned = true"><script>window.pwned = true</script>')
+  await panel.getByRole('button', { name: 'Save' }).click()
+  await expect(panel.getByRole('heading', { name: 'Sensor box' })).toBeVisible()
+  await expect(panel.locator('.markdown img, .markdown script')).toHaveCount(0)
+  expect(await page.evaluate(() => 'pwned' in window)).toBe(false)
+
+  await panel.getByRole('button', { name: 'New version' }).click()
+  await panel.getByLabel('New version', { exact: true }).fill('1.0.0')
+  await panel.getByLabel('What changed').fill('First one to build')
+  await panel.getByRole('button', { name: 'Set version' }).click()
+  await expect(shown.getByRole('button', { name: 'v1.0.0', exact: true })).toBeVisible()
+  const file = await mcp.call('export_project', { project: id, as_text: true })
+  expect(JSON.parse(file.data).about).toMatchObject({ design_version: '1.0.0', changes_since_version: 0 })
+
+  await mcp.call('box', { project: id, name: 'late_box', size: [5, 5, 5] })
+  await expect(shown.getByRole('button', { name: 'v1.0.0 +1' })).toBeVisible()
+  expect(await mcp.call('get_document', { project: id })).toMatchObject({ design_version: '1.0.0', changes_since_version: 1 })
+
+  let asked = ''
+  page.once('dialog', (d) => {
+    asked = d.message()
+    void d.accept()
+  })
+  await page.getByLabel('Import Ket project file').last().setInputFiles({ name: 'box.ket', mimeType: 'application/json', buffer: Buffer.from(file.data) })
+  await expect(feature(page, 'late_box')).toHaveCount(0)
+  expect(asked).toContain('The file is older')
+  await expect(shown.getByRole('button', { name: 'v1.0.0', exact: true })).toBeVisible()
+})

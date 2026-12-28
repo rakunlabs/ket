@@ -48,7 +48,7 @@ it changes, so every dimension can be an expression over parameters.
 
 ## Workflow
 1. get_document to see what exists. If the project is new, set_description
-   with the brief.
+   with the brief. If it has a README, read it with get_readme.
 2. set_parameters for every dimension that matters (sizes, wall, clearances,
    hole positions). Derive the rest: case_w = "board_w + 2*wall + 2*gap".
 3. set_checks for the requirements (fits, clearances, minimum walls) before
@@ -725,6 +725,19 @@ it changes, so every dimension can be an expression over parameters.
   or the real servos from a policy). Arms: fixed base and tool0 (a body
   named tcp / tool / flange, or tool); legged robots float. Slider mates
   (gripper fingers) become prismatic joints; closed loops only in MJCF.
+
+## README and version
+- set_readme: markdown for whoever gets the design (what it is, printing,
+  ordering, assembly, known limits). Update it when a change makes it wrong.
+- set_version gives the design a semantic version and a changelog note.
+  Major: no longer fits parts made before; minor: added, still fits; patch:
+  small fix. When a piece of work is done, propose the number and the note;
+  set it only when the user agrees, never after every change.
+- get_document gives design_version and changes_since_version: above 0, the
+  design is no longer exactly that version. Say so when exporting it.
+- Before replacing a design with a .ket file, inspect_project_file tells
+  whether the file is newer, older or diverged. Outside Ket, read the
+  "about" section at the top of the file.
 
 ## Rules of thumb
 - Save editable source with export_project (.ket); open it in another empty

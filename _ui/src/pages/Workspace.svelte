@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { Bot, ChevronLeft, Download, Focus, GitBranch, Hammer, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
+  import { BookText, Bot, ChevronLeft, Download, Focus, GitBranch, Hammer, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
   import { onDestroy, onMount, untrack } from 'svelte'
 
+  import AboutPanel from '../components/AboutPanel.svelte'
   import AccountMenu from '../components/AccountMenu.svelte'
   import Logo from '../components/Logo.svelte'
   import ThemeToggle from '../components/ThemeToggle.svelte'
@@ -16,6 +17,7 @@
   import BoardView from '../components/BoardView.svelte'
   import SchematicView from '../components/SchematicView.svelte'
   import Viewport from '../components/Viewport.svelte'
+  import { aboutOf, versionLabel } from '../engine/about'
   import { api, type Project, type TemplateInfo } from '../lib/api'
   import { ProjectAccess, provideAccess } from '../lib/access.svelte'
   import { NotYoursError, Session } from '../lib/session.svelte'
@@ -35,6 +37,8 @@
   let loadError = $state('')
   let showTeam = $state(false)
   let showBuild = $state(false)
+  let showAbout = $state(false)
+  const about = $derived(aboutOf(session.doc))
   const others = $derived(session.people.filter((p) => !session.isMe(p.id)).length + session.agents.length)
   let viewport = $state<Viewport>()
   let importModel = $state<ImportModel>()
@@ -184,7 +188,13 @@
     if (!file) return
     await fileAction(async () => {
       if (file.size > 25 * 1024 * 1024) throw new Error('This .ket file is larger than 25 MiB.')
-      await session.run('import_project', { data: await file.text() })
+      const data = await file.text()
+      const expect = session.head
+      const info = (await session.run('inspect_project_file', { data })) as { ok: boolean; error?: string; message?: string; warnings?: string[]; open_design?: { empty: boolean } }
+      if (!info.ok) throw new Error(info.error)
+      const replace = !info.open_design?.empty
+      if (replace && !confirm([info.message, ...(info.warnings ?? []), 'Replace the open design with the file? Undo brings the current one back.'].join('\n\n'))) throw new Error('Kept the current design.')
+      await session.run('import_project', { data, ...(replace ? { replace: true } : {}) }, 'user', { expect })
     }, 'Project imported. Remote models may need network access on first open.')
   }
 
@@ -213,7 +223,7 @@
     if (!n) return
     const description = prompt('One line on what it is (optional):', session.doc.meta.description ?? '') ?? ''
     await fileAction(async () => {
-      const data = (await session.run('export_project', { as_text: true })) as { data: string }
+      const data = (await session.run('export_project', { as_text: true, filename: `${n}.ket` })) as { data: string }
       try {
         await api.saveTemplate({ kind, name: n, description, data: data.data })
       } catch (e) {
@@ -260,6 +270,9 @@
       <a class="btn btn-ghost shrink-0 px-1.5 text-ink" href="#/" title="All projects" aria-label="All projects"><ChevronLeft size={16} /></a>
       <span class="shrink-0"><Logo size={20} /></span>
       <span class="min-w-0 shrink truncate font-semibold">{project?.name ?? '…'}</span>
+      <button class="badge num shrink-0 hover:bg-hover" aria-pressed={showAbout} title={about.design_version ? `Version ${versionLabel(about)}: README and changelog` : 'README and version of the design'} onclick={() => (showAbout = !showAbout)}>
+        <BookText size={11} />{about.design_version ? `v${about.design_version}${about.changes_since_version ? ` +${about.changes_since_version}` : ''}` : 'README'}
+      </button>
       {#if tab.branch}<span class="badge accent shrink-0"><GitBranch size={11} />proposal</span>{/if}
       <span class="badge shrink-0" title={session.connected ? 'Connected: changes sync live' : 'Reconnecting…'}>
         <span class={['sq', session.connected ? 'ok live' : 'idle']}></span>{session.connected ? 'live' : 'offline'}
@@ -299,7 +312,7 @@
           <p class="text-xs text-ink-2">Editable .ket file, including CAD, PCB and routing. Remote assets remain URL references.</p>
           <button class="btn w-full" disabled={fileBusy || !session.ready || session.building} onclick={() => fileAction(() => session.run('export_project', { filename: `${project?.name ?? 'project'}.ket` }), 'Project file downloaded.')}><Download size={14} /> Save Ket project</button>
           {#if access.canEdit}
-            <button class="btn w-full" disabled={fileBusy || !session.ready || session.building} onclick={() => projectInput.click()}><Upload size={14} /> Import Ket into empty project</button>
+            <button class="btn w-full" disabled={fileBusy || !session.ready || session.building} onclick={() => projectInput.click()}><Upload size={14} /> Open Ket file</button>
             <button class="btn w-full" disabled={fileBusy || !session.ready || session.building} onclick={() => kicadInput.click()}><Upload size={14} /> Open KiCad board (.kicad_pcb)</button>
             {#if blocks.length}
               <div class="flex gap-1">
@@ -391,6 +404,9 @@
         <div class={['absolute inset-0', mode !== 'pcb' && 'invisible']}><BoardView bind:this={boardView} {session} active={mode === 'pcb'} /></div>
         <div class={['absolute inset-0', mode !== 'sch' && 'invisible']}><SchematicView bind:this={schView} {session} /></div>
       </main>
+      {#if showAbout}
+        <AboutPanel {session} canEdit={access.canEdit} onclose={() => (showAbout = false)} />
+      {/if}
       {#if showBuild}
         <BuildPanel {session} name={project?.name ?? 'design'} onclose={() => (showBuild = false)} />
       {/if}

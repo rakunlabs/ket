@@ -679,9 +679,23 @@ export interface Doc {
   ldraw?: { files: Record<string, string> }
   meta: {
     description?: string
+    /** Markdown: what it is, how to make and use it. */
+    readme?: string
+    /** Versions given with set_version, oldest first; the last is the current one. */
+    releases?: Release[]
+    /** Changes made since the last release (counted by applyOp). */
+    changes?: number
     /** How lengths are shown (display only: the design is always in mm). */
     display?: DisplayUnits
   }
+}
+
+/** A version of the design: a semantic version and what changed. */
+export interface Release {
+  version: string
+  notes: string
+  /** ISO time it was set. */
+  at?: string
 }
 
 /** How lengths are shown and typed in the viewport, dimension lines and drawings; the document stays in mm. */

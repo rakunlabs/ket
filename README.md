@@ -114,7 +114,7 @@ proposal. See [AI verification and recovery](docs/ai-workflow.md).
 from **Project file** in the workspace. **Manufacture** produces a checked
 prototype package and official JLCPCB/PCBWay quote links; it never uploads,
 orders or pays automatically. See [project files and manufacturing](docs/project-files.md)
-for the versioned format, external-asset limitations and readiness checks.
+for the versioned format, the README and semantic version a design carries, external-asset limitations and readiness checks.
 
 ```
                                       ┌─ browser tab (Svelte UI)

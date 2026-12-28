@@ -400,12 +400,17 @@ export function parseArgs(def: CommandDef, args: unknown): unknown {
 /** One recorded operation: a command and its validated arguments. */
 export type Op = { cmd: string; args: unknown }
 
+/** They do not change what is built, or (batch, whole designs) bring their own count. */
+const UNCOUNTED = new Set(['set_description', 'set_readme', 'set_version', 'set_display_units', 'batch', 'import_project', 'restore_version'])
+
 /** Replays one op onto a document. Throws if the op no longer applies. */
 export function applyOp(doc: Doc, op: Op): MutateOut {
   const def = registry.get(op.cmd)
   if (!def) throw new Error(`unknown command "${op.cmd}"`)
   if (def.kind !== 'mutate') throw new Error(`${op.cmd} is a query and cannot be applied`)
-  return def.apply!(doc, parseArgs(def, op.args) as never)
+  const out = def.apply!(doc, parseArgs(def, op.args) as never)
+  if (!out.doc.meta.releases || out.doc === doc || UNCOUNTED.has(op.cmd)) return out
+  return { ...out, doc: { ...out.doc, meta: { ...out.doc.meta, changes: (doc.meta.changes ?? 0) + 1 } } }
 }
 
 export type { CheckResult, MeshData }

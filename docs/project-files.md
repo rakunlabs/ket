@@ -7,6 +7,17 @@ It is UTF-8 JSON with this versioned envelope:
 {
   "format": "ket-project",
   "version": 1,
+  "about": {
+    "name": "sensor-box",
+    "design_version": "1.2.0",
+    "changes_since_version": 0,
+    "description": "Wall-mounted sensor box",
+    "readme": "# Sensor box\n\nPrint in PETG, 0.2 mm layers.",
+    "changelog": [
+      {"version": "1.2.0", "notes": "USB-C opening 1 mm wider", "at": "2026-12-27T10:00:00.000Z"}
+    ],
+    "saved_at": "2026-12-27T10:05:00.000Z"
+  },
   "units": "mm",
   "ops": [
     {"cmd": "box", "args": {"name": "case_body", "size": [20, 10, 3]}}
@@ -14,11 +25,41 @@ It is UTF-8 JSON with this versioned envelope:
 }
 ```
 
+`version` is the version of the file format. The design's own version is
+`about.design_version`.
+
+## README and design version
+
+`about` says what the design is without opening it in Ket. Every field in it is
+optional, and older files do not have it. `export_project` writes it from the
+operations, which are what counts: edits made to `about` by hand are not used,
+and Ket says so when it reads the file.
+
+- `set_description` sets the short brief, `set_readme` the markdown README.
+- `set_version` sets a [semantic version](https://semver.org) with a changelog
+  note. It must be higher than the current one.
+- `changes_since_version` counts the changes made after the version was set.
+  Above 0, the design is no longer exactly that version.
+- `inspect_project_file` reads a file without importing it and says whether it
+  is the same as, newer than, older than or diverged from the open design.
+
+| Raise | When |
+|---|---|
+| Major | It no longer fits parts made before (mounting holes, connectors, outer size) |
+| Minor | Something is added and it still fits |
+| Patch | A small fix |
+
+In the workspace, the badge next to the project name shows the version and opens
+the README, the changelog and their editors.
+
+Ket builds from before the `about` section refuse files that have it.
+
 ## Save and reopen
 
 1. In a project, choose **Project file → Save Ket project**.
 2. Create an empty project in the other Ket instance.
-3. Choose **Project file → Import Ket into empty project**, then select the file.
+3. Choose **Project file → Open Ket file**, then select the file. When the open
+   design is not empty, Ket compares the versions and asks before replacing it.
 
 Agents use `export_project` and `import_project`. Import is one atomic, undoable
 operation. It refuses a nonempty project unless `replace: true` is explicitly

@@ -5,6 +5,7 @@
 import { z } from 'zod'
 
 import { type Doc, bodies, dependsOn, effectiveParameters, inputsOf, withConfiguration } from './doc'
+import { aboutOf } from './about'
 import type { BuildResult } from './kernel'
 import { isBoardBody } from './kernel/types'
 import { urlFile } from './model-files'
@@ -22,9 +23,12 @@ import { bodyDimensions, dimLines, dimensionBodies, dimensionInputs, markFailing
 export function summarize(doc: Doc, build: BuildResult, detail: 'summary' | 'full' = 'summary') {
   const status = new Map(build.features.map((f) => [f.name, f]))
   const used = new Set(doc.features.flatMap(inputsOf))
+  const about = aboutOf(doc)
 
   return {
     description: doc.meta.description,
+    ...(about.design_version ? { design_version: about.design_version, changes_since_version: about.changes_since_version } : {}),
+    ...(about.readme ? { readme: `${about.readme.length} characters; read it with get_readme` } : {}),
     units: doc.units,
     ok: build.ok,
     parameter_error: build.parameterError,
@@ -76,7 +80,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Read the design: parameters (with resolved values), features in order with their inputs, bounding boxes, volumes, errors and warnings, the checks and the visible bodies. Start every task with it. detail "full" includes every field of every feature.',
+    'Read the design: parameters (with resolved values), features in order with their inputs, bounding boxes, volumes, errors and warnings, the checks and the visible bodies, the design\'s version with the number of changes since it, and whether it has a README (get_readme). Start every task with it. detail "full" includes every field of every feature.',
   args: z.object({ detail: z.enum(['summary', 'full']).optional() }),
   async run(ctx, a) {
     return { ...summarize(ctx.doc, await ctx.kernel.build(), a.detail ?? 'summary'), ...(ctx.recovery ? { ok: false, recovery: ctx.recovery } : {}), ...(ctx.revision !== undefined ? { revision: ctx.revision } : {}) }

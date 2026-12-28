@@ -91,6 +91,6 @@ console.log('checks', checks.length, 'failed', JSON.stringify(bad))
 
 const out = process.argv[2] ?? '.'
 mkdirSync(out, { recursive: true })
-writeFileSync(join(out, 'technic-car.ket'), writeProjectFile(ops))
+writeFileSync(join(out, 'technic-car.ket'), writeProjectFile(ops, { name: 'technic-car' }))
 writeFileSync(join(out, 'technic-car.ldr'), (await query('export_ldraw', { as_text: true })).data)
 console.log('wrote', join(out, 'technic-car.ket'))

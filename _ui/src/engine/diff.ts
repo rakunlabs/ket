@@ -27,6 +27,10 @@ function compare<T>(kind: string, a: T[] | undefined, b: T[] | undefined, key: (
 
 export function diffDocs(main: Doc, next: Doc): Change[] {
   const out: Change[] = []
+  const version = (d: Doc) => d.meta.releases?.at(-1)?.version ?? 'none'
+  if (version(main) !== version(next)) out.push({ kind: 'changed', what: 'version', detail: `${version(main)} → ${version(next)}` })
+  if ((main.meta.description ?? '') !== (next.meta.description ?? '')) out.push({ kind: 'changed', what: 'description' })
+  if ((main.meta.readme ?? '') !== (next.meta.readme ?? '')) out.push({ kind: 'changed', what: 'README' })
   out.push(...compare('parameter', main.parameters, next.parameters, (p) => p.name, (p) => String(p.expr)))
   out.push(...compare('configuration', main.configurations, next.configurations, (c) => c.name, (c) => Object.entries(c.values).map(([k, v]) => `${k}=${v}`).join(', ')))
   if ((main.configuration ?? '') !== (next.configuration ?? '')) out.push({ kind: 'changed', what: 'active configuration', detail: `${main.configuration ?? 'base'} → ${next.configuration ?? 'base'}` })
