@@ -86,7 +86,9 @@ describe('set_callouts and set_tour', () => {
     expect(r.callouts[0].text).toBe('lid stroke 40.0')
     expect(r.tour.map((s) => s.start)).toEqual([0, 2])
     expect(r.loop_seconds).toBeCloseTo(2 + TOUR_MOVE + 3)
-    expect(r.auto_play).toBe(true)
+    // Replaying older set_tour operations must keep the tour manual.
+    expect(doc.presentation?.auto_play).toBeUndefined()
+    expect(r.auto_play).toBe(false)
     expect(r.problems).toEqual([])
   }, 60_000)
 

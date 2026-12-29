@@ -25,7 +25,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<nav class="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-line-strong bg-bg" aria-label="Open projects">
+<nav class="flex h-9 shrink-0 items-stretch overflow-x-auto overflow-y-hidden bg-bg shadow-[inset_0_-1px_var(--border-strong)]" aria-label="Open projects">
   <a
     href="#/"
     class={['tab shrink-0 px-2.5', !tabs.active && !router.settings && 'current']}
@@ -86,8 +86,7 @@
     font-size: 12.5px;
     color: var(--text-2);
     border-right: 1px solid var(--border);
-    margin-bottom: -1px;
-    border-bottom: 1px solid transparent;
+    border-bottom: 1px solid var(--border-strong);
     white-space: nowrap;
     user-select: none;
   }

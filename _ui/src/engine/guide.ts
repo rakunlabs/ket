@@ -224,7 +224,7 @@ it changes, so every dimension can be an expression over parameters.
 - set_tour: steps of view, focus, isolate, section, explode, callouts and
   play, one idea and one short caption each. Start wide on the whole
   machine, then open the part doing the work. The viewport plays it (T)
-  and hands control over on any input; auto_play restarts it when idle.
+  and hands control over on any input. Tours start only on user request.
 - review_sheet before calling it done: one tile per tour step, or
   of: "motion" for the mechanism at evenly spaced values. Read every tile
   (nothing passes through anything, captions readable, labels beside what

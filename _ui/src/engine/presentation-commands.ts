@@ -207,10 +207,9 @@ define({
   group: 'cad',
   kind: 'mutate',
   description:
-    'A guided tour of the design (display only): steps of camera view, focus, isolate, section, explode, shading, callouts and motion, each with a short caption. The viewport plays it by itself (Tour button, or after 25 s idle when auto_play is on) and hands control to the user on any click, drag or key. Build it like a teardown: start wide on the whole machine, then open the part doing the work (isolate or section it, play the motion), one idea per step. Check it with review_sheet (one tile per step) before calling it done. Replaces the tour; steps: [] removes it.',
+    'A guided tour of the design (display only): steps of camera view, focus, isolate, section, explode, shading, callouts and motion, each with a short caption. The user starts it with the Tour button or T and takes control on any click, drag or key. Build it like a teardown: start wide on the whole machine, then open the part doing the work (isolate or section it, play the motion), one idea per step. Check it with review_sheet (one tile per step) before calling it done. Replaces the tour; steps: [] removes it.',
   args: z.object({
     steps: z.array(tourStep).max(24),
-    auto_play: z.boolean().optional().describe('Start the tour by itself after 25 s without input (default false)'),
   }),
   examples: [
     {
@@ -233,14 +232,9 @@ define({
       if (s.explode && !next.explode?.steps.length) throw new Error(`step ${i + 1}: explode needs an exploded view; define one with set_explode first`)
     })
     const p = { ...(next.presentation ?? {}) }
-    if (a.steps.length) {
-      p.tour = a.steps.map((s) => compact({ ...s }) as TourStep)
-      if (a.auto_play) p.auto_play = true
-      else delete p.auto_play
-    } else {
-      delete p.tour
-      delete p.auto_play
-    }
+    delete p.auto_play
+    if (a.steps.length) p.tour = a.steps.map((s) => compact({ ...s }) as TourStep)
+    else delete p.tour
     store(next, p)
     const { duration } = tourSlots(a.steps as TourStep[])
     const short = a.steps.flatMap((s, i) => (readTime(s.caption) > (s.hold ?? TOUR_HOLD) ? [i + 1] : []))
@@ -303,7 +297,7 @@ define({
       ...(charts ? { charts } : {}),
       tour: steps.map((s, i) => ({ step: i + 1, start: Math.round(slots[i].start * 10) / 10, ...s })),
       loop_seconds: Math.round(duration * 10) / 10,
-      auto_play: !!p?.auto_play,
+      auto_play: false,
       problems,
       hint: !p ? 'No presentation yet: set_callouts labels bodies, set_traces draws moving points\' paths, set_tour makes a guided tour, review_sheet renders it to check.' : undefined,
     }

@@ -755,23 +755,7 @@
     if (tour.wantsPlay && !player.playing) void play()
     else if (!tour.wantsPlay && (player.playing || player.paused)) player.reset()
   })
-  // Auto play: after 25 s without input the tour starts by itself.
-  const IDLE_MS = 25_000
-  let idleTimer: ReturnType<typeof setTimeout> | undefined
-  function poke() {
-    stopTour()
-    clearTimeout(idleTimer)
-    if (presentation?.auto_play && hasTour && active) idleTimer = setTimeout(() => active && session.visible && startTour(), IDLE_MS)
-  }
-  $effect(() => {
-    void presentation?.auto_play
-    // Untracked: poke reads tour.playing and the view state, and must not stop the tour the moment it starts.
-    untrack(poke)
-  })
-  onDestroy(() => {
-    clearTimeout(idleTimer)
-    tour.stop()
-  })
+  onDestroy(() => tour.stop())
 
   function rulerPick(e: PointerEvent): Pick | undefined {
     return e.altKey ? scene?.pick(e.clientX, e.clientY) : scene?.pickSnap(e.clientX, e.clientY)
@@ -792,9 +776,9 @@
   function onKey(e: KeyboardEvent) {
     if (!active || !session.visible || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return
     if (tour.playing) {
-      poke()
+      stopTour()
       if (e.key === 'Escape' || e.key === 't') return
-    } else poke()
+    }
     if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
     if (e.key === 'Escape' && trial.on) return trial.stop()
@@ -918,7 +902,7 @@
   let down: { x: number; y: number } | undefined
 
   function onPointerDown(e: PointerEvent) {
-    poke()
+    stopTour()
     if (marking) {
       if (e.button !== 0) return
       clearMark()
@@ -1029,7 +1013,7 @@
     class={['block size-full', marking && 'cursor-crosshair', trial.on && (trial.pulling ? 'cursor-grabbing' : 'cursor-grab')]}
     onpointercancel={letGo}
     onpointerdown={onPointerDown}
-    onwheel={poke}
+    onwheel={stopTour}
     onpointerup={onPointerUp}
     onpointermove={onMove}
     onpointerleave={() => {

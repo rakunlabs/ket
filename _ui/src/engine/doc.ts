@@ -781,7 +781,7 @@ export interface BodyGroup {
 export interface Presentation {
   callouts?: Callout[]
   tour?: TourStep[]
-  /** The viewport starts the tour by itself after a while without input. */
+  /** Legacy documents only. The viewport ignores this flag. */
   auto_play?: boolean
   /** Paths a point on a moving body draws over the motion (a foot, a coupler point, a pen tip). */
   traces?: Trace[]

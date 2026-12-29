@@ -359,7 +359,7 @@
       <ExportModel {session} name={project?.name ?? 'model'} />
       <button class={['btn', showBuild && 'on']} aria-pressed={showBuild} title="Build: print plates, shopping list, templates and assembly steps" onclick={() => { showBuild = !showBuild; if (showBuild) mode = '3d' }}><Hammer size={14} /> Build</button>
       <a class="btn hover:no-underline" href="#/settings/about" title="Work on this design with an AI agent (Claude Code, OpenCode, Codex, ...) over MCP"><Bot size={14} /> Connect agent</a>
-      {#if session.building}<button class="btn text-xs" onclick={() => session.run('cancel_operation', {}, session.me).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
+      {#if session.building}<button class="btn" onclick={() => session.run('cancel_operation', {}, session.me).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
       {#if project}<ShareDialog {project} />{/if}
       <ThemeToggle />
       <AccountMenu />
