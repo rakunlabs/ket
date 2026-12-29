@@ -87,7 +87,7 @@
     const ended = session.ended
     if (!ended || !tab.branch) return
     untrack(() => {
-      toasts.show(ended === 'accepted' ? 'Proposal accepted into the design.' : 'Proposal closed.')
+      toasts.show(ended === 'accepted' ? (session.module ? `Module ${session.module} is on the design.` : 'Proposal accepted into the design.') : session.module ? 'Module closed.' : 'Proposal closed.')
       tabs.close(tab.id)
     })
   })
@@ -273,7 +273,7 @@
       <button class="badge num shrink-0 hover:bg-hover" aria-pressed={showAbout} title={about.design_version ? `Version ${versionLabel(about)}: README and changelog` : 'README and version of the design'} onclick={() => (showAbout = !showAbout)}>
         <BookText size={11} />{about.design_version ? `v${about.design_version}${about.changes_since_version ? ` +${about.changes_since_version}` : ''}` : 'README'}
       </button>
-      {#if tab.branch}<span class="badge accent shrink-0"><GitBranch size={11} />proposal</span>{/if}
+      {#if tab.branch}<span class="badge accent shrink-0"><GitBranch size={11} />{session.module ? 'module' : 'proposal'}</span>{/if}
       <span class="badge shrink-0" title={session.connected ? 'Connected: changes sync live' : 'Reconnecting…'}>
         <span class={['sq', session.connected ? 'ok live' : 'idle']}></span>{session.connected ? 'live' : 'offline'}
       </span>
@@ -360,7 +360,7 @@
       <button class={['btn', showBuild && 'on']} aria-pressed={showBuild} title="Build: print plates, shopping list, templates and assembly steps" onclick={() => { showBuild = !showBuild; if (showBuild) mode = '3d' }}><Hammer size={14} /> Build</button>
       <a class="btn hover:no-underline" href="#/settings/about" title="Work on this design with an AI agent (Claude Code, OpenCode, Codex, ...) over MCP"><Bot size={14} /> Connect agent</a>
       {#if session.building}<button class="btn" onclick={() => session.run('cancel_operation', {}, session.me).catch((e) => toasts.show((e as Error).message, 'error'))}>Stop kernel work</button>{/if}
-      {#if project}<ShareDialog {project} />{/if}
+      {#if project}<ShareDialog {project} {session} />{/if}
       <ThemeToggle />
       <AccountMenu />
     </div>

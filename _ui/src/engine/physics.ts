@@ -250,7 +250,8 @@ export function faceSlabs(m: MeshData): Float32Array[] | undefined {
  * origin, so their pose is "rotate about the center, then move"; poses() turns
  * it back into a transform of the built mesh.
  */
-export function createWorld(meshes: MeshData[], plan: MotionPlan): PhysicsWorld {
+/** nudge: loose bodies start this far (mm) from where they are built. */
+export function createWorld(meshes: MeshData[], plan: MotionPlan, nudge?: Map<string, V3>): PhysicsWorld {
   const world = new RAPIER.World({ x: 0, y: 0, z: -plan.gravity * MM })
   world.timestep = 1 / 240
   // lengthUnit scales Rapier's tolerances (slop 0.005·lu m, prediction
@@ -284,8 +285,9 @@ export function createWorld(meshes: MeshData[], plan: MotionPlan): PhysicsWorld 
       scaled[i + 2] = (m.vertices[i + 2] - c[2]) * MM
     }
     if (lp) {
+      const n = nudge?.get(m.name) ?? [0, 0, 0]
       const desc = RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(c[0] * MM, c[1] * MM, c[2] * MM)
+        .setTranslation((c[0] + n[0]) * MM, (c[1] + n[1]) * MM, (c[2] + n[2]) * MM)
         .setLinvel(lp.velocity[0] * MM, lp.velocity[1] * MM, lp.velocity[2] * MM)
         .setAngvel({ x: (lp.spin[0] * Math.PI) / 180, y: (lp.spin[1] * Math.PI) / 180, z: (lp.spin[2] * Math.PI) / 180 })
         // Hard CCD sweeps fast bodies; soft CCD predicts contacts ahead (Rapier's advice for small bodies on trimeshes).

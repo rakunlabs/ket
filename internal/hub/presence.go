@@ -63,6 +63,8 @@ type AgentInfo struct {
 	Client string
 	User   string
 	Branch string
+	// Name is what the agent calls itself on this call (the agent argument).
+	Name string
 }
 
 func shortID(author string) string {
@@ -81,6 +83,9 @@ func shortID(author string) string {
 }
 
 func defaultName(info AgentInfo) string {
+	if info.Name != "" {
+		return info.Name
+	}
 	client := strings.ToLower(strings.TrimSpace(info.Client))
 	client = strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {

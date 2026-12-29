@@ -73,7 +73,7 @@ export function replayOperations(operations: { seq: number; op: Op }[], head: nu
 /** Feature names an op names directly (name, names), in every step of a batch. */
 export function touchedNames(op: Op): Set<string> {
   const out = new Set<string>()
-  const steps = op.cmd === 'batch' ? ((op.args as { steps?: { args?: unknown }[] })?.steps ?? []) : [{ args: op.args }]
+  const steps = op.cmd === 'batch' || op.cmd === 'finish_module' ? ((op.args as { steps?: { args?: unknown }[] })?.steps ?? []) : [{ args: op.args }]
   for (const s of steps) {
     const a = s.args as { name?: unknown; names?: unknown } | undefined
     if (typeof a?.name === 'string') out.add(a.name)

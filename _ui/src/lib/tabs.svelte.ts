@@ -16,6 +16,9 @@ import { router } from './router.svelte'
 
 const KEY = 'ket.tabs'
 export const MAX_LIVE = 6
+/** With proposals or modules open: every agent works in a tab of its own, and waking one costs a reload.
+ *  A browser gives a page about 16 WebGL contexts, and a tab uses up to two. */
+export const MAX_LIVE_AGENTS = 8
 
 export function tabKey(project: string, branch?: string) {
   return branch ? `${project}@${branch}` : project
@@ -84,7 +87,7 @@ class Tabs {
     if (tab.live) return
     tab.live = true
     const others = this.list.filter((t) => t.live && t !== tab)
-    if (others.length < MAX_LIVE) return
+    if (others.length < (tab.branch || others.some((t) => t.branch) ? MAX_LIVE_AGENTS : MAX_LIVE)) return
     const victim = sleepVictim(others, this.active)
     if (victim) victim.live = false
   }

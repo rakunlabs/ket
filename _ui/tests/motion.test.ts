@@ -13,6 +13,20 @@ const q = async (doc: Doc, k: Kernel, cmd: string, args: unknown = {}) => {
 }
 
 describe('motion', () => {
+  it('advances screws from the actual rotation, including nonlinear motion and reversal', async () => {
+    let doc = run(emptyDoc(), 'set_parameters', { parameters: [{ name: 'turn', expr: 1 }, { name: 'pitch', expr: 5 }] })
+    doc = run(doc, 'box', { name: 'bolt', size: [4, 4, 10] })
+    const joint = { body: 'bolt', kind: 'rotate', axis: [0, 0, 1], lead: 'pitch' }
+    const drive = { param: 'turn', speed: 1 }
+    const k = new Kernel()
+    for (const [options, travel] of [[{ rate: -180 }, -2.5], [{ position: '90*turn*turn' }, 3.75]] as const) {
+      const d = run(doc, 'set_motion', { drive, joints: [{ ...joint, ...options }] })
+      const plan = await q(d, k, 'get_motion')
+      expect(drivenPose(plan.moves[0], 1).t[2]).toBeCloseTo(travel)
+    }
+    expect(() => run(doc, 'set_motion', { drive, joints: [{ ...joint, kind: 'slide' }] })).toThrow(/lead needs kind rotate/)
+  })
+
   it('drives a gear train from its first gear rotation, with exact rates', async () => {
     let doc = emptyDoc()
     doc = run(doc, 'set_parameters', { parameters: [{ name: 'crank', expr: 10 }] })

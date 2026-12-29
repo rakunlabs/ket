@@ -90,7 +90,7 @@ export type WorkerRequest =
   | { id: number; type: 'print_plan'; opts: PrintPlanOptions }
   | { id: number; type: 'gears' }
   | { id: number; type: 'motion' }
-  | { id: number; type: 'simulate'; seconds: number; samples: number }
+  | { id: number; type: 'simulate'; seconds: number; samples: number; trials?: import('./kernel/motion-run').TrialSpec }
   | { id: number; type: 'try'; spec: TrySpec }
   | { id: number; type: 'game'; opts: GameExportOptions }
   | { id: number; type: 'sweep'; opts: SweepOptions }
@@ -216,7 +216,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         result = doc ? k.motion(doc) : undefined
         break
       case 'simulate':
-        result = doc ? await k.simulate(doc, req.seconds, req.samples) : undefined
+        result = doc ? await k.simulate(doc, req.seconds, req.samples, req.trials) : undefined
         break
       case 'game': {
         const r = await k.game(req.opts)

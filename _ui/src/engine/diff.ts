@@ -34,6 +34,8 @@ export function diffDocs(main: Doc, next: Doc): Change[] {
   out.push(...compare('parameter', main.parameters, next.parameters, (p) => p.name, (p) => String(p.expr)))
   out.push(...compare('configuration', main.configurations, next.configurations, (c) => c.name, (c) => Object.entries(c.values).map(([k, v]) => `${k}=${v}`).join(', ')))
   if ((main.configuration ?? '') !== (next.configuration ?? '')) out.push({ kind: 'changed', what: 'active configuration', detail: `${main.configuration ?? 'base'} → ${next.configuration ?? 'base'}` })
+  out.push(...compare('module', main.plan?.modules, next.plan?.modules, (m) => m.name, (m) => m.status ?? 'planned'))
+  out.push(...compare('interface', main.plan?.interfaces, next.plan?.interfaces, (i) => i.name))
   out.push(...compare('sketch', main.sketches, next.sketches, (s) => s.name))
   out.push(...compare('feature', main.features, next.features, (f) => f.name, (f) => f.type))
   out.push(...compare('check', main.checks, next.checks, (c) => c.name))

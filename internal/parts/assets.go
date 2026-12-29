@@ -173,8 +173,9 @@ func hasGerber(data []byte) (bool, error) {
 	return false, nil
 }
 
-// MaxUpload is the largest model file that can be uploaded.
-const MaxUpload = 200 << 20
+// MaxUpload is the largest file PostgreSQL can keep in one value (1 GB with
+// the message around it); there is no limit of our own.
+const MaxUpload = 1000 << 20
 
 // AssetScheme prefixes uploaded files in import URLs: ket:asset/<id>/<name>.
 const AssetScheme = "ket:asset/"

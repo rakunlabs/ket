@@ -36,6 +36,7 @@ import './project-file'
 import './versions'
 import './marks'
 import './blocks'
+import './plan-commands'
 import './brick-commands'
 
 export { GUIDE } from './guide'

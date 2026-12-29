@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, CircuitBoard, RulerDimensionLine, Pencil, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, MessageSquarePlus, Eye, Focus, Hand, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, RulerDimensionLine, Pencil, PencilRuler, PenTool, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, MessageSquarePlus, Eye, Focus, Hand, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
@@ -15,6 +15,8 @@
   import { type ChartData, sampleCharts } from '../engine/charts'
   import { effectiveParameters } from '../engine/doc'
   import ChartPanel from './ChartPanel.svelte'
+  import DrawTool from './DrawTool.svelte'
+  import { type DrawnModule, planDrawing } from '../engine/plan'
   import type { MotionPlan } from '../engine/motion'
   import { num } from '../engine/expr'
   import { theme } from '../lib/theme.svelte'
@@ -35,6 +37,7 @@
     { id: 'realistic', label: 'Realistic', title: 'Materials, decals and reflections as the product looks (Alt+2)', icon: Sparkles },
     { id: 'wireframe', label: 'Wire', title: 'Edges only (Alt+3)', icon: Scan },
     { id: 'xray', label: 'X-ray', title: 'See-through bodies, to look inside (Alt+4)', icon: Eye },
+    { id: 'sketch', label: 'Sketch', title: 'Light line drawing with coloured outlines (Alt+5)', icon: PenTool },
   ]
   function savedShading(): Shading {
     try {
@@ -96,6 +99,7 @@
   )
   const SPEEDS = [0.25, 0.5, 1, 2, 4]
   async function play() {
+    drawing = false
     trial.stop()
     if (player.paused) return player.resume()
     try {
@@ -171,6 +175,7 @@
   }
 
   function toggleRuler() {
+    drawing = false
     trial.stop()
     ruler = !ruler
     if (ruler && marking) toggleMarking()
@@ -181,6 +186,7 @@
   const trial = new Trial((p) => scene?.setPoses(p))
   onDestroy(() => trial.stop())
   async function startTrial() {
+    drawing = false
     if (session.printView) session.printView = undefined
     if (session.stepView) session.stepView = undefined
     if (marking) toggleMarking()
@@ -213,7 +219,7 @@
     if (!pullAt) return
     pullAt = undefined
     trial.release()
-    scene?.setOrbit(!marking)
+    scene?.setOrbit(!marking && !drawing)
   }
 
   // The Build panel shows the print plates, or a step with the parts that are there so far.
@@ -235,6 +241,7 @@
   let markWish = $state('')
   let markId = 0
   function toggleMarking() {
+    drawing = false
     trial.stop()
     if (!marking && session.printView) return toasts.show('Leave the print bed view to mark a place on the design.')
     marking = !marking
@@ -252,7 +259,7 @@
     markWish = ''
   }
   $effect(() => {
-    scene?.setOrbit(!marking)
+    scene?.setOrbit(!marking && !drawing)
   })
   const canvasPoint = (e: PointerEvent) => {
     const r = canvas.getBoundingClientRect()
@@ -290,6 +297,49 @@
     toasts.show('Marked. Tell your agent to look at your mark; it sees the place, the picture and your words.')
   }
 
+  // ── Draw by hand: a shape on a face or the ground becomes a body, a boss or a pocket ──
+  let drawing = $state(false)
+  let drawTool = $state<DrawTool>()
+  function toggleDrawing() {
+    if (!drawing) {
+      if (session.printView) return toasts.show('Leave the print bed view to draw on the design.')
+      trial.stop()
+      player.reset()
+      if (marking) toggleMarking()
+      if (inspecting) toggleInspect()
+      if (explode) resetInspect()
+      ruler = false
+      clearRuler()
+      clearElements()
+      session.selected = undefined
+    }
+    drawing = !drawing
+  }
+
+  // ── The plan: modules that are not built yet, drawn as a sketch with their names ──
+  let planMode = $state<'auto' | 'all' | 'off'>('auto')
+  const hasPlan = $derived(!!session.doc.plan)
+  const planned = $derived(planMode === 'off' || !session.build ? [] : planDrawing(session.doc, new Map(Object.entries(session.build.parameters)), session.build.bodies, planMode === 'all'))
+  $effect(() => scene?.setPlan(planned))
+  let planTags = $state<{ name: string; title: string; color: string; owner?: string; status: DrawnModule['status']; x: number; y: number }[]>([])
+  let planFrame: { of: DrawnModule[]; view: string } | undefined
+  function updatePlanTags() {
+    const list = shading === 'realistic' || boardOnly || session.printView || session.stepView || tour.playing ? [] : planned
+    if (!scene || !list.length) {
+      planFrame = undefined
+      if (planTags.length) planTags = []
+      return
+    }
+    const view = scene.viewKey()
+    if (planFrame?.of === list && planFrame.view === view) return
+    planFrame = { of: list, view }
+    planTags = list.flatMap((m) => {
+      const [lo, hi] = m.envelope
+      const p = scene!.projectVisible([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]])
+      return p ? [{ name: m.name, title: m.title, color: m.color, owner: m.owner, status: m.status, ...p }] : []
+    })
+  }
+
   /** Inspect: pull the assembly apart (explode slider) and drag bodies
    *  around to look at them. Display only: the document never changes. */
   let inspecting = $state(false)
@@ -297,6 +347,7 @@
   let movedCount = $state(0)
   const hasExplode = $derived(!!session.doc.explode?.steps.length)
   function toggleInspect() {
+    drawing = false
     trial.stop()
     inspecting = !inspecting
     if (inspecting) {
@@ -733,6 +784,7 @@
 
   function startTour() {
     if (!hasTour) return
+    drawing = false
     trial.stop()
     ruler = false
     clearRuler()
@@ -781,6 +833,8 @@
     }
     if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
+    if (drawing && drawTool?.key(e)) return
+    if (e.key === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey && access.canEdit) return toggleDrawing()
     if (e.key === 'Escape' && trial.on) return trial.stop()
     if (e.key === 'Escape' && marking) return void (markDraft ? clearMark() : toggleMarking())
     if (e.key === 'a' && !e.ctrlKey && !e.metaKey && !e.altKey && access.canEdit) return toggleMarking()
@@ -804,7 +858,7 @@
       if (player.playing) player.pause()
       else void play()
     }
-    else if (e.altKey && /^Digit[1-4]$/.test(e.code)) {
+    else if (e.altKey && /^Digit[1-5]$/.test(e.code)) {
       e.preventDefault()
       setShading(SHADINGS[+e.code.slice(5) - 1].id)
     }
@@ -818,6 +872,8 @@
       updateCallouts()
       updateDims()
       updateElementChip()
+      updatePlanTags()
+      drawTool?.follow()
     }
     scene.onQuality = (t) => (qualityNow = t)
     // In inspect, Ctrl+Z takes back the last drag; with none left it does nothing,
@@ -903,6 +959,10 @@
 
   function onPointerDown(e: PointerEvent) {
     stopTour()
+    if (drawing) {
+      if (e.button === 0) canvas.setPointerCapture(e.pointerId)
+      return void drawTool?.down(e)
+    }
     if (marking) {
       if (e.button !== 0) return
       clearMark()
@@ -915,6 +975,7 @@
   }
 
   function onPointerUp(e: PointerEvent) {
+    if (drawing) return drawTool?.up()
     if (trial.on) return letGo()
     if (marking) {
       if (!markDraft) void finishMark()
@@ -945,6 +1006,7 @@
   }
 
   function onMove(e: PointerEvent) {
+    if (drawing) return drawTool?.move(e)
     if (trial.on) {
       if (pullAt) trial.drag(scene!.dragPoint(e.clientX, e.clientY, pullAt))
       return
@@ -1002,7 +1064,7 @@
   // Not after the viewport is gone: the selection it would apply to may be too.
   onDestroy(() => clearTimeout(opacityTimer))
 
-  const empty = $derived(session.doc.features.length === 0 && (session.doc.sketches?.length ?? 0) === 0 && !session.doc.pcb)
+  const empty = $derived(session.doc.features.length === 0 && (session.doc.sketches?.length ?? 0) === 0 && !session.doc.pcb && !session.doc.plan)
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -1010,7 +1072,7 @@
 <div bind:this={host} class="absolute inset-0">
   <canvas
     bind:this={canvas}
-    class={['block size-full', marking && 'cursor-crosshair', trial.on && (trial.pulling ? 'cursor-grabbing' : 'cursor-grab')]}
+    class={['block size-full', (marking || drawing) && 'cursor-crosshair', trial.on && (trial.pulling ? 'cursor-grabbing' : 'cursor-grab')]}
     onpointercancel={letGo}
     onpointerdown={onPointerDown}
     onwheel={stopTour}
@@ -1109,6 +1171,20 @@
         {#if marking}<span class="text-xs">click or circle what to change</span>{/if}
       </button>
     {/if}
+    {#if access.canEdit}
+      <button class={['btn px-2', drawing && 'on']} aria-pressed={drawing} onclick={toggleDrawing} title="Draw by hand: a shape on a face or the ground becomes a body, a boss or a pocket (P)">
+        <PencilRuler size={14} />
+        {#if drawing}<span class="text-xs">draw</span>{/if}
+      </button>
+    {/if}
+    {#if hasPlan}
+      <div class="flex border border-line-strong bg-surface/90" role="radiogroup" aria-label="Plan">
+        <span class="flex items-center px-1.5 text-xs text-ink-2">Plan</span>
+        {#each [['auto', 'to build', 'Sketch the modules that are not built yet'], ['all', 'all', 'Sketch every module over the model'], ['off', 'off', 'Hide the plan']] as const as [id, label, title] (id)}
+          <button role="radio" aria-checked={planMode === id} class={['px-1.5 py-1 text-[11px]', planMode === id ? 'bg-sel text-sel-ink' : 'text-ink-2 hover:bg-hover hover:text-ink']} {title} onclick={() => (planMode = id)}>{label}</button>
+        {/each}
+      </div>
+    {/if}
     <button class={['btn px-2', inspecting && 'on']} aria-pressed={inspecting} onclick={toggleInspect} title="Inspect: pull the parts apart and drag them around to look; the design does not change (E)">
       <Move3d size={14} />
       {#if inspecting}<span class="text-xs">inspect</span>{/if}
@@ -1202,6 +1278,16 @@
       {/if}
       {#if player.error}<span class="max-w-72 truncate text-[11px] text-warn" title={player.error}>{player.error}</span>{/if}
     </div>
+  {/if}
+
+  {#each planTags as t (t.name)}
+    <div class="pointer-events-none absolute -translate-x-1/2 -translate-y-full border bg-surface/90 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-ink" style="left: {t.x}px; top: {t.y - 6}px; border-color: {t.color}">
+      {t.title}{#if t.status === 'building'}<span class="text-ink-2"> · {t.owner ?? 'being built'}</span>{/if}
+    </div>
+  {/each}
+
+  {#if drawing && scene}
+    <DrawTool bind:this={drawTool} {session} {scene} onclose={() => (drawing = false)} />
   {/if}
 
   {#if calloutsNow.length}

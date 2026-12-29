@@ -63,6 +63,14 @@ func (t *Tools) project(ctx context.Context, m map[string]json.RawMessage, call 
 		}
 		t.setCurrent(call.Author, "")
 	}
+	// A subagent works where the session that started it does.
+	if call.Session != "" && call.Session != call.Author {
+		if id := t.currentOf(call.Session); id != "" {
+			if p, err := t.findProject(ctx, id); err == nil {
+				return p, nil
+			}
+		}
+	}
 
 	open, err := t.openProjects(ctx)
 	if err != nil {

@@ -12,6 +12,9 @@ import type { BoardState } from '../engine/pcb/state'
 import { boardCopper, disposeCopper } from './board3d'
 import { isBoardBody } from '../engine/kernel/types'
 import type { RenderOptions } from '../engine/registry'
+import { GroundGrid } from './ground-grid'
+import { moduleObject, sketchFill, sketchLines } from './sketch-look'
+import type { DrawnModule } from '../engine/plan'
 import { drawDims, dropOverlaps, faceCamera, layoutDims } from './dim-draw'
 import type { PlacedModel } from './models'
 import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
@@ -69,6 +72,10 @@ let BODY = 0xa9aaa2
 let HIGHLIGHT = 0xfbff81
 let SELECTED = 0xfbff81
 let EDGE = 0x3a3a36
+let PAPER = 0xf3f3ef
+let SKETCH = 0xc8603f
+/** Size of the drawing being made, px (sketch outlines have a constant width on it). */
+const VIEW_SIZE = new THREE.Vector2(1, 1)
 const RENDER = { bg: 0xffffff, body: 0xa9aaa2, highlight: 0xfbff81, edge: 0x3a3a36, grid: 0xd2d2ca, gridMinor: 0xe8e8e2 }
 
 export interface Pick {
@@ -84,9 +91,10 @@ export type SnapKind = 'vertex' | 'midpoint' | 'center' | 'edge'
 /**
  * normal: CAD view, plain colors and edges (materials show their base color).
  * realistic: PBR materials, decals, environment reflections, no edges.
- * wireframe: edges only. xray: see-through bodies with edges.
+ * wireframe: edges only. xray: see-through bodies with edges. sketch: light
+ * bodies with coloured outlines, the edges behind them faint.
  */
-export type Shading = 'normal' | 'realistic' | 'wireframe' | 'xray'
+export type Shading = 'normal' | 'realistic' | 'wireframe' | 'xray' | 'sketch'
 
 type V3 = [number, number, number]
 
@@ -106,7 +114,7 @@ export class Scene3D {
   readonly controls: OrbitControls
   private model = new THREE.Group()
   private helpers = new THREE.Group()
-  private grid: THREE.GridHelper
+  private grid = new GroundGrid()
   private disposed = false
   private framed = false
   private selected: string | undefined
@@ -118,6 +126,9 @@ export class Scene3D {
   private copper: { pcb: Pcb; st: BoardState } | undefined
   private measureGroup = new THREE.Group()
   private parts: PlacedModel[] = []
+  /** Modules of the plan drawn as a sketch (display only). */
+  private planGroup = new THREE.Group()
+  private plan: DrawnModule[] = []
   private snaps = new Map<string, Snaps>()
   private snapMarker: THREE.Object3D | undefined
   /** Show real part models instead of the part_* blocks. */
@@ -229,9 +240,12 @@ export class Scene3D {
       this.bedGroup.remove(o)
       disposeTree(o)
     }
-    if (!plan) this.onBed = undefined
-    else {
+    if (!plan) {
+      this.onBed = undefined
+      this.showPlan()
+    } else {
       const [w, d] = plan.bed
+      this.planGroup.visible = false
       this.onBed = new Map(plan.placements.flatMap((p) => p.bodies.map((n) => [n, { q: p.q, t: [p.t[0] + p.plate * (w + 30), p.t[1], p.t[2]] as V3 }] as const)))
       for (let i = 0; i < Math.max(1, plan.plates); i++) {
         const pts: THREE.Vector3[] = []
@@ -258,6 +272,7 @@ export class Scene3D {
     const first = !this.step
     this.step = s && { present: new Set(s.present), adds: new Set(s.adds) }
     this.setMeshes(this.meshes)
+    this.showPlan()
     if (s) {
       const shot = this.shotOf(s.view, first ? undefined : s.present)
       this.camera.position.copy(shot.position)
@@ -628,6 +643,7 @@ export class Scene3D {
     if (on === this.boardOnly) return
     this.boardOnly = on
     this.sketchGroup.visible = !on
+    this.showPlan()
     this.setMeshes(this.meshes)
     this.frame(undefined, on ? this.meshes.map((m) => m.name).filter(isBoardBody) : undefined)
   }
@@ -656,12 +672,45 @@ export class Scene3D {
     }
     this.studio?.enable(real)
     this.grid.visible = !real
+    this.showPlan()
     this.applyBackground()
     this.fitStudio()
   }
 
   private applyBackground() {
     this.scene.background = this.shading === 'realistic' ? backdrop() : new THREE.Color(hex('--view-bg'))
+  }
+
+  private outlineSize = new THREE.Vector2(1, 1)
+
+  /** Draws these modules of the plan as a sketch. */
+  setPlan(modules: DrawnModule[]) {
+    this.plan = modules
+    for (const o of [...this.planGroup.children]) {
+      this.planGroup.remove(o)
+      disposeTree(o)
+    }
+    for (const m of modules) this.planGroup.add(moduleObject(m, PAPER, this.outlineSize, this.clip))
+    this.showPlan()
+    if (!this.framed && modules.length) {
+      if (this.canvas.clientWidth && this.canvas.clientHeight) this.frame()
+      else this.frameWhenSized = true
+      this.framed = true
+    }
+  }
+
+  /** The sketch is part of the design view only, not of the studio, the print bed, a build step or the PCB. */
+  private showPlan() {
+    this.planGroup.visible = this.shading !== 'realistic' && !this.onBed && !this.step && !this.boardOnly
+  }
+
+  /** Where a ray through the pointer meets a plane; undefined when it runs along or away from it. */
+  onPlane(clientX: number, clientY: number, origin: V3, normal: V3): V3 | undefined {
+    const r = this.canvas.getBoundingClientRect()
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera)
+    const p = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(...normal), new THREE.Vector3(...origin)), new THREE.Vector3())
+    return p ? [p.x, p.y, p.z] : undefined
   }
 
   /** Puts the studio floor under the model and its sun around it. */
@@ -752,8 +801,6 @@ export class Scene3D {
     this.lights.add(fill)
     this.scene.add(this.lights)
 
-    this.grid = new THREE.GridHelper(400, 40, 0xdcdcd4, 0xe8e8e2)
-    this.grid.rotation.x = Math.PI / 2
     this.helpers.add(this.grid)
     this.applyTheme()
     this.helpers.add(axes(30))
@@ -761,6 +808,7 @@ export class Scene3D {
     this.scene.add(this.model)
     this.scene.add(this.sketchGroup)
     this.scene.add(this.partGroup)
+    this.scene.add(this.planGroup)
     this.scene.add(this.bedGroup)
     this.scene.add(this.copperGroup)
     this.scene.add(this.measureGroup)
@@ -821,7 +869,8 @@ export class Scene3D {
   private updateClipping() {
     const d = this.camera.position.distanceTo(this.controls.target)
     const r = Math.max(this.radius, 1)
-    const far = d + r * 4 + 400
+    this.grid.follow(this.controls.target, d)
+    const far = d + Math.max(r * 4 + 400, GroundGrid.reach(d))
     const near = Math.max(far / 20000, Math.min(d * 0.5, Math.max(d - r * 2, d / 50)))
     if (Math.abs(this.camera.near - near) / near > 0.05 || Math.abs(this.camera.far - far) / far > 0.05) {
       this.camera.near = near
@@ -835,6 +884,7 @@ export class Scene3D {
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    this.outlineSize.set(w, h)
     this.fitCanvasStudio()
     setTraceResolution(this.traceGroup, w, h)
   }
@@ -851,7 +901,7 @@ export class Scene3D {
       this.gizmo.dispose()
     }
     for (const o of this.model.children) disposeTree(o)
-    for (const g of [this.partGroup, this.sketchGroup, this.measureGroup, this.helpers]) disposeTree(g)
+    for (const g of [this.partGroup, this.sketchGroup, this.measureGroup, this.helpers, this.planGroup]) disposeTree(g)
     for (const o of this.copperGroup.children) disposeCopper(o)
     this.scene.clear()
     this.shown.clear()
@@ -882,7 +932,7 @@ export class Scene3D {
       const sig = `${look}|${selected}|${m.key}|${m.color}|${m.opacity}|${this.step?.adds.has(m.name) ?? false}|${m.material ? JSON.stringify(m.material) : ''}|${m.decals ? JSON.stringify(m.decals) : ''}`
       const old = this.shown.get(m.name)
       if (old && old.sig === sig && old.vertices === m.vertices && old.colors === m.colors) next.set(m.name, old)
-      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, this.step?.adds.has(m.name) ? HIGHLIGHT : undefined, this.clip, true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading) })
+      else next.set(m.name, { sig, vertices: m.vertices, colors: m.colors, object: bodyObject(m, this.step?.adds.has(m.name) ? HIGHLIGHT : undefined, this.clip, true, { body: BODY, edge: EDGE }, selected, environment(this.renderer), this.shading, false, this.outlineSize) })
     }
     for (const [name, old] of this.shown) {
       if (next.get(name) === old) continue
@@ -1049,18 +1099,15 @@ export class Scene3D {
     HIGHLIGHT = hex('--view-hl')
     SELECTED = hex('--view-sel')
     EDGE = hex('--view-edge')
+    PAPER = hex('--view-bg')
+    SKETCH = hex('--view-axis')
     this.scene.background = new THREE.Color(hex('--view-bg'))
-    const old = this.grid
-    this.grid = new THREE.GridHelper(400, 40, hex('--view-grid'), hex('--view-grid-minor'))
-    this.grid.rotation.x = Math.PI / 2
-    this.helpers.remove(old)
-    old.geometry.dispose()
-    ;(old.material as THREE.Material).dispose()
-    this.helpers.add(this.grid)
+    this.grid.setColors(hex('--view-grid-minor'), hex('--view-grid'), hex('--view-axis'))
     this.grid.visible = this.shading !== 'realistic'
     this.applyBackground()
     this.setMeshes(this.meshes)
     this.setSketches(this.sketches)
+    this.setPlan(this.plan)
   }
 
   select(name: string | undefined) {
@@ -1109,7 +1156,10 @@ export class Scene3D {
   frame(dir: THREE.Vector3 = new THREE.Vector3(0.8, -1, 0.75), names?: string[]) {
     const box = new THREE.Box3()
     if (names?.length) for (const object of this.model.children) if (names.includes(object.userData.name)) box.expandByObject(object)
-    if (box.isEmpty()) box.setFromObject(this.onBed ? this.bedGroup : this.model)
+    if (box.isEmpty()) {
+      box.setFromObject(this.onBed ? this.bedGroup : this.model)
+      if (this.planGroup.visible) box.expandByObject(this.planGroup)
+    }
     if (box.isEmpty()) box.set(new THREE.Vector3(-50, -50, 0), new THREE.Vector3(50, 50, 30))
     const center = box.getCenter(new THREE.Vector3())
     const size = box.getSize(new THREE.Vector3()).length()
@@ -1131,7 +1181,7 @@ export class Scene3D {
     ray.setFromCamera(ndc, this.camera)
     const hit = ray
       .intersectObjects([...this.model.children, ...this.partGroup.children], true)
-      .find((h) => (h.object as THREE.Mesh).isMesh && !h.object.userData.seeThrough)
+      .find((h) => (h.object as THREE.Mesh).isMesh && !h.object.userData.seeThrough && !h.object.userData.overlayLine)
     if (!hit) return undefined
     const name = hit.object.userData.name as string
     const data = this.meshes.find((m) => m.name === name)
@@ -1576,10 +1626,11 @@ export class Scene3D {
     const blocks = this.hiddenBlocks()
     for (const m of this.meshes) {
       if (hide.has(m.name) || (blocks.has(m.name) && !hl.has(m.name)) || (opts.boardOnly && !isBoardBody(m.name))) continue
-      const o = bodyObject(m, hl.has(m.name) ? RENDER.highlight : undefined, planes, opts.edges !== false, RENDER, false, environment(r), shading, ghostOf(m.name))
+      const o = bodyObject(m, hl.has(m.name) ? RENDER.highlight : undefined, planes, opts.edges !== false, RENDER, false, environment(r), shading, ghostOf(m.name), new THREE.Vector2(width, height))
       place(o, m.name)
       group.add(o)
     }
+    for (const m of real ? [] : opts.plan ?? []) group.add(moduleObject(m, RENDER.bg, new THREE.Vector2(width, height), planes))
     for (const p of this.parts) {
       if (hide.has(`part_${p.ref}`) || hl.has(`part_${p.ref}`) || ghostOf(`part_${p.ref}`)) continue
       const o = partObject(p, planes)
@@ -1669,6 +1720,11 @@ export class Scene3D {
         const c = b.getCenter(new THREE.Vector3())
         tags.push({ text: name.startsWith('part_') ? name.slice(5) : name, at: new THREE.Vector3(c.x, c.y, b.max.z) })
       }
+    }
+    for (const m of real ? [] : opts.plan ?? []) {
+      const b = boxOf(`plan:${m.name}`)
+      const c = b.getCenter(new THREE.Vector3())
+      tags.push({ text: m.title, at: new THREE.Vector3(c.x, c.y, b.max.z) })
     }
     // Callouts: the anchor moves with its body (pose, then offset).
     for (const c of opts.callouts ?? []) {
@@ -1948,6 +2004,7 @@ function bodyObject(
   env?: THREE.Texture,
   shading: Shading = 'normal',
   ghost = false,
+  size = VIEW_SIZE,
 ): THREE.Group {
   const g = new THREE.Group()
   g.userData.name = m.name
@@ -2016,7 +2073,11 @@ function bodyObject(
         side,
         clippingPlanes: clip,
       })
-  const mesh = new THREE.Mesh(geo, mat)
+  const drawn = shading === 'sketch' && !ghost
+  // A body keeps its own colour as the colour of its lines.
+  const line = selected ? palette.edge : override ?? (m.color ? color : SKETCH)
+  if (drawn) mat.dispose()
+  const mesh = new THREE.Mesh(geo, drawn ? sketchFill(line, palette === RENDER ? RENDER.bg : PAPER, clip) : mat)
   mesh.userData.name = m.name
   mesh.userData.seeThrough = seeThrough
   mesh.userData.body = true
@@ -2031,6 +2092,16 @@ function bodyObject(
       d.userData.name = m.name
       g.add(d)
     }
+  }
+
+  if (drawn) {
+    const eg = new THREE.BufferGeometry()
+    eg.setAttribute('position', new THREE.BufferAttribute(m.edges, 3))
+    for (const o of sketchLines(geo, eg, line, size, clip)) {
+      o.userData.name = m.name
+      g.add(o)
+    }
+    return g
   }
 
   // Realistic views read as a product, not a drawing: edges only when selected.

@@ -14,6 +14,7 @@ import { resolveCallouts } from './presentation'
 import { resolveTraces } from './traces'
 import { sampleCharts } from './charts'
 import { num } from './expr'
+import { planDrawing } from './plan'
 import { type Ctx, type KernelAPI, command, configKernel, define } from './registry'
 import { featureRef, selector } from './schema'
 import { requireHealthyHistory } from './operations'
@@ -274,9 +275,10 @@ define({
     size: z.number().int().min(128).max(1024).optional().describe('Pixels per side (default 512)'),
     edges: z.boolean().optional().describe('Draw B-rep edge lines (default true; false also switches to realistic shading)'),
     shading: z
-      .enum(['normal', 'realistic', 'wireframe', 'xray'])
+      .enum(['normal', 'realistic', 'wireframe', 'xray', 'sketch'])
       .optional()
-      .describe('normal: CAD colors and edges (default); realistic: materials, decals and reflections as the product looks; wireframe: edges only; xray: see-through bodies to check what is inside'),
+      .describe('normal: CAD colors and edges (default); realistic: materials, decals and reflections as the product looks; wireframe: edges only; xray: see-through bodies to check what is inside; sketch: a light line drawing with coloured outlines'),
+    plan: z.union([z.boolean(), z.literal('all')]).optional().describe('Modules of the plan (set_plan) drawn as a sketch with their names: those not built yet (default true), "all" of them, or false for none'),
     highlight: z.array(featureRef).optional(),
     hide: z.array(featureRef).optional(),
     section: z
@@ -332,6 +334,7 @@ define({
       shading: a.shading,
       offsets,
       boardOnly: a.board_only,
+      plan: a.plan === false || a.board_only ? undefined : planDrawing(ctx.doc, new Map(Object.entries(build.parameters)), build.bodies, a.plan === 'all'),
       focus: a.focus,
       isolate: a.isolate,
       callouts: a.callouts ? resolveCallouts(ctx.doc.presentation, new Map(Object.entries(build.parameters))) : undefined,

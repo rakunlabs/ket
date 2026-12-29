@@ -94,6 +94,7 @@
   --view-bg: #f3f3ef;
   --view-grid: #dcdcd4;
   --view-grid-minor: #e8e8e2;
+  --view-axis: #d9795c;
   --view-body: #a9aaa2;
   --view-edge: #3a3a36;
   --view-sel: var(--yellow);
@@ -164,6 +165,7 @@
   --view-bg: #1b1b18;
   --view-grid: #34342f;
   --view-grid-minor: #262623;
+  --view-axis: #a9573f;
   --view-body: #8a8b83;
   --view-edge: #121210;
   --view-sel: var(--yellow);
@@ -224,6 +226,7 @@
     --view-bg: #1b1b18;
     --view-grid: #34342f;
     --view-grid-minor: #262623;
+    --view-axis: #a9573f;
     --view-body: #8a8b83;
     --view-edge: #121210;
     --view-sel: var(--yellow);

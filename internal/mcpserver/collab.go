@@ -92,7 +92,7 @@ func (t *Tools) collabList() []Tool {
 
 // agentInfo is the hub's view of the caller.
 func (call Call) agentInfo(branchID string) hub.AgentInfo {
-	return hub.AgentInfo{Author: call.Author, Client: call.Client, User: call.User, Branch: branchID}
+	return hub.AgentInfo{Author: call.Author, Client: call.Client, User: call.User, Branch: branchID, Name: call.Agent}
 }
 
 func (t *Tools) collab(ctx context.Context, name string, args json.RawMessage, p *store.Project, call Call) (Result, error) {
@@ -478,7 +478,7 @@ var wholeDesign = map[string]bool{"restore_version": true, "import_project": tru
 
 // checkClaims refuses a change to objects another agent has claimed.
 func (t *Tools) checkClaims(ctx context.Context, p *store.Project, author, cmd string, args json.RawMessage) error {
-	if t.store == nil {
+	if t.store == nil || planCommands[cmd] {
 		return nil
 	}
 	claims, err := t.store.Claims(ctx, p.ID)
@@ -488,7 +488,7 @@ func (t *Tools) checkClaims(ctx context.Context, p *store.Project, author, cmd s
 	touched := touchedObjects(args)
 	var held []store.Claim
 	for _, c := range claims {
-		if c.Author != author && (wholeDesign[cmd] || slices.Contains(touched, c.Object)) {
+		if c.Author != author && (wholeDesign[cmd] || slices.ContainsFunc(touched, func(name string) bool { return claimCovers(c.Object, name) })) {
 			held = append(held, c)
 		}
 	}

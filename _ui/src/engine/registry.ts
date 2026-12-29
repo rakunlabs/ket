@@ -17,7 +17,7 @@ import type { RouteQuality } from './pcb/route-metrics'
 import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
-import type { TrySpec } from './kernel/motion-run'
+import type { TrialSpec, TrySpec } from './kernel/motion-run'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions, GameExportResult } from './kernel/game'
@@ -67,7 +67,7 @@ export interface KernelAPI {
   /** What Play moves. */
   motion(): Promise<MotionPlan>
   /** Runs physics headless; where loose bodies go. */
-  simulate(seconds: number, samples: number): Promise<Record<string, unknown>>
+  simulate(seconds: number, samples: number, trials?: TrialSpec): Promise<Record<string, unknown>>
   /** Pushes and pulls the design as a physical object (try_it). */
   tryIt(spec: TrySpec): Promise<Record<string, unknown>>
   /** Bodies as a GLB scene for game engines: budgeted meshes, LODs, colliders, textures, animation. */
@@ -184,7 +184,7 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     printPlan: async (o) => (await build(), kernel.printPlan(o)),
     gears: async () => (await build(), kernel.gearReport()),
     motion: async () => (await build(), kernel.motion(doc)),
-    simulate: async (s, n) => (await build(), kernel.simulate(doc, s, n)),
+    simulate: async (s, n, t) => (await build(), kernel.simulate(doc, s, n, t)),
     tryIt: async (s) => (await build(), kernel.tryIt(doc, s)),
     game: async (o) => (await build(), kernel.game(o)),
     sweep: async (o) => (await build(), kernel.sweep(doc, o)),
@@ -262,8 +262,20 @@ export interface Services {
   getLDraw?(part: string): Promise<{ part: string; main: string; files: Record<string, string> }>
   /** The bytes of an uploaded file (ket:asset/...) or of one from an allowed host. */
   getAsset?(url: string): Promise<ArrayBuffer>
+  /** The project's public link: publish a page (HTML) at it, read it, end it. */
+  link?: {
+    publish(page: Blob, revision: number): Promise<SharedLink>
+    get(): Promise<SharedLink | null>
+    stop(): Promise<void>
+  }
   /** Price and stock for quantities (LCSC → pieces); refreshed daily. */
   offers?(parts: Record<string, number>): Promise<Offer[]>
+}
+
+export interface SharedLink {
+  url: string
+  revision: number
+  updated_at: string
 }
 
 export interface Offer {
@@ -328,7 +340,9 @@ export interface RenderOptions {
   direction?: [number, number, number]
   section?: { axis: 'X' | 'Y' | 'Z'; at: number }
   /** normal (CAD), realistic (materials, no edges), wireframe or xray. */
-  shading?: 'normal' | 'realistic' | 'wireframe' | 'xray'
+  shading?: 'normal' | 'realistic' | 'wireframe' | 'xray' | 'sketch'
+  /** Modules of the plan to draw as a sketch, with their names. */
+  plan?: import('./plan').DrawnModule[]
   /** Body name → display offset (exploded view). */
   offsets?: Record<string, [number, number, number]>
   /** Only the board, its parts and copper (no enclosure or other bodies). */

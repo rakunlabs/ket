@@ -317,6 +317,14 @@ export const api = {
   addNote: (id: string, note: { text: string; to?: string; objects?: string[]; reply_to?: string }) => req<Note>('POST', `/projects/${id}/notes`, note),
   resolveNote: (id: string, note: string) => req<Note>('POST', `/projects/${id}/notes/${note}/resolve`),
   releaseClaim: (id: string, object: string) => req<void>('DELETE', `/projects/${id}/claims/${encodeURIComponent(object)}`),
+  link: (id: string) => req<ProjectLink | null>('GET', `/projects/${id}/link`),
+  deleteLink: (id: string) => req<void>('DELETE', `/projects/${id}/link`),
+  async publishLink(id: string, page: Blob, revision: number): Promise<ProjectLink> {
+    const res = await fetch(`${base}/api/v1/projects/${id}/link?revision=${revision}`, { method: 'PUT', headers: { 'Content-Type': 'text/html' }, body: page })
+    if (res.status === 401) return toLogin()
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message ?? res.statusText)
+    return res.json() as Promise<ProjectLink>
+  },
   uploads: (id: string) => req<Upload[]>('GET', `/projects/${id}/uploads`),
   deleteUpload: (id: string, upload: string) => req<void>('DELETE', `/projects/${id}/uploads/${upload}`),
   async upload(id: string, file: File): Promise<Upload> {
@@ -339,6 +347,13 @@ export const api = {
 export function wsURL(projectID: string, branch?: string): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${proto}//${location.host}${base}/api/v1/projects/${projectID}/ws${branch ? `?branch=${branch}` : ''}`
+}
+
+/** The public link of a project (its viewer page). */
+export interface ProjectLink {
+  token: string
+  revision: number
+  updated_at: string
 }
 
 export interface Branch {

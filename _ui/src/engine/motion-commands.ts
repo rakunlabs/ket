@@ -36,6 +36,7 @@ define({
           axis: vec3.optional(),
           origin: vec3.optional().describe('A point on the rotation axis'),
           rate: expr.optional().describe('Degrees (rotate) or mm (slide) per unit of the parameter; default 1'),
+          lead: expr.optional().describe('Rotate only: screw travel along the axis in mm per revolution. Use pitch for a single-start right-hand screw, negative for left-hand.'),
           position: z.string().optional().describe('Instead of rate: the angle (rotate) or travel (slide) from where it is built, as an expression of the drive parameter, e.g. "10*sin(crank)" for a rocker; evaluated minus its value at the start'),
           follow: featureRef.optional().describe('follow: the body whose motion to copy'),
           cam: featureRef.optional().describe('cam: the cam feature this body follows (it slides along the follower direction by the lift)'),
@@ -89,6 +90,7 @@ define({
     }
     const names = new Set(next.features.map((f) => f.name))
     for (const j of m.joints ?? []) {
+      if (j.lead !== undefined && j.kind !== 'rotate') throw new Error(`joint on "${j.body}": lead needs kind rotate; remove lead for a simple slide`)
       if (!names.has(j.body)) throw new Error(`joint: no feature "${j.body}"`)
       if (j.kind === 'follow' && !j.follow) throw new Error(`joint on "${j.body}": follow needs follow: "<body>"`)
       if (j.kind === 'cam') {
@@ -162,8 +164,29 @@ define({
   args: z.object({
     seconds: z.number().positive().max(30).optional().describe('Default 3'),
     samples: z.number().int().min(1).max(20).optional().describe('How many snapshots (default 4)'),
+    trials: z
+      .object({
+        count: z.number().int().min(2).max(50).default(12),
+        goals: z
+          .array(
+            z.object({
+              body: featureRef.describe('A loose body'),
+              touches: z.string().optional().describe('It must touch this body (or "floor")'),
+              in_box: z.tuple([v3n, v3n]).optional().describe('Its center must be in the box [min, max], mm'),
+              at_end: z.boolean().optional().describe('Only the end of the run counts (it stays there)'),
+            }),
+          )
+          .min(1)
+          .max(20),
+        position: z.number().min(0).max(20).default(0.3).describe('Start position varies by up to this, mm'),
+        speed: z.number().min(0).max(1000).default(5).describe('Start speed varies by up to this, mm/s'),
+        friction: z.number().min(0).max(0.9).default(0.1).describe('Friction varies by up to this share'),
+        seed: z.number().int().default(1).describe('The same seed gives the same runs, to compare two versions of a design'),
+      })
+      .optional()
+      .describe('Run it many times with slightly different starts and count how often every goal is reached (samples is not used). For chains and mechanisms with loose parts: one good run proves little. One goal per hand-over shows where the chain breaks'),
   }),
   async run(ctx, a) {
-    return ctx.kernel.simulate(a.seconds ?? 3, a.samples ?? 4)
+    return ctx.kernel.simulate(a.seconds ?? 3, a.samples ?? 4, a.trials)
   },
 })

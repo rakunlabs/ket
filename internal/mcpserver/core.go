@@ -27,6 +27,8 @@ var coreCommands = map[string]bool{
 	"get_document": true, "get_problems": true, "run_checks": true, "render": true, "measure": true, "list_faces": true, "list_edges": true, "section": true,
 	// model
 	"set_parameters": true, "set_checks": true, "box": true, "cylinder": true, "sketch": true, "add_to_sketch": true, "solve_sketch": true, "extrude": true, "boolean": true, "fillet": true, "shell": true, "transform": true, "update_feature": true, "delete_features": true, "batch": true,
+	// several agents on one machine
+	"set_plan": true, "get_plan": true, "start_module": true, "check_plan": true, "finish_module": true,
 	// board
 	"set_board": true, "find_parts": true, "add_component": true, "connect": true, "autoroute": true, "get_board": true, "run_drc": true, "render_board": true,
 }
@@ -68,6 +70,9 @@ func (t *Tools) CoreTools() []Tool {
 			Schema:      json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"args":{"type":"object","description":"The command's arguments; include project when more than one is open"}},"required":["command"]}`),
 		},
 	)
+	for i := range out {
+		out[i].Schema = withAgent(out[i].Schema)
+	}
 
 	return out
 }

@@ -51,6 +51,10 @@ type Call struct {
 	User string
 	// Client is the MCP client's name, for the agent's default name.
 	Client string
+	// Agent is the name the caller gave itself (the agent argument), and
+	// Session then the author of the connection it shares with others.
+	Agent   string
+	Session string
 }
 
 type Tools struct {
@@ -227,6 +231,9 @@ func (t *Tools) List() []Tool {
 			ReadOnly:    c.Kind == catalog.KindQuery,
 		})
 	}
+	for i := range out {
+		out[i].Schema = withAgent(out[i].Schema)
+	}
 
 	return out
 }
@@ -340,6 +347,13 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 			return Result{}, fmt.Errorf("arguments must be a JSON object: %v", err)
 		}
 	}
+	if raw, ok := m[agentProp]; ok {
+		delete(m, agentProp)
+		var err error
+		if call, err = call.as(raw); err != nil {
+			return Result{}, err
+		}
+	}
 
 	switch name {
 	case toolFindCommands:
@@ -397,13 +411,20 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		if call.BranchID != "" {
 			if br, err := t.store.GetBranch(ctx, call.BranchID); err != nil || br.ProjectID != p.ID {
 				// Accepted, rejected or another project: back to main.
+				module, _ := t.moduleWork(call.Author)
 				t.endProposal(call.Author)
 				call.BranchID = ""
+				if module != "" && err != nil {
+					return Result{}, fmt.Errorf("your branch of module %s is gone (someone closed it in Ket), so nothing was done; ask before going on, or call start_module to build it again. Later calls work on the design itself", module)
+				}
 			}
 		}
 	}
 
 	if name == toolPropose {
+		if module, _ := t.moduleWork(call.Author); module != "" {
+			return Result{}, fmt.Errorf("you are building module %s on a branch of its own already; finish_module first", module)
+		}
 		var in struct {
 			Name string `json:"name"`
 		}
@@ -418,7 +439,7 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 		if err != nil {
 			return Result{}, err
 		}
-		t.startProposal(call.Author, b.ID)
+		t.startProposal(call.Author, b.ID, "")
 		t.hub.TouchAgent(ctx, p.ID, call.agentInfo(b.ID), toolPropose)
 		t.hub.Notify(ctx, p.ID, map[string]any{"t": "branch", "event": "proposed", "branch": b.ID, "name": b.Name, "author": call.Author, "by": t.hub.AgentName(p.ID, call.Author)})
 		note := "Your changes now go to this proposal; it opens in its own tab in Ket, and the others keep working on the design. Call finish_proposal when done."
@@ -430,6 +451,22 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 
 	if collabTools[name] {
 		return t.collab(ctx, name, args, p, call)
+	}
+
+	switch name {
+	case cmdStartModule:
+		return t.startModule(ctx, p, m, call)
+	case cmdFinishModule:
+		return t.finishModule(ctx, p, m, call)
+	}
+	if module, renew := t.moduleWork(call.Author); module != "" {
+		if renew {
+			t.renewModule(ctx, p, module, call)
+		}
+		// The plan is kept on the design; the branch has it as it was at the start.
+		if name == "get_plan" {
+			call.BranchID = p.MainBranch
+		}
 	}
 
 	// insert_block with a server block by name: the block's text goes into the op.
@@ -484,32 +521,13 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 
 	mutate := cmd.Kind == catalog.KindMutate
 	// Claims guard the design; a proposal is the agent's own branch.
-	if mutate && call.BranchID == "" {
+	if mutate && (call.BranchID == "" || call.BranchID == p.MainBranch) {
 		if err := t.checkClaims(ctx, p, call.Author, name, clean); err != nil {
 			return Result{}, err
 		}
 	}
 
-	t.hub.TouchAgent(ctx, p.ID, call.agentInfo(call.BranchID), name)
-	t.hub.Activity(ctx, p.ID, call.Author, name)
-
-	opts := hub.CallOptions{User: call.User}
-	if mutate {
-		opts.Expect = expect
-	}
-	out, err := t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
-	if errors.Is(err, hub.ErrNoSession) {
-		// Nothing has the project (or the agent's proposal) open, or its tab
-		// was put to sleep: open or wake it in a background tab of the
-		// user's window and run the command there.
-		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false, call.BranchID); oerr == nil {
-			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
-		} else if call.BranchID != "" {
-			// No Ket window to open it in: a just-made proposal tab may still connect.
-			opts.Wait = true
-			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
-		}
-	}
+	out, err := t.runCommandOn(ctx, p, name, clean, call, expect)
 	if err == nil || isCommandError(err) {
 		if extra := t.afterCall(ctx, p, call); extra != "" {
 			if err != nil {
@@ -538,6 +556,37 @@ func (t *Tools) call(ctx context.Context, name string, args json.RawMessage, cal
 	}
 
 	return toResult(out), nil
+}
+
+// runCommandOn runs a command in the browser tab of the call's branch,
+// opening or waking the tab when there is none.
+func (t *Tools) runCommandOn(ctx context.Context, p *store.Project, name string, clean json.RawMessage, call Call, expect *int64) (json.RawMessage, error) {
+	// Tabs of the design itself are opened without a branch.
+	if call.BranchID == p.MainBranch {
+		call.BranchID = ""
+	}
+	t.hub.TouchAgent(ctx, p.ID, call.agentInfo(call.BranchID), name)
+	t.hub.Activity(ctx, p.ID, call.Author, name)
+
+	opts := hub.CallOptions{User: call.User}
+	if cmd, ok := t.cat.Get(name); ok && cmd.Kind == catalog.KindMutate {
+		opts.Expect = expect
+	}
+	out, err := t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
+	if errors.Is(err, hub.ErrNoSession) {
+		// Nothing has the project (or the agent's proposal) open, or its tab
+		// was put to sleep: open or wake it in a background tab of the
+		// user's window and run the command there.
+		if _, oerr := t.hub.OpenProject(ctx, t.subject(ctx), p, false, call.BranchID); oerr == nil {
+			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
+		} else if call.BranchID != "" {
+			// No Ket window to open it in: a just-made proposal tab may still connect.
+			opts.Wait = true
+			out, err = t.hub.Call(ctx, p, call.BranchID, name, clean, call.Author, opts)
+		}
+	}
+
+	return out, err
 }
 
 // OpenProposal opens a new proposal branch in its own background tab of

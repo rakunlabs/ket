@@ -393,6 +393,12 @@ export function motionPlan(doc: Doc, params: Map<string, number>, mates: MateInf
         evaluate(j.position, (n) => (n === param ? plan.base : vars[n]))
         mv.curve = { kind: 'expr', expr: j.position, param, vars, rate: 1, at: plan.base }
       }
+      if (j.lead !== undefined) {
+        const lead = num(j.lead, params, `joint ${j.body}.lead`)
+        const slide: BodyMotion = { ...mv, kind: 'slide', rate: rate * lead / 360 }
+        if (mv.curve?.kind === 'expr') slide.curve = { ...mv.curve, expr: `(${j.position})*(${lead})/360` }
+        mv.then = slide
+      }
       if (byBody.has(j.body)) problems.push(`"${j.body}" already moves (${byBody.get(j.body)!.from}); its joint replaces that motion`)
       byBody.set(j.body, mv)
     } catch (e) {

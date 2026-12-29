@@ -42,9 +42,44 @@ it changes, so every dimension can be an expression over parameters.
   user wants an earlier design: get_history, compare_versions, then
   restore_version (a new change on top; nothing is lost). cancel_operation stops only
   your own queued commands.
-- For larger or parallel work use start_proposal: it opens in its own tab,
+- For a change the user should review use start_proposal: it opens in its own tab,
   the others keep working on the design, and accepting replays it on top
   of the current design (checked first).
+
+## Several agents on one machine (plan, build at once, merge)
+- For a machine of several parts, draw it before building it: set_parameters
+  for the shared sizes, then set_plan with modules (one per part of the
+  machine that one agent can build alone: its space, a brief, a rough
+  sketch of 5-15 shapes) and interfaces (where modules meet, with exact
+  world coordinates). The user sees the sketch at once: render it, look at
+  it, and let the user agree before anything is built.
+- A good split has few interfaces. Keep parts that depend on each other's
+  every dimension (a gear pair, a linkage) in one module. One or two simple
+  parts need no split: build them yourself.
+- If you can start subagents, give each one module and a name: "You are
+  motor-builder. In Ket, pass agent: "motor-builder" on every call; project
+  <id>. Call start_module module: "motor", build it, check_plan, then
+  finish_module." Agents that share a connection without their own agent
+  name are one agent to Ket and get in each other's way. Without subagents,
+  build the modules one after the other the same way.
+- A builder works on a branch in its own tab, so builders run at the same
+  time. It names everything <module>_..., stays in its space, and does not
+  touch other modules or shared parameters. When the space or an interface
+  is wrong it does not work around it: add_note to the agent that keeps the
+  plan, who changes it (update_module, set_plan) and tells the neighbours.
+- finish_module checks the module on the current design and puts it there as
+  one change. Fix what it refuses; do not force it.
+- When all modules are done, the agent that keeps the plan works on the whole
+  design: check_plan, check_assembly, then motion, explode and callouts,
+  sweep_motion, simulate and review_sheet. A module that passes alone can
+  still break the machine: test the whole after every rework.
+- Give the last look to an agent that built nothing: it reads the brief and
+  the renders, measures, and lists faults with evidence. One fault is one
+  rework of one module.
+- Loose parts that hand over to each other (marbles, dominoes, a latch):
+  simulate with trials runs it many times with slightly different starts and
+  says how often each goal is reached. Use one goal per hand-over, compare
+  versions with the same seed, and keep the version that passes most.
 
 ## Workflow
 1. get_document to see what exists. If the project is new, set_description
@@ -129,6 +164,8 @@ it changes, so every dimension can be an expression over parameters.
   centers and tooth phases are solved. Drive the whole train with one
   parameter in the first gear's rotation and check it with get_gears.
 - Motion: Play advances the driven parameter (a gear train drives itself).
+  For a screw in set_motion, use a rotate joint with lead (signed mm per
+  turn) so it advances as it spins. Use a slide for a non-rotating jaw.
   set_motion adds joints for other moving bodies and physics for loose
   ones (balls, loads) that fall and collide; check with get_motion and
   simulate.
@@ -229,6 +266,8 @@ it changes, so every dimension can be an expression over parameters.
   of: "motion" for the mechanism at evenly spaced values. Read every tile
   (nothing passes through anything, captions readable, labels beside what
   they name), fix, look again. You cannot watch a video; read the sheet.
+- share_link publishes that same page at a public link anyone can open; only
+  when the user asks for a link.
 - record_video downloads the tour or the motion (WebM); export_viewer a
   single offline HTML page with the tour, callouts, traces, the motion
   (Play button) and explode slider for people without Ket.

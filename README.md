@@ -228,6 +228,19 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
   change unless you confirm; a conflicting edit is re-applied on top when
   it does not depend on the old design; `cancel_operation` stops only the
   caller's commands; an agent's commands run in its own person's tab.
+- **Several agents build one machine**: `set_plan` splits it into modules
+  (space, brief, a rough sketch) and interfaces (shaft in bore, screw, touching
+  faces at exact coordinates). The modules are drawn as a sketch until they are
+  built. Each agent takes one with `start_module` and builds it on its own
+  branch in its own tab, so they work at the same time; `check_plan` checks
+  spaces, interfaces and overlaps, and `finish_module` puts a module on the
+  design only when it fits. The Team panel lists modules, builders and progress.
+  Subagents that share one MCP connection pass `agent: "<name>"` on every call.
+- **Draw by hand** (P): a rectangle, circle or polygon on a flat face or the
+  ground becomes a body, a boss or a pocket, as ordinary sketch and extrude
+  steps.
+- **Public link**: Share → Public link publishes the design as a page anyone
+  can turn and play without an account (`share_link`).
 - **Who changed what**: the History tab shows the last change (who, when),
   the people and agents who changed the design with their number of
   changes (click one to see only theirs), and each change with its author
@@ -244,6 +257,9 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
   internal, rack, worm, bevel) meshed by solved centers and phases;
   planetary, cam, Geneva and belt drives; joints and simple physics
   (`set_motion`, `simulate`), and `sweep_motion` for the first collision.
+  `simulate` with `trials` repeats a run with slightly different starts and
+  counts how often each goal is reached.
+  A rotating joint with `lead: 5` advances 5 mm along its axis per turn in Play.
 - **Soft bodies**: a physics body with `soft: { material, pin }` (TPU,
   rubber, silicone, foam) squashes and springs back in Play, simulated by
   the NeDO neural solver ([nedo-web-sim](https://github.com/scottstts/NeDO-Web-Sim),

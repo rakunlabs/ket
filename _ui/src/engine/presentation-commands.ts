@@ -534,6 +534,50 @@ define({
   },
 })
 
+/** The offline viewer page of the design (export_viewer, share_link). */
+async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number }) {
+  if (!ctx.viewerScene) throw new Error('the viewer page is only made in the browser with the 3D view open')
+  const build = await ctx.kernel.build()
+  const params = new Map(Object.entries(build.parameters))
+  const sc = await ctx.viewerScene()
+  const p = ctx.doc.presentation
+  const tour = (p?.tour ?? []).map((s) => ({ ...s, ...(s.section ? { section: { ...s.section, at: num(s.section.at, params, 'section.at') } } : {}) }))
+  let plan: MotionPlan | undefined
+  try {
+    plan = await ctx.kernel.motion()
+  } catch {
+    plan = undefined
+  }
+  // The motion, sampled: the page plays it without Ket's kinematics.
+  const motion = plan?.param && plan.moves.length ? sampleMotion(plan, build.bodies, a.motion_seconds ?? 6) : undefined
+  // Meshes quantized and gzipped: a page a tenth of the size, so it opens fast and can be shared.
+  const packed = packMeshes(sc.bodies)
+  const html = viewerHtml({
+    title: a.title ?? ctx.doc.meta.description?.split(/[.\n]/)[0]?.slice(0, 80) ?? 'Ket design',
+    bodies: packed.meta,
+    meshes: await gzipBase64(packed.buffer),
+    runtime: sc.runtime,
+    callouts: resolveCallouts(p, params),
+    tour,
+    traces: resolveTraces(p, plan, params).map((t) => {
+      const src = p!.traces!.find((x) => x.name === t.name)!
+      return { ...t, at: [0, 1, 2].map((i) => num(src.at[i], params, 'at')) as [number, number, number] }
+    }),
+    motion:
+      motion &&
+      (await gzipBase64(
+        new TextEncoder().encode(
+          JSON.stringify({
+            ...motion,
+            // Callout values per frame, so live numbers play too.
+            labels: motion.values.map((v) => resolveCallouts(p, new Map([...params, [plan!.param!, v]])).map((c) => c.text)),
+          }),
+        ),
+      )),
+  })
+  return { blob: new Blob([html], { type: 'text/html' }), sc, p, tour, motion, plan }
+}
+
 define({
   name: 'export_viewer',
   group: 'query',
@@ -546,46 +590,8 @@ define({
     filename: z.string().optional(),
   }),
   async run(ctx, a) {
-    if (!ctx.viewerScene || !ctx.download) throw new Error('export_viewer is only available in the browser with the 3D view open')
-    const build = await ctx.kernel.build()
-    const params = new Map(Object.entries(build.parameters))
-    const sc = await ctx.viewerScene()
-    const p = ctx.doc.presentation
-    const tour = (p?.tour ?? []).map((s) => ({ ...s, ...(s.section ? { section: { ...s.section, at: num(s.section.at, params, 'section.at') } } : {}) }))
-    let plan: MotionPlan | undefined
-    try {
-      plan = await ctx.kernel.motion()
-    } catch {
-      plan = undefined
-    }
-    // The motion, sampled: the page plays it without Ket's kinematics.
-    const motion = plan?.param && plan.moves.length ? sampleMotion(plan, build.bodies, a.motion_seconds ?? 6) : undefined
-    // Meshes quantized and gzipped: a page a tenth of the size, so it opens fast and can be shared.
-    const packed = packMeshes(sc.bodies)
-    const html = viewerHtml({
-      title: a.title ?? ctx.doc.meta.description?.split(/[.\n]/)[0]?.slice(0, 80) ?? 'Ket design',
-      bodies: packed.meta,
-      meshes: await gzipBase64(packed.buffer),
-      runtime: sc.runtime,
-      callouts: resolveCallouts(p, params),
-      tour,
-      traces: resolveTraces(p, plan, params).map((t) => {
-        const src = p!.traces!.find((x) => x.name === t.name)!
-        return { ...t, at: [0, 1, 2].map((i) => num(src.at[i], params, 'at')) as [number, number, number] }
-      }),
-      motion:
-        motion &&
-        (await gzipBase64(
-          new TextEncoder().encode(
-            JSON.stringify({
-              ...motion,
-              // Callout values per frame, so live numbers play too.
-              labels: motion.values.map((v) => resolveCallouts(p, new Map([...params, [plan!.param!, v]])).map((c) => c.text)),
-            }),
-          ),
-        )),
-    })
-    const blob = new Blob([html], { type: 'text/html' })
+    if (!ctx.download) throw new Error('export_viewer is only available in the browser with the 3D view open')
+    const { blob, sc, p, tour, motion, plan } = await viewerPage(ctx, a)
     const file = a.filename ?? 'design.html'
     await ctx.download(file, blob)
     return {
@@ -620,3 +626,24 @@ export function sampleMotion(plan: MotionPlan, bodies: string[], seconds: number
   }
   return { fps, values, poses }
 }
+
+define({
+  name: 'share_link',
+  group: 'query',
+  kind: 'query',
+  description:
+    'A public link to the design: the same page as export_viewer, on this Ket server, open to anyone who has the link without an account (view, orbit, play the motion; no editing, no CAD files). publish makes the link, or updates the page behind the existing one; it shows the design as it is now and does not follow later changes. get reads it, stop ends it. It makes the design public: publish only when the user asked for a link.',
+  args: z.object({ action: z.enum(['publish', 'get', 'stop']), title: z.string().max(80).optional(), motion_seconds: z.number().min(1).max(30).optional().describe('Seconds of Play on the page (default 6)') }),
+  async run(ctx, a) {
+    const link = ctx.services?.link
+    if (!link) throw new Error('share_link needs an open project in Ket')
+    if (a.action === 'stop') {
+      await link.stop()
+      return { ok: true, note: 'The link no longer works.' }
+    }
+    const l = a.action === 'get' ? await link.get() : await link.publish((await viewerPage(ctx, a)).blob, ctx.revision ?? 0)
+    if (!l) return { link: null, note: 'The design has no public link.' }
+    const behind = (ctx.revision ?? l.revision) - l.revision
+    return { url: l.url, shows_revision: l.revision, updated_at: l.updated_at, ...(behind ? { note: 'The design changed since; publish again to update the page.' } : {}) }
+  },
+})

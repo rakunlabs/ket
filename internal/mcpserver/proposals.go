@@ -12,9 +12,13 @@ const proposalTTL = 24 * time.Hour
 type proposal struct {
 	branch string
 	used   time.Time
+	// module is the module of the plan the branch builds, "" for a proposal.
+	module string
+	// renewed is when the module's claim was last extended.
+	renewed time.Time
 }
 
-func (t *Tools) startProposal(author, branch string) {
+func (t *Tools) startProposal(author, branch, module string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -24,7 +28,7 @@ func (t *Tools) startProposal(author, branch string) {
 			delete(t.proposals, a)
 		}
 	}
-	t.proposals[author] = proposal{branch: branch, used: now}
+	t.proposals[author] = proposal{branch: branch, used: now, module: module, renewed: now}
 }
 
 // proposalOf is the branch the author works on, "" for main.
@@ -44,6 +48,25 @@ func (t *Tools) proposalOf(author string) string {
 	t.proposals[author] = p
 
 	return p.branch
+}
+
+// moduleWork is the module the author builds, "" when none; renew tells that
+// its claim should be extended now.
+func (t *Tools) moduleWork(author string) (module string, renew bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	p, ok := t.proposals[author]
+	if !ok || p.module == "" {
+		return "", false
+	}
+	if time.Since(p.renewed) > moduleClaim/4 {
+		p.renewed = time.Now()
+		t.proposals[author] = p
+		renew = true
+	}
+
+	return p.module, renew
 }
 
 func (t *Tools) endProposal(author string) {

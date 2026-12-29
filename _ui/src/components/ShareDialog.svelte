@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { Share2, Trash2, Users, X } from '@lucide/svelte'
+  import { Copy, Link, Share2, Trash2, Users, X } from '@lucide/svelte'
 
   import { account } from '../lib/account.svelte'
   import { projectAccess } from '../lib/access.svelte'
   import { api, type Group, type GroupShare, type Member, type Project } from '../lib/api'
 
-  let { project }: { project: Project } = $props()
+  import type { Session } from '../lib/session.svelte'
+
+  let { project, session }: { project: Project; session: Session } = $props()
   const access = projectAccess()
 
   let open = $state(false)
@@ -17,7 +19,26 @@
   let role = $state<'viewer' | 'editor'>('editor')
   let error = $state('')
 
+  type Shared = { url?: string; note?: string; shows_revision?: number; updated_at?: string }
+  let link = $state<Shared>()
+  let linking = $state(false)
+  let copied = $state(false)
+  async function linkAction(action: 'publish' | 'get' | 'stop') {
+    error = ''
+    copied = false
+    linking = true
+    try {
+      const r = (await session.run('share_link', { action, ...(action === 'publish' ? { title: project.name.slice(0, 80) } : {}) })) as Shared
+      link = r.url ? r : undefined
+    } catch (e) {
+      error = (e as Error).message
+    } finally {
+      linking = false
+    }
+  }
+
   async function load() {
+    void linkAction('get')
     error = ''
     try {
       const r = await api.members(project.id)
@@ -97,6 +118,24 @@
         </form>
       {/if}
       {#if error}<p class="note danger mb-2">{error}</p>{/if}
+
+      <div class="panel mb-3 space-y-2 p-3">
+        <div class="flex items-center gap-2"><Link size={14} /><span class="font-medium">Public link</span></div>
+        <p class="text-xs text-ink-2">Anyone with the link can look at the design and play its motion, without an account. They cannot edit it or download CAD files. The page shows the design as it was when published.</p>
+        {#if link?.url}
+          <div class="flex gap-1.5">
+            <input class="input min-w-0 flex-1 font-mono text-xs" readonly value={link.url} aria-label="Public link" onfocus={(e) => e.currentTarget.select()} />
+            <button class="btn shrink-0" onclick={() => navigator.clipboard.writeText(link!.url!).then(() => (copied = true), () => (error = 'The browser did not allow copying; select the link and copy it.'))}><Copy size={13} /> {copied ? 'Copied' : 'Copy'}</button>
+          </div>
+        {/if}
+        {#if access.canEdit}
+          <div class="flex items-center gap-1.5">
+            <button class="btn" disabled={linking || !session.ready} onclick={() => linkAction('publish')}>{linking ? 'Working…' : link ? 'Update the page' : 'Make a public link'}</button>
+            {#if link}<button class="btn btn-ghost" disabled={linking} onclick={() => linkAction('stop')}>End the link</button>{/if}
+            {#if link?.note}<span class="text-xs text-ink-2">The design changed since.</span>{/if}
+          </div>
+        {/if}
+      </div>
 
       <ul class="panel divide-y divide-line">
         {#each members as m (m.user_id)}

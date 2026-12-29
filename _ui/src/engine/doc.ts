@@ -669,6 +669,8 @@ export interface Doc {
   presentation?: Presentation
   /** How it is made: the printer, which way parts print, tools and assembly steps. */
   build?: BuildInfo
+  /** Who builds what: modules drawn as a sketch until they are built, and where they meet. */
+  plan?: Plan
   /** Named sets of bodies (the lid with its clear windows): export and select them together. */
   groups?: BodyGroup[]
   /** Named variants of the design: parameter values that replace the base ones. */
@@ -763,6 +765,49 @@ export interface BuildStep {
   /** Things used that are not bodies (glue, wood screws). */
   hardware?: string[]
   view?: TourView
+}
+
+/** A rough shape of a planned module, world mm. */
+export type PlanShape =
+  | { kind: 'box'; center: Vec3E; size: Vec3E; rotate?: Vec3E }
+  | { kind: 'cylinder'; from: Vec3E; to: Vec3E; r: Expr; r2?: Expr }
+  | { kind: 'sphere'; center: Vec3E; r: Expr }
+  | { kind: 'outline'; plane: Plane; points: Vec2E[]; from: Expr; to: Expr }
+
+/** A part of the machine one agent builds. It owns the names <name> and <name>_... */
+export interface PlanModule {
+  name: string
+  title?: string
+  brief?: string
+  /** The space it may use: [min, max]. */
+  envelope: [Vec3E, Vec3E]
+  sketch?: PlanShape[]
+  /** Bodies of it that are not named after it. */
+  bodies?: string[]
+  color?: string
+  owner?: string
+  status?: 'planned' | 'building' | 'done'
+}
+
+/** Where two modules meet. shaft: a has the shaft, b the bore; bolt: a hole in both; face: a's face looks along axis at b's. */
+export interface PlanInterface {
+  name: string
+  kind: 'shaft' | 'bolt' | 'face'
+  a: string
+  b: string
+  at: Vec3E
+  axis: Vec3E
+  d?: Expr
+  gap?: Expr
+  tol?: Expr
+  /** Intended overlap, mm³. */
+  overlap?: number
+  note?: string
+}
+
+export interface Plan {
+  modules: PlanModule[]
+  interfaces?: PlanInterface[]
 }
 
 /** A named set of bodies that belong together, e.g. a printed shell and the clear parts printed into it. */
@@ -874,6 +919,8 @@ export interface Joint {
   origin?: Vec3E
   /** Degrees (rotate) or mm (slide) per unit of param. */
   rate?: Expr
+  /** Signed axial travel per revolution of a rotating screw (mm). */
+  lead?: Expr
   /** Instead of rate: the angle or travel as an expression of the drive parameter (nonlinear, e.g. "8*sin(crank)"). */
   position?: string
   param?: string

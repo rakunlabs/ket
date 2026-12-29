@@ -71,6 +71,9 @@ type Frame =
   | { t: 'main'; head: number }
   | { t: 'pong' }
 
+/** The module a branch named by start_module builds. */
+export const moduleOfBranch = (name: string | undefined) => (name?.startsWith('module/') ? name.slice(7) : undefined)
+
 export interface Proposal {
   id: string
   name: string
@@ -135,6 +138,10 @@ export class Session {
   proposals = $state<Proposal[]>([])
   /** The proposal this tab shows. */
   proposal = $state<Proposal | undefined>(undefined)
+  /** The module of the plan this tab's branch builds. */
+  get module(): string | undefined {
+    return moduleOfBranch(this.proposal?.name)
+  }
   /** Main's document while viewing a proposal, for the diff. */
   mainDoc = $state.raw<Doc | undefined>(undefined)
   /** Main's revision mainDoc is at. */
@@ -584,7 +591,7 @@ export class Session {
       renderBoard: this.boardRenderer,
       renderSchematic: this.schematicRenderer,
       download: async (name: string, blob: Blob) => download(name, blob),
-      services,
+      services: { ...services, link: this.link },
       recovery: this.recovery,
       focus: (target: import('../engine/registry').FocusTarget) => { this.focusTarget = target },
       kernelFor: (doc: Doc) => this.kernel.api(doc),
@@ -647,6 +654,15 @@ export class Session {
 
     const built = await this.rebuild()
     return mutationReport(summary, seq, built?.build, op)
+  }
+
+  private link = {
+    publish: async (page: Blob, revision: number) => sharedLink(await api.publishLink(this.projectID, page, revision)),
+    get: async () => {
+      const l = await api.link(this.projectID)
+      return l && sharedLink(l)
+    },
+    stop: () => api.deleteLink(this.projectID),
   }
 
   /** The current board state (with DRC on request), for drawing. */
@@ -724,6 +740,8 @@ export class Session {
     }
   }
 }
+
+const sharedLink = (l: { token: string; revision: number; updated_at: string }) => ({ url: `${location.origin}${base}/share/${l.token}`, revision: l.revision, updated_at: l.updated_at })
 
 const services: Services = {
   async searchParts(query, limit) {

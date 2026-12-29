@@ -109,7 +109,7 @@ func TestCurrentProjectExpires(t *testing.T) {
 
 func TestProposalsExpire(t *testing.T) {
 	tools := NewTools(nil, nil, nil)
-	tools.startProposal("mcp:a", "b1")
+	tools.startProposal("mcp:a", "b1", "")
 	if got := tools.proposalOf("mcp:a"); got != "b1" {
 		t.Fatalf("proposal = %q, want b1", got)
 	}
@@ -120,7 +120,7 @@ func TestProposalsExpire(t *testing.T) {
 	if got := tools.proposalOf("mcp:a"); got != "" {
 		t.Fatalf("an idle session's proposal must expire, got %q", got)
 	}
-	tools.startProposal("mcp:b", "b2")
+	tools.startProposal("mcp:b", "b2", "")
 	tools.mu.Lock()
 	_, stale := tools.proposals["mcp:old"]
 	tools.mu.Unlock()

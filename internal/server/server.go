@@ -127,6 +127,9 @@ func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
 	root.POST(apiPrefix+"/projects/{id}/uploads", s.uploadAsset, g.with(permWrite)...)
 	// Upload links from upload_asset: the one-time token is the permission.
 	root.PUT(apiPrefix+"/uploads/{token}", s.putUpload)
+	// The offline viewer page of a design, for anyone with its link.
+	root.PUT(apiPrefix+"/projects/{id}/link", s.publishLink, g.with(permWrite)...)
+	root.GET("/share/{token}", s.sharedPage)
 
 	// /info is public: the version and the MCP address.
 	root.GET(apiPrefix+"/info", s.info)
@@ -209,6 +212,8 @@ func (s *Server) routes(api *ada.Mux) {
 	api.GET("/ldraw/{part}", s.getLDraw, read)
 	api.GET("/assets", s.getAsset, read)
 	api.GET("/projects/{id}/uploads", s.listUploads, read)
+	api.GET("/projects/{id}/link", s.getLink, read)
+	api.DELETE("/projects/{id}/link", s.deleteLink, write)
 	api.DELETE("/projects/{id}/uploads/{upload}", s.deleteUpload, write)
 	api.POST("/parts/offers", s.offers, read)
 

@@ -114,6 +114,115 @@ export async function simulateMotion(k: Kernel, doc: Doc, seconds: number, sampl
   }
 }
 
+export interface TrialGoal {
+  body: string
+  touches?: string
+  in_box?: [[number, number, number], [number, number, number]]
+  /** Only the end of the run counts. */
+  at_end?: boolean
+}
+
+export interface TrialSpec {
+  count: number
+  goals: TrialGoal[]
+  /** Largest change per run: start position mm, start speed mm/s, friction as a share. */
+  position: number
+  speed: number
+  friction: number
+  seed: number
+}
+
+/** Small repeatable random numbers (mulberry32), -1..1. */
+function noise(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1
+  }
+}
+
+/** The same run many times with slightly different starts: how often every goal is reached. The first run is exactly as designed. */
+export async function repeatMotion(k: Kernel, doc: Doc, seconds: number, spec: TrialSpec): Promise<Record<string, unknown>> {
+  const plan = k.motion(doc)
+  const loose = plan.physics.map((p) => p.name)
+  if (plan.physics.some((p) => p.soft)) throw new Error('trials run rigid bodies only; this design has soft bodies: simulate it without trials')
+  if (!loose.length) throw new Error('trials need loose bodies (set_motion physics): nothing here can turn out differently')
+  const all = new Set(bodies(doc).map((f) => f.name).filter((n) => k.cache.has(n)))
+  for (const g of spec.goals) {
+    if (!loose.includes(g.body)) throw new Error(`goal: "${g.body}" is not a loose body; loose bodies are ${loose.join(', ')}`)
+    if (!g.touches && !g.in_box) throw new Error(`goal for ${g.body}: give touches (a body) or in_box`)
+    if (g.touches && g.touches !== 'floor' && !all.has(g.touches)) throw new Error(`goal: no body "${g.touches}"; bodies are ${[...all].join(', ')} (or "floor")`)
+  }
+  await initPhysics()
+  const meshes = k.meshes({ bodies: [...all] } as BuildResult)
+  const centers = new Map(meshes.map((m) => [m.name, meshCenter(m)]))
+  const r1 = (v: number) => Math.round(v * 10) / 10
+  const r2 = (v: number) => Math.round(v * 100) / 100
+  const rand = noise(spec.seed)
+  const dt = 1 / 60
+  const total = Math.max(1, Math.round(seconds / dt))
+  const started = performance.now()
+  const times: (number | undefined)[][] = []
+  const failures: Record<string, unknown>[] = []
+  for (let run = 0; run < spec.count && (run === 0 || performance.now() - started < 40_000); run++) {
+    const f = run ? 1 : 0
+    const nudge = new Map(plan.physics.map((p) => [p.name, [0, 1, 2].map(() => f * spec.position * rand()) as [number, number, number]]))
+    // Never into the surface it rests on.
+    for (const n of nudge.values()) n[2] = Math.abs(n[2])
+    const varied = {
+      ...plan,
+      physics: plan.physics.map((p) => ({ ...p, velocity: p.velocity.map((v) => v + f * spec.speed * rand()) as [number, number, number], friction: Math.max(0, p.friction * (1 + f * spec.friction * rand())) })),
+    }
+    const world = createWorld(meshes, varied, nudge)
+    const at: (number | undefined)[] = spec.goals.map(() => undefined)
+    let end: Record<string, number[]> = {}
+    try {
+      for (let i = 1; i <= total; i++) {
+        world.step(dt, plan.base + (plan.param ? plan.speed * i * dt : 0))
+        const poses = world.poses()
+        const touching = world.contacts()
+        const center = (n: string) => {
+          const p = poses.get(n)!
+          const c = rotate(p.q, centers.get(n)!)
+          return [0, 1, 2].map((d) => c[d] + p.t[d])
+        }
+        spec.goals.forEach((g, n) => {
+          if (at[n] !== undefined || (g.at_end && i !== total)) return
+          const c = center(g.body)
+          const inBox = !g.in_box || c.every((v, d) => v >= g.in_box![0][d] && v <= g.in_box![1][d])
+          if (inBox && (!g.touches || touching.get(g.body)?.includes(g.touches))) at[n] = i * dt
+        })
+        if (i === total || (at.every((t) => t !== undefined) && !spec.goals.some((g) => g.at_end))) {
+          end = Object.fromEntries(loose.map((n) => [n, center(n).map(r1)]))
+          break
+        }
+      }
+    } finally {
+      world.dispose()
+    }
+    times.push(at)
+    const missed = spec.goals.filter((_, n) => at[n] === undefined)
+    if (missed.length && failures.length < 6) failures.push({ run: run + 1, missed: missed.map((g) => `${g.body}${g.touches ? ` touches ${g.touches}` : ' in the box'}`), start_offset: Object.fromEntries([...nudge].map(([n, v]) => [n, v.map(r2)])), ended_at: end })
+  }
+  const passed = times.filter((t) => t.every((x) => x !== undefined)).length
+  return {
+    ok: passed === times.length,
+    passed,
+    runs: times.length,
+    goals: spec.goals.map((g, n) => {
+      const hit = times.map((t) => t[n]).filter((t): t is number => t !== undefined)
+      return { ...g, reached: hit.length, ...(hit.length ? { first_s: r2(Math.min(...hit)), last_s: r2(Math.max(...hit)) } : {}) }
+    }),
+    ...(failures.length ? { failures } : {}),
+    varied: { position_mm: spec.position, speed_mm_s: spec.speed, friction: spec.friction, seed: spec.seed },
+    ...(times.length < spec.count ? { stopped: `after ${times.length} of ${spec.count} runs (40 s of compute); fewer seconds or runs` } : {}),
+    note: 'Run 1 is exactly as designed. Simulated, not a proof that the real thing works every time.',
+    problems: plan.problems.length ? plan.problems : undefined,
+  }
+}
+
 export interface TrySpec {
   held?: boolean
   push?: { body: string; force: [number, number, number]; at?: [number, number, number]; from?: number; to?: number }[]

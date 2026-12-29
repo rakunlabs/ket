@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { Bot, Check, Lock, MessageSquare, Reply, Send, Unlock, User, X } from '@lucide/svelte'
+  import { Bot, Check, ExternalLink, Lock, MessageSquare, Reply, Send, Unlock, User, X } from '@lucide/svelte'
 
   import { api, type Note, type Presence } from '../lib/api'
-  import type { Session } from '../lib/session.svelte'
+  import { moduleColor, moduleOf } from '../engine/plan'
+  import { type Session, moduleOfBranch } from '../lib/session.svelte'
+  import { tabKey, tabs } from '../lib/tabs.svelte'
   import { toasts } from '../lib/toasts'
 
   let { session, projectID, canEdit, onclose }: { session: Session; projectID: string; canEdit: boolean; onclose: () => void } = $props()
@@ -22,6 +24,21 @@
   const members = $derived([...session.people, ...session.agents])
   const threads = $derived(session.notes.filter((n) => !n.reply_to))
   const replies = $derived(new Map(threads.map((t) => [t.id, session.notes.filter((n) => n.reply_to === t.id)])))
+
+  const modules = $derived.by(() => {
+    const plan = session.doc.plan
+    if (!plan) return []
+    return plan.modules.map((m) => ({
+      name: m.name,
+      title: m.title ?? m.name.replaceAll('_', ' '),
+      brief: m.brief,
+      owner: m.owner,
+      status: m.status ?? 'planned',
+      color: moduleColor(plan, m.name),
+      body: session.build?.bodies.find((b) => moduleOf(plan, b) === m.name),
+      branch: session.proposals.find((p) => moduleOfBranch(p.name) === m.name),
+    }))
+  })
 
   function ago(iso: string) {
     const s = Math.max(0, (now - new Date(iso).getTime()) / 1000)
@@ -102,7 +119,7 @@
           <div class="flex items-center gap-2">
             {#if m.kind === 'agent'}<Bot size={13} class="shrink-0 text-link" />{:else}<User size={13} class="shrink-0 text-ink-2" />{/if}
             <span class="min-w-0 flex-1 truncate text-xs font-medium">{who(m)}</span>
-            {#if m.branch}<span class="badge text-[10px]" title="Works on a proposal">proposal</span>{/if}
+            {#if m.branch}<span class="badge text-[10px]" title="Works on a branch of its own">{moduleOfBranch(session.proposals.find((p) => p.id === m.branch)?.name) ?? 'proposal'}</span>{/if}
             {#if m.kind === 'agent' && m.user}<span class="truncate text-[11px] text-ink-3">for {m.user.replace(/^user:/, '')}</span>{/if}
           </div>
           {#if m.status}<div class="ml-5 text-[11px] text-ink-2">{m.status}</div>{/if}
@@ -120,6 +137,22 @@
         <li class="px-1.5 py-1 text-xs text-ink-2">Only you.</li>
       {/each}
     </ul>
+
+    {#if modules.length}
+      <div class="panel-title flex">Modules <span class="num ml-auto">{modules.filter((m) => m.status === 'done').length} of {modules.length} done</span></div>
+      <ul class="px-1.5 pb-2">
+        {#each modules as m (m.name)}
+          <li class="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-hover" title={m.brief ?? ''}>
+            <span class={['size-2.5 shrink-0 rounded-sm border', m.status === 'building' && 'animate-pulse motion-reduce:animate-none']} style="border-color: {m.color}; background: {m.status === 'planned' ? 'transparent' : m.color}"></span>
+            <button class="min-w-0 flex-1 truncate text-left text-xs enabled:hover:underline" disabled={!m.body} onclick={() => (session.selected = m.body)}>{m.title}</button>
+            <span class="max-w-36 shrink-0 truncate text-[11px] text-ink-2">{m.status}{m.owner ? ` · ${m.owner}` : ''}</span>
+            {#if m.branch}
+              <button class="btn btn-ghost shrink-0 px-1" title="Watch it being built" aria-label={`Open module ${m.name}`} onclick={() => tabs.open(tabKey(projectID, m.branch!.id), m.branch!.name)}><ExternalLink size={12} /></button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
 
     {#if session.claims.length}
       <div class="panel-title">Claimed</div>

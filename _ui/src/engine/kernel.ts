@@ -41,7 +41,7 @@ import { runCheck } from './kernel/checks'
 import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
-import { type TrySpec, simulateMotion, sweepMotion, tryDesign } from './kernel/motion-run'
+import { type TrialSpec, type TrySpec, repeatMotion, simulateMotion, sweepMotion, tryDesign } from './kernel/motion-run'
 import { type Placed, placeBricks } from './bricks'
 import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
@@ -778,8 +778,8 @@ export class Kernel {
   }
 
   /** Headless physics: loose bodies' centers over time. */
-  simulate(doc: Doc, seconds: number, samples: number): Promise<Record<string, unknown>> {
-    return simulateMotion(this, doc, seconds, samples)
+  simulate(doc: Doc, seconds: number, samples: number, trials?: TrialSpec): Promise<Record<string, unknown>> {
+    return trials ? repeatMotion(this, doc, seconds, trials) : simulateMotion(this, doc, seconds, samples)
   }
 
   /** Interference sweep of the moving bodies over the driven parameter. */

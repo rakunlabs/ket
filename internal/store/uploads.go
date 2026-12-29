@@ -23,23 +23,12 @@ type Upload struct {
 
 const uploadColumns = `id, project_id, name, size, sha256, coalesce(created_by, ''), created_at, objects`
 
-// MaxProjectUploads caps the bytes of files one project keeps.
-const MaxProjectUploads = 1 << 30
-
 // SaveUpload stores a file for a project. The same content uploaded again
 // under the same name returns the earlier upload.
 func (s *Store) SaveUpload(ctx context.Context, projectID, name, sha string, data []byte, objects json.RawMessage, by string) (*Upload, error) {
 	if u, err := s.scanUpload(s.db.QueryRowContext(ctx,
 		`SELECT `+uploadColumns+` FROM uploads WHERE project_id = $1 AND name = $2 AND sha256 = $3 LIMIT 1`, projectID, name, sha)); err == nil {
 		return u, nil
-	}
-
-	var used int64
-	if err := s.db.QueryRowContext(ctx, `SELECT coalesce(sum(size), 0) FROM uploads WHERE project_id = $1`, projectID).Scan(&used); err != nil {
-		return nil, fmt.Errorf("upload space; %w", err)
-	}
-	if used+int64(len(data)) > MaxProjectUploads {
-		return nil, fmt.Errorf("the project's files would take %d MB, more than %d MB: delete unused uploads first; %w", (used+int64(len(data)))>>20, MaxProjectUploads>>20, ErrConflict)
 	}
 
 	var createdBy sql.NullString
