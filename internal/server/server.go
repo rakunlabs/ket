@@ -130,6 +130,7 @@ func (s *Server) build(ast *authstore.Store) (*ada.Server, error) {
 	// The offline viewer page of a design, for anyone with its link.
 	root.PUT(apiPrefix+"/projects/{id}/link", s.publishLink, g.with(permWrite)...)
 	root.GET("/share/{token}", s.sharedPage)
+	root.GET("/share/{token}/ar", s.arPage)
 
 	// /info is public: the version and the MCP address.
 	root.GET(apiPrefix+"/info", s.info)

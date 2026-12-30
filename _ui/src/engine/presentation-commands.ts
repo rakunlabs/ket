@@ -646,7 +646,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'A public link to the design: the same page as export_viewer, on this Ket server, open to anyone who has the link without an account (view, orbit, play the motion; no editing, no CAD files). publish makes the link, or updates the page behind the existing one; it shows the design as it is now and does not follow later changes. get reads it, stop ends it. It makes the design public: publish only when the user asked for a link.',
+    'A public link to the design: the same page as export_viewer, on this Ket server, open to anyone who has the link without an account (view, orbit, play the motion; no editing, no CAD files). ar_url shows it at real size in the camera of a phone (Android: Chrome over HTTPS; iPhone: Safari). publish makes the link, or updates the page behind the existing one; it shows the design as it is now and does not follow later changes. get reads it, stop ends it. It makes the design public: publish only when the user asked for a link.',
   args: z.object({ action: z.enum(['publish', 'get', 'stop']), title: z.string().max(80).optional(), motion_seconds: z.number().min(1).max(30).optional().describe('Seconds of Play on the page (default 6)') }),
   async run(ctx, a) {
     const link = ctx.services?.link
@@ -658,6 +658,6 @@ define({
     const l = a.action === 'get' ? await link.get() : await link.publish((await viewerPage(ctx, a)).blob, ctx.revision ?? 0)
     if (!l) return { link: null, note: 'The design has no public link.' }
     const behind = (ctx.revision ?? l.revision) - l.revision
-    return { url: l.url, shows_revision: l.revision, updated_at: l.updated_at, ...(behind ? { note: 'The design changed since; publish again to update the page.' } : {}) }
+    return { url: l.url, ar_url: `${l.url}/ar`, shows_revision: l.revision, updated_at: l.updated_at, ...(behind ? { note: 'The design changed since; publish again to update the page.' } : {}) }
   },
 })

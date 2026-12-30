@@ -5,6 +5,7 @@
   import { projectAccess } from '../lib/access.svelte'
   import { api, type Group, type GroupShare, type Member, type Project } from '../lib/api'
 
+  import { phoneLink, qrPath } from '../lib/phone-link'
   import type { Session } from '../lib/session.svelte'
 
   let { project, session }: { project: Project; session: Session } = $props()
@@ -19,10 +20,13 @@
   let role = $state<'viewer' | 'editor'>('editor')
   let error = $state('')
 
-  type Shared = { url?: string; note?: string; shows_revision?: number; updated_at?: string }
+  type Shared = { url?: string; ar_url?: string; note?: string; shows_revision?: number; updated_at?: string }
   let link = $state<Shared>()
   let linking = $state(false)
   let copied = $state(false)
+  let mcpURL = $state<string>()
+  const phone = $derived(link?.ar_url ? phoneLink(link.ar_url, mcpURL) : undefined)
+  const qr = $derived(phone?.url ? qrPath(phone.url) : undefined)
   async function linkAction(action: 'publish' | 'get' | 'stop') {
     error = ''
     copied = false
@@ -39,6 +43,7 @@
 
   async function load() {
     void linkAction('get')
+    void api.info().then((i) => (mcpURL = i.mcp_url), () => {})
     error = ''
     try {
       const r = await api.members(project.id)
@@ -126,6 +131,17 @@
           <div class="flex gap-1.5">
             <input class="input min-w-0 flex-1 font-mono text-xs" readonly value={link.url} aria-label="Public link" onfocus={(e) => e.currentTarget.select()} />
             <button class="btn shrink-0" onclick={() => navigator.clipboard.writeText(link!.url!).then(() => (copied = true), () => (error = 'The browser did not allow copying; select the link and copy it.'))}><Copy size={13} /> {copied ? 'Copied' : 'Copy'}</button>
+          </div>
+          <div class="flex items-center gap-3">
+            {#if qr}
+              <svg class="size-32 shrink-0 bg-white" viewBox="0 0 {qr.size} {qr.size}" shape-rendering="crispEdges" role="img" aria-label="QR code of the AR page"><path d={qr.d} fill="#000" /></svg>
+            {/if}
+            <div class="space-y-1 text-xs text-ink-2">
+              <p><span class="font-medium text-ink">See it in AR.</span> {qr ? 'Scan the code with a phone' : 'Open the AR page on a phone'} to see the design at real size through the camera. Android needs Chrome, iPhone Safari.</p>
+              {#if !qr}<p>There is no QR code because this address only works on this computer. Set the public URL in Settings, or open Ket with an address the phone can reach.</p>
+              {:else if !phone?.https}<p>Android phones only allow AR on an https address; this one is http.</p>{/if}
+              <a class="underline" href={link.ar_url} target="_blank" rel="noreferrer">AR page</a>
+            </div>
           </div>
         {/if}
         {#if access.canEdit}

@@ -67,7 +67,9 @@ export function viewerHtml(o: {
   @keyframes blink { 50% { opacity: 0; } }
   .ctl { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: rgba(255,255,255,.92); border: 1px solid #d9dbdf; font-size: 11px; }
   .ctl button { font: 600 11px system-ui, sans-serif; border: 1px solid #c9cbd0; background: #fff; padding: 2px 8px; cursor: pointer; }
-  .ctl:not(:has(button:not([hidden]), label:not([hidden]))) { display: none; }
+  .ctl a { font-weight: 600; color: inherit; padding: 2px 4px; white-space: nowrap; }
+  .ctl a[hidden] { display: none; }
+  .ctl:not(:has(button:not([hidden]), a:not([hidden]), label:not([hidden]))) { display: none; }
   #panel { position: absolute; top: 14px; right: 14px; width: 232px; max-height: calc(100% - 80px); overflow-y: auto; box-sizing: border-box; padding: 10px; background: rgba(255,255,255,.95); border: 1px solid #c9cbd0; font-size: 12px; }
   #panel[hidden] { display: none; }
   #panel b { display: block; margin-bottom: 6px; }
@@ -92,7 +94,7 @@ export function viewerHtml(o: {
 <h1>${esc(o.title)}</h1>
 <div id="chip" role="button" tabindex="0"></div>
 <div id="caption" role="status" aria-live="polite"></div>
-<div class="ctl"><button id="try" type="button" hidden>try it</button><button id="play" type="button" hidden>▶ play</button><label id="explode-ctl">explode <input id="explode" type="range" min="0" max="1" step="0.01" value="0"></label></div>
+<div class="ctl"><button id="try" type="button" hidden>try it</button><button id="play" type="button" hidden>▶ play</button><a id="ar" hidden>view in AR</a><label id="explode-ctl">explode <input id="explode" type="range" min="0" max="1" step="0.01" value="0"></label></div>
 <div id="panel" aria-label="Control panel" hidden></div>
 <div class="foot">drag to orbit · scroll to zoom · made with Ket</div>
 <script>window.KET_VIEWER = ${json(data)}</script>

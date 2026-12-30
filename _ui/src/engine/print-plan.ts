@@ -7,20 +7,45 @@ import { type V3, cross3, dot3, len3, norm3, round } from './vec3'
 
 export type Quat = [number, number, number, number]
 
-/** Usable build volumes (width, depth, height in mm) from the makers' data sheets. */
+/**
+ * Usable build volumes (width, depth, height in mm) from the makers' data sheets.
+ * Two-nozzle printers: what one nozzle reaches, and the smaller space both reach.
+ * Designs store these names: add new ones, do not rename.
+ */
 export const PRINTERS: Record<string, [number, number, number]> = {
   'Bambu A1 mini': [180, 180, 180],
   'Bambu A1': [256, 256, 256],
   'Bambu P1S / P1P': [256, 256, 256],
   'Bambu X1 Carbon': [256, 256, 256],
+  'Bambu A2L': [330, 320, 325],
+  'Bambu P2S': [256, 256, 256],
+  'Bambu P3C': [256, 256, 260],
+  'Bambu X2D': [256, 256, 260],
+  'Bambu X2D (both nozzles)': [235.5, 256, 256],
+  'Bambu H2S': [340, 320, 340],
+  'Bambu H2D': [325, 320, 325],
+  'Bambu H2D (both nozzles)': [300, 320, 320],
+  'Bambu H2C': [325, 320, 320],
+  'Bambu H2C (both nozzles)': [300, 320, 320],
+  'Bambu H3C': [330, 320, 325],
   'Prusa MINI+': [180, 180, 180],
   'Prusa MK4S': [250, 210, 220],
   'Prusa CORE One': [250, 220, 270],
+  'Prusa CORE One+': [250, 220, 270],
+  'Prusa CORE One L': [300, 300, 330],
   'Prusa XL': [360, 360, 360],
   'Creality Ender-3 V3 SE': [220, 220, 250],
   'Creality K1': [220, 220, 250],
   'Creality K1 Max': [300, 300, 300],
+  'Creality K2': [260, 260, 260],
+  'Creality K2 Pro': [300, 300, 300],
+  'Creality K2 Plus': [350, 350, 350],
   'Elegoo Neptune 4': [225, 225, 265],
+  'Elegoo Centauri Carbon': [256, 256, 256],
+  'Elegoo Centauri Carbon 2': [256, 256, 256],
+  'Anycubic Kobra S1': [250, 250, 250],
+  'Anycubic Kobra S1 Max': [350, 350, 350],
+  'Snapmaker U1': [270, 270, 270],
 }
 export const DEFAULT_PRINTER = 'Bambu A1'
 

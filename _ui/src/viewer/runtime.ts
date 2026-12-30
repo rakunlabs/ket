@@ -325,6 +325,13 @@ if (tryBtn && startRig && raw.rig) {
   tryBtn.addEventListener('click', () => void setTrying(!rigPage))
 }
 
+// ── AR: a page of its own next to a public link (this one is sandboxed, so it gets no camera) ──
+const arLink = document.getElementById('ar') as HTMLAnchorElement | null
+if (arLink && /\/share\/[^/]+$/.test(location.pathname) && (/Android|iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))) {
+  arLink.href = `${location.pathname}/ar`
+  arLink.hidden = false
+}
+
 // ── Tour: plays by itself, hands over on input, comes back after 25 s ───
 let touring = data.tour.length > 0
 let tourT = 0

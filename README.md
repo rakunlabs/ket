@@ -241,6 +241,10 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
   steps.
 - **Public link**: Share → Public link publishes the design as a page anyone
   can turn and play without an account (`share_link`).
+- **AR**: scan the QR code in Share → Public link with a phone to see the
+  design at its real size through the camera, with its motion. Android needs
+  Chrome, Google Play Services for AR and Ket on an https address; an iPhone
+  opens it in AR Quick Look.
 - **Who changed what**: the History tab shows the last change (who, when),
   the people and agents who changed the design with their number of
   changes (click one to see only theirs), and each change with its author

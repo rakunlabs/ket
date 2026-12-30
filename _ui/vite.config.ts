@@ -7,7 +7,7 @@ export default defineConfig({
   // Relative asset URLs so the same build works under any server base_path.
   base: './',
   // Built straight into the Go package that embeds it.
-  build: { outDir: '../internal/server/dist', emptyOutDir: true, target: 'es2022', chunkSizeWarningLimit: 4096 },
+  build: { outDir: '../internal/server/dist', emptyOutDir: true, target: 'es2022', chunkSizeWarningLimit: 4096, rolldownOptions: { input: ['index.html', 'ar.html'] } },
   worker: { format: 'es' },
   optimizeDeps: { exclude: ['replicad-opencascadejs'] },
   server: {

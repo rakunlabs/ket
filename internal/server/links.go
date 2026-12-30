@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"html"
 	"io"
+	"io/fs"
 	"net/http"
 	"strconv"
 
@@ -107,4 +109,42 @@ func (s *Server) sharedPage(c *ada.Context) error {
 	_, err = io.Copy(c.Response, zr)
 
 	return err
+}
+
+// arPolicy is for the AR page, which is Ket's own code: it reads the
+// published page as data and runs only scripts of this build.
+const arPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data: blob:; frame-ancestors 'none'"
+
+// arPage serves the AR view of a published page. It has this origin, unlike
+// the sandboxed page itself, because browsers grant the camera to an origin.
+func (s *Server) arPage(c *ada.Context) error {
+	page, err := arHTML(s.UI, s.cfg.Server.BasePath)
+	if err != nil {
+		return ada.NewHTTPError(http.StatusNotFound, "the UI is not built into this binary: run `make build-ui`")
+	}
+	h := c.Response.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", arPolicy)
+	h.Set("Permissions-Policy", "xr-spatial-tracking=(self)")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Robots-Tag", "noindex")
+	h.Set("Cache-Control", "no-cache")
+	_, err = c.Response.Write(page)
+
+	return err
+}
+
+// arHTML is the built AR page with its relative asset URLs resolved from the
+// server's base path instead of the link's.
+func arHTML(ui fs.FS, base string) ([]byte, error) {
+	if ui == nil {
+		return nil, fs.ErrNotExist
+	}
+	b, err := fs.ReadFile(ui, "ar.html")
+	if err != nil {
+		return nil, err
+	}
+
+	return bytes.Replace(b, []byte("<head>"), []byte(`<head><base href="`+html.EscapeString(base)+`/">`), 1), nil
 }

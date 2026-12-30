@@ -275,7 +275,10 @@ it changes, so every dimension can be an expression over parameters.
   (nothing passes through anything, captions readable, labels beside what
   they name), fix, look again. You cannot watch a video; read the sheet.
 - share_link publishes that same page at a public link anyone can open; only
-  when the user asks for a link.
+  when the user asks for a link. Its ar_url shows the design at real size
+  through a phone's camera (Android: Chrome over HTTPS; iPhone: Safari): to
+  see how big it is and how it looks in place, not to measure. The Share
+  dialog has its QR code.
 - record_video downloads the tour or the motion (WebM); export_viewer a
   single offline HTML page with the tour, callouts, traces, the motion
   (Play button) and explode slider for people without Ket.

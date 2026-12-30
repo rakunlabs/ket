@@ -78,6 +78,14 @@ describe('plan_print', () => {
     expect(out.parts[0]).toMatchObject({ item: 'top', bodies: ['shell', 'window'], size: [40, 40, 7] })
     expect(() => run(doc, 'set_printer', { printer: 'Nope 3000' })).toThrow(/use one of Bambu/)
   })
+
+  it('knows that two nozzles together reach less of the bed than one', async () => {
+    const doc = run(emptyDoc(), 'box', { name: 'bar', size: [240, 240, 5] })
+    const one = (await query(run(doc, 'set_printer', { printer: 'Bambu X2D' }), 'plan_print')).out
+    expect(one).toMatchObject({ ok: true, printer: 'Bambu X2D', bed: [256, 256, 260] })
+    const both = (await query(run(doc, 'set_printer', { printer: 'Bambu X2D (both nozzles)' }), 'plan_print')).out
+    expect(both).toMatchObject({ ok: false, bed: [235.5, 256, 256], too_big: [{ item: 'bar' }] })
+  })
 })
 
 describe('cut_list', () => {
