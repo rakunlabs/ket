@@ -17,6 +17,7 @@ import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions } from './kernel/game'
 import type { AssemblyOptions } from './kernel/assembly-check'
 import { type BuildResult, Kernel } from './kernel'
+import { BuildCache, BuildStore } from './build-store'
 import { meshTransfer } from './mesh-transfer'
 import { setGcs } from './sketch'
 import { setManifoldLib } from './mesh-body'
@@ -31,6 +32,11 @@ setSoftWeights(new URL(nedoWeights, import.meta.url))
 let kernel: Kernel | undefined
 let doc: Doc | undefined
 let last: BuildResult | undefined
+
+// Built geometry from earlier openings. The script's name carries a hash of
+// the code, so another version of Ket does not read this one's shapes; the
+// dev server has no such hash and always builds.
+const store = import.meta.env.DEV ? Promise.resolve(undefined) : BuildStore.open(self.location.pathname.split('/').pop()!)
 
 // A board state the page already holds is not sent again: it is the largest answer of a build on a routed
 // board, and most builds (a parameter, a body, an appearance) do not change it. Revisions are per worker.
@@ -139,6 +145,14 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         if (want.length) timing.imports = Math.round(performance.now() - t0)
         await k.prepareImports(doc)
         t0 = performance.now()
+        const kept = await store
+        if (kept) {
+          k.store ??= new BuildCache()
+          const want = k.storeKeys(doc)
+          if (want.shapes.length || want.meshes.length) await kept.load(k.store, want.shapes, want.meshes)
+          timing.stored = Math.round(performance.now() - t0)
+          t0 = performance.now()
+        }
         last = k.build(doc)
         timing.build = Math.round(performance.now() - t0)
         t0 = performance.now()
@@ -189,6 +203,10 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         result = k.between(req.a, req.b)
         break
       case 'checks':
+        if (doc && k.store) {
+          const pairs = k.storePairKeys(doc)
+          if (pairs.length) await (await store)?.load(k.store, [], [], pairs)
+        }
         result = doc ? k.checks(doc) : []
         break
       case 'solids':
@@ -268,6 +286,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
     }
     ;(self as unknown as Worker).postMessage({ id: req.id, ok: true, result }, transfer)
+    if (k.store) void store.then((s) => s?.save(k.store!))
   } catch (e) {
     ;(self as unknown as Worker).postMessage({ id: req.id, ok: false, error: e instanceof Error ? e.message : String(e) })
   }

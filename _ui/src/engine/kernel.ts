@@ -13,7 +13,7 @@ import * as R from 'replicad'
 import type { Edge, Face, Shape3D } from 'replicad'
 
 import { type Check, type Doc, type Feature, type Profile, type Plane, type Selector, type Sketch, type Expr, type Track, type Via, bodies, dependsOn, effectiveParameters, inputsOf, sketchesOf } from './doc'
-import { namesIn, num, resolveParameters } from './expr'
+import { num, resolveParameters } from './expr'
 import { explodeOffset } from './explode'
 import { boardStyle } from './pcb/artwork'
 import { boardDrills } from './pcb/drills'
@@ -48,6 +48,8 @@ import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
+import { type BuildCache, WORTH_MS, keepable } from './build-store'
+import { type ThreadSpec, threadSolid } from './kernel/thread-solid'
 import { linkKey, linkModel, listConnectors, mateInfos, matePoseOf, screwFrame, solveBuiltLinks } from './kernel/assembly'
 import type { Pose } from './mates'
 import type { DimensionContext } from './dimensions'
@@ -76,6 +78,13 @@ interface CacheEntry {
 }
 
 const GLB_FIX = 'a GLB made for rendering is often not one closed solid; in Blender join the parts and close them (Remesh modifier, voxel; or 3D-Print Toolbox → Make Manifold), then export it again'
+
+/**
+ * Features whose solid alone can be kept between openings. Not those that
+ * also leave facts for others while building (mates, hole axes, fasteners,
+ * standard parts); they are quick on top of a kept input.
+ */
+const STORED = new Set<Feature['type']>(['extrude', 'revolve', 'loft', 'sweep', 'boolean', 'fillet', 'chamfer', 'shell', 'pattern', 'mirror', 'text', 'thread', 'draft', 'snap_fit', 'insert_boss', 'shaft_feature', 'gear', 'cam', 'geneva', 'belt'])
 
 export class Kernel {
   /** @internal */
@@ -438,18 +447,7 @@ export class Kernel {
       let key: string
       let keyError: string | undefined
       try {
-        const sk = sketchesOf(f).map((n) => doc.sketches.find((x) => x.name === n))
-        // A gear's place depends on the gears it follows: key on its solved state.
-        const gs = f.type === 'gear' ? this.gears.get(f.name) : undefined
-        const gk = gs instanceof GearError ? gs.message : gs ? [gs.center, gs.frame, gs.rotation, gs.travel, gs.helix, gs.rp] : undefined
-        // A geneva wheel is built from its drive's fields.
-        const mk = f.type === 'geneva' && f.part === 'wheel' ? doc.features.find((x) => x.name === f.drive) : undefined
-        // A brick is built from its solved place (which follows what it is attached to).
-        const bp = f.type === 'brick' ? this.bricks.get(f.name) : undefined
-        const bk = bp instanceof Error ? bp.message : bp ? [bp.part?.part, bp.pose] : undefined
-        // A mate in a closed loop is built at its solved value.
-        const lk = 'mate' in f && f.mate ? linkKey(this, f.name) : undefined
-        key = JSON.stringify([f, this.usedParams(f), sk, gk, mk, bk, lk]) + '|' + inputs.filter((i) => f.type !== 'brick').map((i) => keys.get(i)).join('|')
+        key = this.featureKey(doc, f, inputs, keys)
       } catch (e) {
         // A key that never matches: this feature and everything after it
         // rebuild every time. Say why, so it does not go unnoticed.
@@ -469,6 +467,13 @@ export class Kernel {
       let shape: Body | undefined
       let status: FeatureStatus
       const t0 = Date.now()
+      const kept = STORED.has(f.type) ? this.fromStore(key) : undefined
+      if (kept) {
+        this.cache.set(f.name, { key, ...kept })
+        keys.set(f.name, key)
+        result.features.push(kept.status)
+        continue
+      }
       try {
         const warnings: string[] = []
         if (keyError) warnings.push(keyError)
@@ -480,6 +485,7 @@ export class Kernel {
         const ms = Date.now() - t0
         // Slow features are worth knowing about (fillets on big bodies, imports).
         if (ms >= 300) status.ms = ms
+        if (this.store && ms >= WORTH_MS && STORED.has(f.type) && !isMesh(shape) && keepable(key)) this.store.newShapes.set(key, { brep: shape.serialize(), status })
       } catch (e) {
         status = { name: f.name, type: f.type, ok: false, error: `${f.name} (${f.type}): ${kernelMessage(e)}${this.hint(f, e)}` }
       }
@@ -697,18 +703,75 @@ export class Kernel {
 
   /** Cache primitives against their actual resolved dimensions; keep the
    * conservative full key for features with indirect dependencies. */
-  private usedParams(f: Feature): Record<string, number> {
-    if (f.type !== 'box' && f.type !== 'cylinder' && f.type !== 'sphere') return Object.fromEntries(this.params)
-    const expressions: unknown[] = [f.translate, f.rotate]
-    if (f.type === 'box') expressions.push(f.size)
-    else if (f.type === 'cylinder') expressions.push(f.r, f.h)
-    else expressions.push(f.r)
+  private featureKey(doc: Doc, f: Feature, inputs: string[], keys: Map<string, string>): string {
+    const sk = sketchesOf(f).map((n) => doc.sketches.find((x) => x.name === n))
+    // A gear's place depends on the gears it follows: key on its solved state.
+    const gs = f.type === 'gear' ? this.gears.get(f.name) : undefined
+    const gk = gs instanceof GearError ? gs.message : gs ? [gs.center, gs.frame, gs.rotation, gs.travel, gs.helix, gs.rp] : undefined
+    // A geneva wheel is built from its drive's fields.
+    const mk = f.type === 'geneva' && f.part === 'wheel' ? doc.features.find((x) => x.name === f.drive) : undefined
+    // A brick is built from its solved place (which follows what it is attached to).
+    const bp = f.type === 'brick' ? this.bricks.get(f.name) : undefined
+    const bk = bp instanceof Error ? bp.message : bp ? [bp.part?.part, bp.pose] : undefined
+    // A mate in a closed loop is built at its solved value.
+    const lk = 'mate' in f && f.mate ? linkKey(this, f.name) : undefined
+    return JSON.stringify([f, this.usedParams(f, sk), sk, gk, mk, bk, lk]) + '|' + inputs.filter(() => f.type !== 'brick').map((i) => keys.get(i)).join('|')
+  }
+
+  /** Geometry kept from earlier openings; set by the worker, filled before each build. */
+  store: BuildCache | undefined
+
+  /** Keys of the shapes and display meshes a build of doc will ask the store for (none that are here already). */
+  storeKeys(doc: Doc): { shapes: string[]; meshes: string[] } {
+    const shapes: string[] = []
+    const keys = new Map<string, string>()
+    try {
+      this.params = resolveParameters(effectiveParameters(doc))
+      this.gears = doc.features.some((f) => f.type === 'gear') ? gearStates(doc, this.params) : new Map()
+      this.mechanisms = mechanismStates(doc, this.params)
+      for (const f of doc.features) {
+        const inputs = dependsOn(f, doc)
+        if (keys.has(f.name) || f.type === 'brick' || f.type === 'brick_interface' || inputs.some((i) => !keys.has(i))) continue
+        const key = this.featureKey(doc, f, inputs, keys)
+        keys.set(f.name, key)
+        if (STORED.has(f.type) && keepable(key) && this.cache.get(f.name)?.key !== key && !this.store?.shapes.has(key)) shapes.push(key)
+      }
+    } catch {
+      // The build says what is wrong.
+    }
+    const meshes = bodies(doc).flatMap((f) => {
+      const key = keys.get(f.name)
+      const m = `${key}#${f.name}#`
+      return key && keepable(key) && !this.meshCache.has(m) && !this.store?.meshes.has(m) ? [m] : []
+    })
+    return { shapes, meshes }
+  }
+
+  private fromStore(key: string): { shape: Shape3D; status: FeatureStatus } | undefined {
+    const row = this.store?.shapes.get(key)
+    if (!row) return undefined
+    this.store!.shapes.delete(key)
+    try {
+      const { ms: _ms, ...status } = row.status
+      return { shape: R.deserializeShape(row.brep) as Shape3D, status }
+    } catch {
+      return undefined
+    }
+  }
+
+  private usedParams(f: Feature, sketches: unknown): Record<string, number> {
+    // Their shape also follows other features' expressions, which the key does not hold.
+    if (f.type === 'gear' || f.type === 'cam' || f.type === 'geneva' || f.type === 'belt' || f.type === 'brick' || f.type === 'brick_interface') return Object.fromEntries(this.params)
+    // Any word in the definition may be a parameter; one too many only rebuilds more.
     const names = new Set<string>()
     const collect = (value: unknown): void => {
-      if (Array.isArray(value)) value.forEach(collect)
-      else if (typeof value === 'string') for (const name of namesIn(value)) names.add(name)
+      if (typeof value === 'string') {
+        // Longer text is a drawing or a file, never an expression.
+        if (value.length < 10_000) for (const [name] of value.matchAll(/[A-Za-z_]\w*/g)) if (this.params.has(name)) names.add(name)
+      } else if (value && typeof value === 'object') Object.values(value).forEach(collect)
     }
-    expressions.forEach(collect)
+    collect(f)
+    collect(sketches)
     return Object.fromEntries([...names].sort().map((name) => [name, this.params.get(name)])) as Record<string, number>
   }
 
@@ -716,6 +779,24 @@ export class Kernel {
   gears = new Map<string, GearState | GearError>()
   /** Gear solids in their own frame, by shape key: turning a train only re-places them. */
   private gearLocal = new Map<string, Shape3D>()
+
+  /** Threads in their own frame by size, newest last: the same thread elsewhere, or turned, is only placed again. */
+  private threads = new Map<string, Shape3D>()
+
+  /** @internal */
+  threadLocal(s: ThreadSpec): Shape3D {
+    const key = JSON.stringify(s)
+    const have = this.threads.get(key)
+    const solid = have ?? threadSolid(s)
+    this.threads.delete(key)
+    this.threads.set(key, solid)
+    for (const [k, old] of this.threads) {
+      if (this.threads.size <= 24) break
+      this.threads.delete(k)
+      old.delete()
+    }
+    return solid.clone() as Shape3D
+  }
 
   /** Gear facts of the last build, for get_gears. */
   gearReport(): Record<string, unknown>[] {
@@ -1267,7 +1348,14 @@ export class Kernel {
         m = { name, key, vertices: d.vertices, normals: d.normals, triangles: d.triangles, edges: d.edges, edgeGroups: new Uint32Array(0), faceGroups: new Uint32Array([0, d.triangles.length / 3]), ...(d.colors ? { colors: d.colors } : {}) }
         this.meshCache.set(key, m)
       }
+      const stored = m ? undefined : this.store?.meshes.get(key)
+      if (stored) {
+        this.store!.meshes.delete(key)
+        m = { name, key, ...stored }
+        this.meshCache.set(key, m)
+      }
       if (!m) {
+        const t0 = Date.now()
         const shape = c.shape as Shape3D
         // Vendor models (imports, part models) carry tiny fillets and text:
         // a looser tolerance keeps them light (a few thousand triangles, not
@@ -1298,6 +1386,10 @@ export class Kernel {
           faceGroups: groups,
         }
         this.meshCache.set(key, m)
+        if (this.store && Date.now() - t0 >= WORTH_MS && keepable(key)) {
+          const { vertices, normals, triangles, edges, edgeGroups, faceGroups } = m
+          this.store.newMeshes.set(key, { vertices, normals, triangles, edges, edgeGroups, faceGroups })
+        }
       }
       const f = this.doc?.features.find((x) => x.name === name)
       const brickColor = f?.type === 'brick' ? (codeColor(f.ldraw_color)?.hex ?? '#969696') : undefined
@@ -1437,6 +1529,25 @@ export class Kernel {
   /** Results of pairwise body checks by the bodies' build keys: unchanged pairs are not intersected again. */
   private pairCache = new Map<string, number>()
 
+  private pairKey(kind: 'overlap' | 'distance', a: string, b: string, min = 0): string | undefined {
+    const ca = this.cache.get(a)
+    const cb = this.cache.get(b)
+    return ca && cb && `${kind}|${a}|${ca.key}|${b}|${cb.key}|${min}`
+  }
+
+  /** Keys of the body pairs the checks of doc will measure, to read from the store first. */
+  storePairKeys(doc: Doc): string[] {
+    return doc.checks.flatMap((c) => {
+      if (c.kind !== 'min_distance' && c.kind !== 'no_overlap') return []
+      try {
+        const key = c.kind === 'no_overlap' ? this.pairKey('overlap', c.a, c.b) : this.pairKey('distance', c.a, c.b, num(c.min, this.params, 'min'))
+        return key && keepable(key) && !this.pairCache.has(key) && !this.store?.pairs.has(key) ? [key] : []
+      } catch {
+        return []
+      }
+    })
+  }
+
   /** Cached pairwise measure (overlap volume or distance); boxes that are apart skip OpenCascade. */
   /** @internal */
   pair(kind: 'overlap' | 'distance', a: string, b: string, compute: () => number, min = 0): number {
@@ -1444,8 +1555,8 @@ export class Kernel {
     const cb = this.cache.get(b)
     if (!ca || !cb) return compute()
     // Board bodies share one build key: the names make the pair unique.
-    const key = `${kind}|${a}|${ca.key}|${b}|${cb.key}|${min}`
-    const hit = this.pairCache.get(key)
+    const key = this.pairKey(kind, a, b, min)!
+    const hit = this.pairCache.get(key) ?? this.store?.pairs.get(key)
     if (hit !== undefined) return hit
     let v: number | undefined
     const ba = ca.status.bbox
@@ -1457,7 +1568,11 @@ export class Kernel {
       // A distance check only needs the exact value when the boxes are closer than the limit.
       if (kind === 'distance' && gap > min + 1e-3) v = gap
     }
-    if (v === undefined) v = compute()
+    if (v === undefined) {
+      v = compute()
+      // However quick it was: the same pair takes seconds on shapes that were not meshed yet, as after opening from the store.
+      if (this.store && keepable(key)) this.store.newPairs.set(key, v)
+    }
     if (this.pairCache.size > 4000) this.pairCache.clear()
     this.pairCache.set(key, v)
     return v

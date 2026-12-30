@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { BUILD_DB } from '../engine/build-store'
   import { Copy, Info, KeyRound, LogOut, Settings, Trash2, UserCog, X } from '@lucide/svelte'
 
   import { account } from '../lib/account.svelte'
@@ -85,6 +86,8 @@
 
   async function logout() {
     await api.logout()
+    // Shapes of this account's designs do not stay on a shared computer.
+    indexedDB.deleteDatabase(BUILD_DB)
     location.reload()
   }
 
