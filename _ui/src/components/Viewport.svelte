@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
 
-  import { Box, CircuitBoard, RulerDimensionLine, Pencil, PencilRuler, PenTool, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, MessageSquarePlus, Eye, Focus, Hand, LoaderCircle, Move3d, Pause, Play, RotateCcw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
+  import { Box, CircuitBoard, RulerDimensionLine, Pencil, PencilRuler, PenTool, ChartLine, Clapperboard, Crosshair, Spline, MessageSquareText, MessageSquarePlus, Eye, Focus, Hand, LoaderCircle, Move3d, Pause, Play, RotateCcw, RotateCw, Ruler, Scan, Slice, Sparkles, Square, X } from '@lucide/svelte'
 
   import { projectAccess } from '../lib/access.svelte'
   import { boardModels } from '../lib/models'
@@ -10,15 +10,18 @@
   import { Tour } from '../lib/tour.svelte'
   // The offline viewer's script, bundled by Vite into one file with three.js (export_viewer inlines it).
   import viewerRuntimeUrl from '../viewer/runtime.ts?worker&url'
+  import viewerRigUrl from '../viewer/runtime-rig.ts?worker&url'
   import { calloutText } from '../engine/presentation'
   import { resolveTraces } from '../engine/traces'
   import { type ChartData, sampleCharts } from '../engine/charts'
   import { effectiveParameters } from '../engine/doc'
   import ChartPanel from './ChartPanel.svelte'
+  import ControlPanel from './ControlPanel.svelte'
   import DrawTool from './DrawTool.svelte'
   import { type DrawnModule, planDrawing } from '../engine/plan'
   import type { MotionPlan } from '../engine/motion'
   import { num } from '../engine/expr'
+  import { onLine } from '../engine/vec3'
   import { theme } from '../lib/theme.svelte'
   import { type Pick, type Shading, type SnapKind, Scene3D } from '../lib/scene'
   import type { Session } from '../lib/session.svelte'
@@ -185,7 +188,7 @@
   // ── Try: pull and push the design with the mouse (physics; the document never changes) ──
   const trial = new Trial((p) => scene?.setPoses(p))
   onDestroy(() => trial.stop())
-  async function startTrial() {
+  async function startTrial(held?: boolean) {
     drawing = false
     if (session.printView) session.printView = undefined
     if (session.stepView) session.stepView = undefined
@@ -197,7 +200,7 @@
     dimEdit = undefined
     player.reset()
     try {
-      await trial.start(session.doc, session.meshes, (await session.run('get_motion', {})) as MotionPlan)
+      await trial.start(session.doc, session.meshes, (await session.run('get_motion', {})) as MotionPlan, held)
     } catch (e) {
       toasts.show((e as Error).message, 'error')
     }
@@ -207,17 +210,22 @@
     untrack(() => trial.stop())
   })
   let pullAt: [number, number, number] | undefined
+  let turnAt: { axis: [number, number, number]; origin: [number, number, number]; x: number; y: number } | undefined
   function pull(e: PointerEvent) {
     const hit = e.button === 0 ? scene?.pick(e.clientX, e.clientY) : undefined
-    if (!hit || !trial.grab(hit.name, hit.point)) return false
-    pullAt = hit.point
+    if (!hit) return false
+    const joint = trial.turn || trial.isScrew(hit.name) ? trial.grip(hit.name) : undefined
+    if (joint) turnAt = { axis: joint.axis, origin: onLine(hit.point, joint.origin, joint.axis), x: e.clientX, y: e.clientY }
+    else if (trial.grab(hit.name, hit.point)) pullAt = hit.point
+    else return false
     scene?.setOrbit(false)
     canvas.setPointerCapture(e.pointerId)
     return true
   }
   function letGo() {
-    if (!pullAt) return
+    if (!pullAt && !turnAt) return
     pullAt = undefined
+    turnAt = undefined
     trial.release()
     scene?.setOrbit(!marking && !drawing)
   }
@@ -826,6 +834,8 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    // Space presses the panel's focused button, it does not start Play.
+    if (e.key === ' ' && (e.target as HTMLElement).closest('[data-control-panel]')) return
     if (!active || !session.visible || (e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return
     if (tour.playing) {
       stopTour()
@@ -887,8 +897,8 @@
     session.scene3d = {
       renderSheet: (tiles, cols) => scene!.renderSheet(tiles, cols),
       recordVideo: (o) => scene!.recordVideo(o),
-      viewerScene: async () => {
-        const res = await fetch(viewerRuntimeUrl)
+      viewerScene: async (o) => {
+        const res = await fetch(o?.rig ? viewerRigUrl : viewerRuntimeUrl)
         if (!res.ok) throw new Error(`the viewer script did not load (${res.status}); reload the page and try again`)
         return { bodies: scene!.viewerBodies(), runtime: await res.text() }
       },
@@ -1008,7 +1018,11 @@
   function onMove(e: PointerEvent) {
     if (drawing) return drawTool?.move(e)
     if (trial.on) {
-      if (pullAt) trial.drag(scene!.dragPoint(e.clientX, e.clientY, pullAt))
+      if (turnAt) {
+        const to = { x: e.clientX, y: e.clientY }
+        trial.twist(scene!.turnBetween(turnAt, to, turnAt.origin, turnAt.axis))
+        turnAt = { ...turnAt, ...to }
+      } else if (pullAt) trial.drag(scene!.dragPoint(e.clientX, e.clientY, pullAt))
       return
     }
     if (marking) {
@@ -1072,7 +1086,7 @@
 <div bind:this={host} class="absolute inset-0">
   <canvas
     bind:this={canvas}
-    class={['block size-full', (marking || drawing) && 'cursor-crosshair', trial.on && (trial.pulling ? 'cursor-grabbing' : 'cursor-grab')]}
+    class={['block size-full', (marking || drawing) && 'cursor-crosshair', trial.on && (trial.pulling || trial.turning ? 'cursor-grabbing' : 'cursor-grab')]}
     onpointercancel={letGo}
     onpointerdown={onPointerDown}
     onwheel={stopTour}
@@ -1252,11 +1266,15 @@
 
   {#if !empty && !session.printView}
     <div class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 border border-line-strong bg-surface/95 px-1.5 py-1 text-xs shadow-[var(--shadow-pop)]">
-      <button class={['btn btn-ghost px-1.5', trial.on && 'on']} aria-pressed={trial.on} onclick={() => (trial.on ? trial.stop() : startTrial())} title="Try it: pull and push the parts with the mouse; the design does not change"><Hand size={14} /><span class="text-[11px] whitespace-nowrap">Try it</span></button>
+      <button class={['btn btn-ghost px-1.5', trial.on && 'on']} aria-pressed={trial.on} onclick={() => (trial.on ? trial.stop() : startTrial())} title="Try it: pull and turn the parts with the mouse, run the motors from the control panel; the design does not change"><Hand size={14} /><span class="text-[11px] whitespace-nowrap">Try it</span></button>
       {#if trial.on}
-        <span class="px-1 text-[11px] whitespace-nowrap text-ink-2">{trial.pulling ? `pulling ${trial.pulling}` : 'drag a part to pull it'}</span>
-        <label class="flex items-center gap-1 text-[11px] whitespace-nowrap" title="Hold the still parts in place, as when screwed to a wall"><input type="checkbox" checked={trial.held} onchange={(e) => { trial.held = e.currentTarget.checked; void startTrial() }} /> held in place</label>
-        <button class="btn btn-ghost px-1.5" onclick={startTrial} title="Put everything back and start again" aria-label="Start again"><RotateCcw size={13} /></button>
+        <span class="px-1 text-[11px] whitespace-nowrap text-ink-2">{trial.turning ? `turning ${trial.turning}` : trial.pulling ? `pulling ${trial.pulling}` : trial.turn ? 'drag around an axis to turn it' : 'drag a part to pull it'}</span>
+        <button class={['btn btn-ghost px-1.5', trial.turn && 'on']} aria-pressed={trial.turn} onclick={() => (trial.turn = !trial.turn)} title="Turn: drag around the axis of a gear, a knob or a hinge to turn it (screws always turn)"><RotateCw size={13} /><span class="text-[11px]">Turn</span></button>
+        {#if trial.turn || trial.screws.length}
+          <label class="flex items-center gap-1 text-[11px] whitespace-nowrap" title="The most torque your hand or screwdriver has"><input type="number" class="input w-14 px-1 py-0 font-mono text-[11px]" min="0.01" max="100" step="0.1" bind:value={() => trial.torque, (v) => (trial.torque = Math.max(0.01, v || 0.01))} aria-label="Hand torque" /> N·m</label>
+        {/if}
+        <label class="flex items-center gap-1 text-[11px] whitespace-nowrap" title="Hold the still parts in place, as when screwed to a wall"><input type="checkbox" checked={trial.held} onchange={(e) => void startTrial(e.currentTarget.checked)} /> held in place</label>
+        <button class="btn btn-ghost px-1.5" onclick={() => startTrial(trial.held)} title="Put everything back and start again" aria-label="Start again"><RotateCcw size={13} /></button>
         {#if trial.note}<span class="max-w-56 truncate text-[11px] text-ink-3" title={trial.note}>{trial.note}</span>{/if}
       {/if}
       {#if player.playing}
@@ -1279,6 +1297,8 @@
       {#if player.error}<span class="max-w-72 truncate text-[11px] text-warn" title={player.error}>{player.error}</span>{/if}
     </div>
   {/if}
+
+  {#if trial.on && trial.rig && (trial.rig.controls.length || trial.rig.sensors.length || trial.rig.actuators.length || trial.rig.screws.length)}<ControlPanel {trial} />{/if}
 
   {#each planTags as t (t.name)}
     <div class="pointer-events-none absolute -translate-x-1/2 -translate-y-full border bg-surface/90 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-ink" style="left: {t.x}px; top: {t.y - 6}px; border-color: {t.color}">

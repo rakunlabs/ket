@@ -1277,6 +1277,24 @@ export class Scene3D {
     return p ? [p.x, p.y, p.z] : at
   }
 
+  /** Signed turn (degrees) of the pointer about a line in space from one place on the screen to another, right-handed about axis. */
+  turnBetween(a: { x: number; y: number }, b: { x: number; y: number }, origin: V3, axis: V3): number {
+    const r = this.canvas.getBoundingClientRect()
+    const c = this.toScreen(origin)
+    const view = new THREE.Vector3(...origin).sub(this.camera.position).normalize()
+    const n = new THREE.Vector3(...axis)
+    const toward = -n.dot(view)
+    if (Math.abs(toward) > 0.3) {
+      const at = (p: { x: number; y: number }) => Math.atan2(-(p.y - r.top - c.y), p.x - r.left - c.x)
+      const d = at(b) - at(a)
+      return (Math.sign(toward) * Math.atan2(Math.sin(d), Math.cos(d)) * 180) / Math.PI
+    }
+    // Seen from the side: moving across the axis rolls it, like a thumb on a wheel.
+    const near = this.toScreen([origin[0] + axis[0], origin[1] + axis[1], origin[2] + axis[2]])
+    const l = Math.hypot(near.x - c.x, near.y - c.y) || 1
+    return ((b.x - a.x) * -(near.y - c.y) + (b.y - a.y) * (near.x - c.x)) / l
+  }
+
   /** Off while the pointer draws on the view instead of turning it. */
   setOrbit(on: boolean) {
     this.controls.enabled = on
@@ -1578,6 +1596,7 @@ export class Scene3D {
         roughness: m.material?.roughness ?? 0.55,
         vertices: m.vertices,
         triangles: m.triangles,
+        faceGroups: m.faceGroups,
         ...(m.explode ? { explode: m.explode as [number, number, number] } : {}),
       }))
   }

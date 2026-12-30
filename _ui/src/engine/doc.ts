@@ -661,6 +661,8 @@ export interface Doc {
   decals?: Decal[]
   /** How the model moves: a driven parameter, joints, and bodies that fall and collide. */
   motion?: Motion
+  /** How the design is operated in Try it: motors, screws turned by hand, sensors and a control panel. */
+  rig?: Rig
   /** Legged robot: the gait set_gait wrote into the joint mates (robot-commands.ts). */
   robot?: { gait?: import('./robot-commands').GaitDoc }
   /** Exploded view (display only): bodies moved apart to show the assembly. */
@@ -966,6 +968,96 @@ export interface Motion {
   drive?: { param: string; speed: number; mode?: 'forever' | 'loop' | 'bounce'; range?: [number, number] }
   joints?: Joint[]
   physics?: { bodies: PhysicsBody[]; gravity?: number; floor?: boolean }
+}
+
+// ── Rig ────────────────────────────────────────────────────────────────
+// What makes the design run in Try it (try-world.ts, rig-run.ts). Commands
+// are expressions over control, sensor and parameter names.
+
+export interface Actuator {
+  name: string
+  /** The body whose joint it drives (a gear, a mated link, a slide, a screw). */
+  body: string
+  /** speed: rpm or mm/s; position: degrees or mm; force: N·m or N. */
+  mode: 'speed' | 'position' | 'force'
+  command: string
+  /** On while this is not 0 (default on). */
+  power?: string
+  /** Brake 0..1 of the holding torque. */
+  brake?: string
+  /** A servo or actuator of the library whose datasheet gives torque and speed. */
+  part?: string
+  /** Stall torque N·m (slides: force N) and no-load speed rpm (mm/s). */
+  torque?: number
+  speed?: number
+  /** Does not turn back without power (worm or lead screw drive). */
+  self_locking?: boolean
+}
+
+export interface Sensor {
+  name: string
+  kind: 'angle' | 'speed' | 'position' | 'torque' | 'clamp' | 'coordinate' | 'distance' | 'touch' | 'tilt' | 'expr'
+  body?: string
+  to?: string
+  actuator?: string
+  axis?: 'X' | 'Y' | 'Z'
+  at?: [number, number, number]
+  to_at?: [number, number, number]
+  expr?: string
+  label?: string
+  unit?: string
+  /** Not in the panel (a limit switch only the logic reads). */
+  hidden?: boolean
+}
+
+export interface Control {
+  name: string
+  kind: 'switch' | 'button' | 'slider' | 'choice' | 'joystick'
+  label?: string
+  min?: number
+  max?: number
+  step?: number
+  default?: number
+  unit?: string
+  /** Sliders and joysticks: jumps back to the default when let go. */
+  spring?: boolean
+  options?: { label: string; value: number }[]
+}
+
+export interface RigScrew {
+  body: string
+  /** The part with the thread (default: the still parts). */
+  into?: string
+  size?: string
+  d?: number
+  pitch?: number
+  head_d?: number
+  /** Direction it moves when tightened, and a point on its axis; std_part screws know theirs. */
+  axis?: [number, number, number]
+  origin?: [number, number, number]
+  left_hand?: boolean
+  /** Travel from where it is built to where the head touches, mm (default 0: built seated). */
+  to_seat?: number
+  /** How far it is backed out when Try it starts, mm. */
+  start_out?: number
+  /** Thread in the material when seated, mm. */
+  engagement?: number
+  /** Length of the parts it clamps, mm, and their Young's modulus, MPa. */
+  grip?: number
+  clamped_E?: number
+  friction?: number
+  /** Torque to turn it before it touches (lock nut, plastic thread), N·m. */
+  running_torque?: number
+}
+
+export interface Rig {
+  title?: string
+  /** The still parts are fixed (a machine on a bench); false: it stands free (a vehicle). */
+  held?: boolean
+  actuators?: Actuator[]
+  sensors?: Sensor[]
+  controls?: Control[]
+  screws?: RigScrew[]
 }
 
 /** Fonts for text features (outlines become geometry). */

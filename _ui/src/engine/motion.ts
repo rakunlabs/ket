@@ -13,6 +13,7 @@ import { type GearState, GearError, gearStates } from './gears'
 import { type LinkModel, linkMotion } from './linkage'
 import { type MateInfo, type MateKind, JOINT_DOF, jointLimits, limitProblems } from './mates'
 import { beltStates, camStates, genevaAngle, genevaStates } from './mechanisms'
+import type { RigPlan } from './rig'
 import { type SoftPlan, softPlan } from './soft'
 import { dot3 as dot, sub3 as sub } from './vec3'
 
@@ -92,6 +93,8 @@ export interface MotionPlan {
   joint_range?: [number, number]
   /** Closed loops (solve / close mates): the model solve_linkage samples. */
   links?: LinkModel
+  /** Motors, screws, sensors and controls for Try it. */
+  rig?: RigPlan
   problems: string[]
 }
 

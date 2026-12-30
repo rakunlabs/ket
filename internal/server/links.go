@@ -19,8 +19,9 @@ const maxPage = 200 << 20
 
 // sharePolicy isolates a published page: it was made in a browser, so it is
 // not trusted with this origin. The sandbox gives it an origin of its own
-// (no session, no API) and it may not load or send anything.
-const sharePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:"
+// (no session, no API) and it may not load or send anything. WebAssembly is
+// the physics engine of pages with a control panel, inlined like the rest.
+const sharePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:"
 
 // publishLink stores the viewer page sent as the body and answers its link.
 func (s *Server) publishLink(c *ada.Context) error {

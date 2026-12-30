@@ -217,6 +217,7 @@ export function insertBlock(doc: Doc, block: Doc, prefix: string, offset: [numbe
   }
   const skipped = [
     block.motion && 'motion',
+    block.rig && 'motors and controls',
     block.configurations?.length && 'configurations',
     block.explode && 'explode',
     block.presentation && 'presentation',

@@ -272,6 +272,14 @@ export function stdPoseOf(k: Kernel, name: string, depth = 0): { pose: Pose; spe
   return { pose: compose(move, inner.pose), spec: inner.spec, mated: inner.mated }
 }
 
+/** Where a library screw or bolt sits: the way it goes in, a point on its axis and its thread. */
+export function screwFrame(k: Kernel, name: string): { axis: V3; origin: V3; d: number; pitch: number; head_d: number } | undefined {
+  const std = stdPoseOf(k, name)
+  if (!std || (std.spec.kind !== 'screw' && std.spec.kind !== 'bolt')) return undefined
+  const { d, pitch, dk, s } = std.spec.dims
+  return { axis: r6v(rotate(std.pose.r, [0, 0, -1])), origin: r6v(applyPose(std.pose, [0, 0, 0])), d, pitch, head_d: dk ?? s }
+}
+
 const ROBOT_KINDS = ['servo', 'servo_horn', 'servo_bracket', 'actuator']
 
 function namedConnectors(spec: StdSpec, pose: Pose, carryX = false): (ConnectorFrame & { name: string; note: string })[] {

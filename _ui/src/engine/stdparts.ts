@@ -491,6 +491,9 @@ export function stdSpec(kind: StdPartKind, size: string, length?: number): StdSp
   }
 }
 
+/** Thread diameter and coarse pitch by metric size. */
+export const METRIC_SIZES: Record<string, { d: number; pitch: number }> = METRIC
+
 /** Every catalogue entry of a kind (rods, extrusions, screws, bolts with a sample length of the caller's choice). */
 export function stdCatalog(kind?: StdPartKind, length = 20): StdSpec[] {
   const kinds = kind ? [kind] : STD_KINDS

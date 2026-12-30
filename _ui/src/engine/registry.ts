@@ -17,7 +17,7 @@ import type { RouteQuality } from './pcb/route-metrics'
 import type { Connector } from './ldraw'
 import type { ReplayFailure } from './operations'
 import type { SolvedSketch } from './sketch'
-import type { TrialSpec, TrySpec } from './kernel/motion-run'
+import type { RigSpec, TrialSpec, TrySpec } from './kernel/motion-run'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions, GameExportResult } from './kernel/game'
@@ -70,6 +70,8 @@ export interface KernelAPI {
   simulate(seconds: number, samples: number, trials?: TrialSpec): Promise<Record<string, unknown>>
   /** Pushes and pulls the design as a physical object (try_it). */
   tryIt(spec: TrySpec): Promise<Record<string, unknown>>
+  /** Operates the control panel headless (run_controls). */
+  runRig(spec: RigSpec): Promise<Record<string, unknown>>
   /** Bodies as a GLB scene for game engines: budgeted meshes, LODs, colliders, textures, animation. */
   game(opts: GameExportOptions): Promise<GameExportResult>
   /** Steps the driven parameter and reports bodies that overlap. */
@@ -186,6 +188,7 @@ export function localKernel(kernel: Kernel, doc: Doc): KernelAPI {
     motion: async () => (await build(), kernel.motion(doc)),
     simulate: async (s, n, t) => (await build(), kernel.simulate(doc, s, n, t)),
     tryIt: async (s) => (await build(), kernel.tryIt(doc, s)),
+    runRig: async (s) => (await build(), kernel.runRig(doc, s)),
     game: async (o) => (await build(), kernel.game(o)),
     sweep: async (o) => (await build(), kernel.sweep(doc, o)),
     mechanisms: async () => (await build(), kernel.mechanismReport()),
@@ -232,7 +235,7 @@ export interface Ctx {
   /** Renders tiles (one view each) into one labelled grid image; only in the browser. */
   renderSheet?(tiles: RenderOptions[], cols: number): Promise<{ mime: string; data: string }>
   /** The 3D view as data for the offline viewer (meshes, part models); only in the browser. */
-  viewerScene?(): Promise<ViewerScene>
+  viewerScene?(opts?: { rig?: boolean }): Promise<ViewerScene>
   /** Records frames drawn by frame(t) for duration s at fps into a video; only in the browser. */
   recordVideo?(opts: { duration: number; fps: number; width: number; height: number; frame: (t: number) => RenderOptions }): Promise<Blob>
   /** Renders the schematic; only in the browser. */
@@ -294,7 +297,7 @@ export interface Offer {
 
 /** The 3D view as data for the offline viewer: what the viewport draws, and the viewer's script. */
 export interface ViewerScene {
-  bodies: { name: string; color: string; opacity: number; metalness: number; roughness: number; vertices: Float32Array; triangles: Uint32Array; explode?: [number, number, number] }[]
+  bodies: { name: string; color: string; opacity: number; metalness: number; roughness: number; vertices: Float32Array; triangles: Uint32Array; explode?: [number, number, number]; faceGroups?: Uint32Array }[]
   /** The bundled viewer runtime (three.js included), inlined into the page. */
   runtime: string
 }

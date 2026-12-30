@@ -16,7 +16,8 @@ import { pathExtent, resolveTraces } from './traces'
 import { type Ctx, type RenderOptions, define } from './registry'
 import { expr, featureRef, ident, vec3 } from './schema'
 import { gzipBase64, packMeshes } from './mesh-pack'
-import { viewerHtml } from './viewer-html'
+import { type ViewerRig, viewerHtml } from './viewer-html'
+import { tryWeights } from './try-world'
 
 function compact<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T
@@ -539,7 +540,7 @@ async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number
   if (!ctx.viewerScene) throw new Error('the viewer page is only made in the browser with the 3D view open')
   const build = await ctx.kernel.build()
   const params = new Map(Object.entries(build.parameters))
-  const sc = await ctx.viewerScene()
+  const sc = await ctx.viewerScene({ rig: !!ctx.doc.rig })
   const p = ctx.doc.presentation
   const tour = (p?.tour ?? []).map((s) => ({ ...s, ...(s.section ? { section: { ...s.section, at: num(s.section.at, params, 'section.at') } } : {}) }))
   let plan: MotionPlan | undefined
@@ -550,6 +551,17 @@ async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number
   }
   // The motion, sampled: the page plays it without Ket's kinematics.
   const motion = plan?.param && plan.moves.length ? sampleMotion(plan, build.bodies, a.motion_seconds ?? 6) : undefined
+  // The rig runs in the page with the same physics as Try it.
+  let rig: ViewerRig | undefined
+  if (plan?.rig) {
+    const { joint_range: jr, links: _links, ...rest } = plan
+    rig = {
+      // JSON has no Infinity: an open end stays open far away.
+      plan: { ...rest, ...(jr ? { joint_range: jr.map((v) => Math.max(-1e9, Math.min(1e9, v))) as [number, number] } : {}) },
+      weights: tryWeights(ctx.doc),
+      faces: Object.fromEntries(sc.bodies.filter((b) => b.faceGroups).map((b) => [b.name, [...b.faceGroups!]])),
+    }
+  }
   // Meshes quantized and gzipped: a page a tenth of the size, so it opens fast and can be shared.
   const packed = packMeshes(sc.bodies)
   const html = viewerHtml({
@@ -574,8 +586,9 @@ async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number
           }),
         ),
       )),
+    rig: rig && (await gzipBase64(new TextEncoder().encode(JSON.stringify(rig)))),
   })
-  return { blob: new Blob([html], { type: 'text/html' }), sc, p, tour, motion, plan }
+  return { rig: !!rig, blob: new Blob([html], { type: 'text/html' }), sc, p, tour, motion, plan }
 }
 
 define({
@@ -583,7 +596,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Download the design as one self-contained HTML page anyone can open offline: the bodies in a light studio with a floor shadow, orbit and zoom, the callouts, the motion traces, the exploded view as a slider, the motion (a Play button; tour steps with play run it), and the tour playing by itself until the viewer takes over. For sharing a design with people who do not have Ket. Display only: no editing, no CAD data (export STEP for that). The motion is sampled (motion_seconds of Play) and loops. Large meshes make large pages; it reports the size.',
+    'Download the design as one self-contained HTML page anyone can open offline: the bodies in a light studio with a floor shadow, orbit and zoom, the callouts, the motion traces, the exploded view as a slider, the motion (a Play button; tour steps with play run it), the control panel with the real physics when the design has one (set_controls, set_actuators, set_screws: a Try it button; adds about 5 MB), and the tour playing by itself until the viewer takes over. For sharing a design with people who do not have Ket. Display only: no editing, no CAD data (export STEP for that). The motion is sampled (motion_seconds of Play) and loops. Large meshes make large pages; it reports the size.',
   args: z.object({
     title: z.string().max(80).optional().describe('Page title (default the design description or "Ket design")'),
     motion_seconds: z.number().min(1).max(30).optional().describe('Seconds of Play to sample for the page (default 6; one loop of the motion range is best)'),
@@ -591,7 +604,7 @@ define({
   }),
   async run(ctx, a) {
     if (!ctx.download) throw new Error('export_viewer is only available in the browser with the 3D view open')
-    const { blob, sc, p, tour, motion, plan } = await viewerPage(ctx, a)
+    const { blob, sc, p, tour, motion, plan, rig } = await viewerPage(ctx, a)
     const file = a.filename ?? 'design.html'
     await ctx.download(file, blob)
     return {
@@ -602,8 +615,9 @@ define({
       callouts: p?.callouts?.length ?? 0,
       traces: p?.traces?.length ?? 0,
       tour_steps: tour.length,
+      control_panel: rig,
       motion: motion ? { param: plan!.param, frames: motion.values.length, moving_bodies: Object.keys(motion.poses).length } : 'none (nothing moves in Play)',
-      note: blob.size > 5e6 ? 'over 5 MB: link previews (chat apps) may give up on pages this big; simplify imported meshes or hide detail bodies' : undefined,
+      note: blob.size > (rig ? 10e6 : 5e6) ? 'a big page: link previews (chat apps) may give up on pages this big; simplify imported meshes or hide detail bodies' : undefined,
     }
   },
 })

@@ -45,6 +45,10 @@ export function diffDocs(main: Doc, next: Doc): Change[] {
   if ((main.build?.printer ?? main.build?.bed?.join()) !== (next.build?.printer ?? next.build?.bed?.join())) out.push({ kind: 'changed', what: 'printer', detail: next.build?.printer ?? next.build?.bed?.join(' × ') })
   if (JSON.stringify(main.build?.down) !== JSON.stringify(next.build?.down)) out.push({ kind: 'changed', what: 'print directions' })
   if (JSON.stringify([main.build?.steps, main.build?.tools]) !== JSON.stringify([next.build?.steps, next.build?.tools])) out.push({ kind: 'changed', what: 'build steps', detail: `${main.build?.steps?.length ?? 0} → ${next.build?.steps?.length ?? 0}` })
+  out.push(...compare('motor', main.rig?.actuators, next.rig?.actuators, (a) => a.name, (a) => `${a.mode} ${a.command}`))
+  out.push(...compare('sensor', main.rig?.sensors, next.rig?.sensors, (x) => x.name))
+  out.push(...compare('control', main.rig?.controls, next.rig?.controls, (c) => c.name, (c) => c.kind))
+  out.push(...compare('screw', main.rig?.screws, next.rig?.screws, (x) => x.body))
   const mp = main.pcb
   const np = next.pcb
   if (!mp && np) out.push({ kind: 'added', what: 'board' })

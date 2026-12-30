@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookText, Bot, ChevronLeft, Download, Focus, GitBranch, Hammer, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
+  import { BookText, Bot, Download, Focus, GitBranch, Hammer, Redo2, Undo2, Upload, Users } from '@lucide/svelte'
   import { onDestroy, onMount, untrack } from 'svelte'
 
   import AboutPanel from '../components/AboutPanel.svelte'
@@ -267,7 +267,6 @@
     <!-- The status side has a fixed share of the row and clips what does not fit: badges that come and go
          (building, AI/MCP activity) must never push the buttons on the right from under the pointer. -->
     <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2 overflow-hidden">
-      <a class="btn btn-ghost shrink-0 px-1.5 text-ink" href="#/" title="All projects" aria-label="All projects"><ChevronLeft size={16} /></a>
       <span class="shrink-0"><Logo size={20} /></span>
       <span class="min-w-0 shrink truncate font-semibold">{project?.name ?? '…'}</span>
       <button class="badge num shrink-0 hover:bg-hover" aria-pressed={showAbout} title={about.design_version ? `Version ${versionLabel(about)}: README and changelog` : 'README and version of the design'} onclick={() => (showAbout = !showAbout)}>

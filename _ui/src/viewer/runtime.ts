@@ -13,7 +13,8 @@ import type { TourStep } from '../engine/doc'
 import { type ResolvedCallout, sectionFlipFor, tourAt, tourFrame } from '../engine/presentation'
 import type { ResolvedTrace } from '../engine/traces'
 import { gunzipBase64, type PackedBody, unpackIndices, unpackPositions } from '../engine/mesh-pack'
-import type { ViewerMotion } from '../engine/viewer-html'
+import type { ViewerMotion, ViewerRig } from '../engine/viewer-html'
+import type { RigPage } from './rig'
 import { addSectionCaps, backdrop, placeCap, type QualityTier, setTraceResolution, Studio, traceObject } from '../lib/studio'
 
 interface Data {
@@ -25,6 +26,7 @@ interface Data {
   traces: (ResolvedTrace & { at: [number, number, number] })[]
   /** gzipped JSON (ViewerMotion), base64. */
   motion?: string
+  rig?: string
 }
 
 const raw = (window as unknown as { KET_VIEWER: Data }).KET_VIEWER
@@ -117,12 +119,17 @@ for (const t of data.traces) {
 // ── Pose: explode offset + motion frame ─────────────────────────────────
 let explodeT = 0
 let motionFrame = -1
+let tryPoses: ReturnType<RigPage['poses']> | undefined
 function placeBodies() {
   const m = data.motion
   for (const [name, b] of bodies) {
     const off = b.explode ? b.explode.clone().multiplyScalar(explodeT) : new THREE.Vector3()
     const p = m && motionFrame >= 0 ? m.poses[name] : undefined
-    if (p) {
+    const tp = tryPoses?.get(name)
+    if (tp) {
+      b.group.quaternion.set(...tp.q)
+      b.group.position.set(...tp.t)
+    } else if (p) {
       const i = motionFrame * 7
       b.group.quaternion.set(p[i + 3], p[i + 4], p[i + 5], p[i + 6])
       b.group.position.set(p[i] + off.x, p[i + 1] + off.y, p[i + 2] + off.z)
@@ -269,6 +276,7 @@ if (playBtn && data.motion) {
   playBtn.hidden = false
   playBtn.addEventListener('click', (e) => {
     e.stopPropagation()
+    void setTrying(false)
     setPlaying(!playing)
   })
 }
@@ -279,6 +287,42 @@ function stepMotion(dt: number) {
   const n = m.values.length
   motionFrame = Math.floor(motionT * m.fps) % n
   placeBodies()
+}
+
+// ── Try it: the control panel over the real physics (rig.ts, only in pages of designs with one) ──
+const tryBtn = document.getElementById('try') as HTMLButtonElement | null
+const panel = document.getElementById('panel')!
+const startRig = (window as unknown as { KET_RIG?: typeof import('./rig').startRig }).KET_RIG
+let rigPage: RigPage | undefined
+let rigStarting = false
+let rigWanted = false
+async function setTrying(on: boolean) {
+  rigWanted = on
+  if (!on) {
+    rigPage?.stop()
+    rigPage = undefined
+    tryPoses = undefined
+    controls.enabled = true
+    placeBodies()
+  } else if (startRig && raw.rig && !rigStarting) {
+    rigStarting = true
+    setPlaying(false)
+    setExplode(0)
+    try {
+      const spec = JSON.parse(new TextDecoder().decode(await gunzipBase64(raw.rig))) as ViewerRig
+      const meshes = data.bodies.map((b) => ({ name: b.name, vertices: unpackPositions(meshBuf, b), triangles: Uint32Array.from(unpackIndices(meshBuf, b)) }))
+      rigPage = await startRig(spec, meshes, { panel, canvas, camera, model, controls, restart: () => { void setTrying(false); void setTrying(true) } })
+    } finally {
+      rigStarting = false
+    }
+    // Stopped while the physics was loading.
+    if (!rigWanted) return setTrying(false)
+  }
+  if (tryBtn) tryBtn.textContent = rigPage ? '■ stop trying' : 'try it'
+}
+if (tryBtn && startRig && raw.rig) {
+  tryBtn.hidden = false
+  tryBtn.addEventListener('click', () => void setTrying(!rigPage))
 }
 
 // ── Tour: plays by itself, hands over on input, comes back after 25 s ───
@@ -300,10 +344,11 @@ function takeOver() {
   }
   chip.textContent = data.tour.length ? '▶ PLAY TOUR' : ''
   chip.classList.remove('on')
-  if (data.tour.length) idle = setTimeout(startTour, IDLE_MS)
+  if (data.tour.length) idle = setTimeout(() => !rigPage && startTour(), IDLE_MS)
 }
 function startTour() {
   if (!data.tour.length) return
+  void setTrying(false)
   touring = true
   tourT = 0
   chip.innerHTML = '<i></i>TOUR · CLICK TO TAKE OVER'
@@ -399,6 +444,11 @@ function loop(now: number) {
   } else controls.update()
   stepGhosts(dt)
   stepMotion(dt)
+  if (rigPage) {
+    rigPage.step(dt)
+    tryPoses = rigPage.poses()
+    placeBodies()
+  }
   const d = camera.position.distanceTo(controls.target)
   camera.near = Math.max(d / 500, d - radius * 3)
   camera.far = d + radius * 6

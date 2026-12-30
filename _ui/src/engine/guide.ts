@@ -173,6 +173,14 @@ it changes, so every dimension can be an expression over parameters.
   a push roll it and turn the gears, does a hook hold 10 N without tipping
   (held: true when screwed down). Toys and mechanisms moved by hand need
   no motor: check them with a push, then tell the user to press Try it.
+- A machine that runs: when a design has motors, servos, pistons, knobs or
+  screws, give it a rig so the user can press Try it and operate it.
+  set_actuators puts motors on joints (torque and speed from a library part
+  or the datasheet), set_controls makes the control panel (power switch,
+  speed, direction, ...), set_sensors the live readings and limit switches,
+  set_screws the screws that can be turned in and tightened. Then
+  run_controls with expect: every control does what its label says, both
+  ways, and no motor stalls under its load.
 - Soft parts (a TPU foot, a rubber bumper, a silicone gripper pad, foam):
   physics body with soft: { material, pin }. They squash and spring back in
   Play (NeDO neural solver on WebGPU); pin fastens one to the body it sits

@@ -201,6 +201,7 @@ export class KernelClient {
       motion: () => query<MotionPlan>({ type: 'motion' }),
       simulate: (seconds, samples, trials) => query<Record<string, unknown>>({ type: 'simulate', seconds, samples, trials }),
       tryIt: (spec) => query<Record<string, unknown>>({ type: 'try', spec }),
+      runRig: (spec) => query<Record<string, unknown>>({ type: 'rig', spec }),
       game: (opts) => query({ type: 'game', opts }),
       sweep: (opts: SweepOptions) => query<Record<string, unknown>>({ type: 'sweep', opts }),
       mechanisms: () => query<Record<string, unknown>[]>({ type: 'mechanisms' }),

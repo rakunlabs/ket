@@ -3,8 +3,10 @@
 import RAPIER from '@dimforge/rapier3d-compat'
 
 import { type Doc, bodies } from '../doc'
+import { namesIn } from '../expr'
 import { createWorld, drivenPose, initPhysics, rotate } from '../physics'
 import { type SoftWorld, createSoftWorld } from '../soft-world'
+import { createRigRun } from '../rig-run'
 import { createTryWorld, tryWeights } from '../try-world'
 import type { Kernel } from '../kernel'
 import type { SweepOptions } from '../registry'
@@ -270,6 +272,99 @@ export async function tryDesign(k: Kernel, doc: Doc, spec: TrySpec): Promise<Rec
       })
     }
     return { held: !!spec.held, mass_g: r(world.mass * 1000), ...(spec.held ? {} : { stands: tipped === undefined, ...(tipped !== undefined ? { tipped_over_at: r(tipped, 2), fix: 'widen the foot, lower the centre of mass or fasten it (held: true)' } : {}) }), samples: shots, ...(world.notes.length ? { notes: world.notes } : {}), ...(plan.problems.length ? { problems: plan.problems } : {}) }
+  } finally {
+    world.dispose()
+  }
+}
+
+export interface RigSpec {
+  seconds: number
+  samples: number
+  held?: boolean
+  steps: {
+    at: number
+    set?: Record<string, number>
+    power?: boolean
+    turn?: { body: string; angle: number; torque?: number } | null
+    push?: { body: string; force: [number, number, number]; at?: [number, number, number] }[]
+  }[]
+  expect?: { expr: string; at?: number }[]
+}
+
+/** Operates the control panel headless (run_controls). */
+export async function operateDesign(k: Kernel, doc: Doc, spec: RigSpec): Promise<Record<string, unknown>> {
+  await initPhysics()
+  const plan = k.motion(doc)
+  const rig = plan.rig!
+  const names = k.build(doc).bodies
+  const meshes = k.meshes({ bodies: names } as BuildResult)
+  const late = [...spec.steps, ...(spec.expect ?? [])].find((s) => (s.at ?? 0) > spec.seconds)
+  if (late) throw new Error(`something is set for ${late.at} s, but the run ends at ${spec.seconds} s; give more seconds`)
+  const held = spec.held ?? rig.held
+  const world = createTryWorld(meshes, plan, tryWeights(doc), { held })
+  try {
+    const run = createRigRun(rig, world)
+    const r = (v: number) => Number(v.toPrecision(4))
+    const dt = 1 / 60
+    const total = Math.max(1, Math.round(spec.seconds / dt))
+    const every = Math.max(1, Math.round(total / spec.samples))
+    const steps = [...spec.steps].sort((a, b) => a.at - b.at)
+    const shots: Record<string, unknown>[] = []
+    const expects = (spec.expect ?? []).map((e) => ({ ...e, i: e.at === undefined ? total : Math.max(1, Math.round(e.at / dt)), ok: false, reads: {} as Record<string, number>, error: undefined as string | undefined }))
+    const stalls = new Map<string, number>()
+    const started = performance.now()
+    let stopped: number | undefined
+    for (let i = 1; i <= total; i++) {
+      const t = (i - 1) * dt
+      while (steps.length && steps[0].at <= t + 1e-9) {
+        const s = steps.shift()!
+        for (const [n, v] of Object.entries(s.set ?? {})) run.set(n, v)
+        if (s.power !== undefined) run.power(s.power)
+        for (const b of [...(s.push ?? []), ...(s.turn ? [s.turn] : [])]) if (!names.includes(b.body)) throw new Error(`"${b.body}" is not a visible body; bodies are ${names.join(', ')}`)
+        if (s.push) world.push(s.push.map((p) => ({ body: p.body, force: p.force, at: p.at ?? meshCenter(meshes.find((m) => m.name === p.body)!) })))
+        if (s.turn === null) world.turn(undefined)
+        else if (s.turn && !world.turn(s.turn.body, s.turn.angle, s.turn.torque ?? 1)) throw new Error(`turn: "${s.turn.body}" has no turning joint; screws need set_screws, other bodies a revolute mate or a rotate joint`)
+      }
+      run.step(dt)
+      for (const m of run.motors()) if (m.stalled) stalls.set(m.name, (stalls.get(m.name) ?? 0) + dt)
+      for (const e of expects) {
+        if (e.i !== i) continue
+        try {
+          e.ok = run.value(e.expr) !== 0
+          const all = { ...run.controls(), ...run.sensors() }
+          e.reads = Object.fromEntries(namesIn(e.expr).filter((n) => n in all).map((n) => [n, r(all[n])]))
+        } catch (err) {
+          e.error = (err as Error).message
+        }
+      }
+      const out = performance.now() - started > 40_000
+      if (out) stopped = i * dt
+      if (i % every && i !== total && !out) continue
+      const s = world.state()
+      const sensors = run.sensors()
+      shots.push({
+        t: r(i * dt),
+        controls: run.controls(),
+        ...(run.powered ? {} : { power: 'cut' }),
+        ...(rig.sensors.length ? { sensors: Object.fromEntries(rig.sensors.map((x) => [x.name, `${r(sensors[x.name])}${x.unit ? ` ${x.unit}` : ''}`])) } : {}),
+        ...(rig.actuators.length ? { actuators: Object.fromEntries(run.motors().map((m) => [m.name, `${m.on ? '' : 'off, '}${r(m.speed)} ${m.unit}, ${r(m.torque)} ${m.unit === 'rpm' ? 'N·m' : 'N'}${m.stalled ? ', stalled' : ''}`])) } : {}),
+        ...(rig.screws.length ? { screws: Object.fromEntries(world.screws().map((x) => [x.body, { state: x.state, to_go_mm: r(x.gap), clamp_N: Math.round(x.clamp), torque_Nm: r(x.torque) }])) } : {}),
+        joints: Object.fromEntries(s.joints.map((j) => [j.body, `${r(world.joint(j.body)!.amount)}${j.kind === 'rotate' ? '°' : ' mm'}`])),
+        ...(held ? {} : { moved: s.base.t.map(r), tilt: r(s.tilt) }),
+        ...(plan.physics.length ? { loose: Object.fromEntries(plan.physics.map((p) => [p.name, world.point(p.name).map(r)])) } : {}),
+      })
+      if (out) break
+    }
+    return {
+      ...(spec.expect ? { ok: expects.every((e) => e.ok), expect: expects.map((e) => ({ expr: e.expr, at: r(e.i * dt), ok: e.ok, ...e.reads, ...(e.error ? { error: e.error } : {}) })) } : {}),
+      held,
+      samples: shots,
+      ...(stalls.size ? { stalled: Object.fromEntries([...stalls].map(([n, s]) => [n, `${r(s)} s; too weak for its load (more torque, a lower gear, less load), or at a dead point where it cannot turn the mechanism (start elsewhere or drive the crank)`])) } : {}),
+      ...(stopped !== undefined ? { stopped: `at ${r(stopped)} s after 40 s of compute; fewer seconds` } : {}),
+      ...(run.errors.length ? { errors: run.errors } : {}),
+      ...(world.notes.length ? { notes: world.notes } : {}),
+      ...(plan.problems.length ? { problems: plan.problems } : {}),
+    }
   } finally {
     world.dispose()
   }

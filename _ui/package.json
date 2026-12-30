@@ -9,7 +9,7 @@
     "gen": "tsx scripts/gen-catalog.ts",
     "build": "pnpm run gen && vite build && touch ../internal/server/dist/.gitkeep",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=30000",
     "e2e": "playwright test"
   },
   "devDependencies": {

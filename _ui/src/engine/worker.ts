@@ -11,7 +11,7 @@ import manifoldWasmUrl from 'manifold-3d/manifold.wasm?url'
 
 import type { Doc, Selector } from './doc'
 import type { AutorouteOptions, PlacedBodies, PrintPlanOptions, ProfileSource, SweepOptions } from './registry'
-import type { TrySpec } from './kernel/motion-run'
+import type { RigSpec, TrySpec } from './kernel/motion-run'
 import type { BeamSpec } from './strength'
 import type { FeaSpec } from './kernel/fea'
 import type { GameExportOptions } from './kernel/game'
@@ -92,6 +92,7 @@ export type WorkerRequest =
   | { id: number; type: 'motion' }
   | { id: number; type: 'simulate'; seconds: number; samples: number; trials?: import('./kernel/motion-run').TrialSpec }
   | { id: number; type: 'try'; spec: TrySpec }
+  | { id: number; type: 'rig'; spec: RigSpec }
   | { id: number; type: 'game'; opts: GameExportOptions }
   | { id: number; type: 'sweep'; opts: SweepOptions }
   | { id: number; type: 'mechanisms' }
@@ -205,6 +206,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break
       case 'try':
         result = await k.tryIt(doc!, req.spec)
+        break
+      case 'rig':
+        result = await k.runRig(doc!, req.spec)
         break
       case 'print_plan':
         result = k.printPlan(req.opts)

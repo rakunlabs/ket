@@ -8,6 +8,7 @@ import { type Doc, type Feature, cloneDoc, dependsOn, findFeature, inputsOf, ref
 import { namesIn } from './expr'
 import { pruneLDrawFiles } from './ldraw-files'
 import { define } from './registry'
+import { dropFromRig, renameInRig } from './rig'
 import { checkDef, common, expr, featureName, featureRef, ident, placement, plane, profile, selector, vec2, vec3 } from './schema'
 import { mateSchema } from './mates'
 
@@ -980,6 +981,15 @@ define({
         ...(b.down ? { down: Object.fromEntries(Object.entries(b.down).map(([n, d]) => [ren(n), d])) } : {}),
       }
     }
+    if (next.motion) {
+      const m = next.motion
+      next.motion = {
+        ...m,
+        ...(m.joints ? { joints: m.joints.map((j) => ({ ...j, body: ren(j.body), ...(j.follow ? { follow: ren(j.follow) } : {}), ...(j.cam ? { cam: ren(j.cam) } : {}) })) } : {}),
+        ...(m.physics ? { physics: { ...m.physics, bodies: m.physics.bodies.map((b) => ({ ...b, name: ren(b.name), ...(b.soft?.pin ? { soft: { ...b.soft, pin: ren(b.soft.pin) } } : {}) })) } } : {}),
+      }
+    }
+    if (next.rig) next.rig = renameInRig(next.rig, ren)
     if (next.presentation) {
       const p = next.presentation
       next.presentation = {
@@ -1075,6 +1085,7 @@ define({
       next.groups = next.groups.map((g) => ({ ...g, bodies: g.bodies.filter((b) => !drop.has(b)) })).filter((g) => g.bodies.length)
       if (!next.groups.length) delete next.groups
     }
+    if (next.rig) dropFromRig(next, drop)
     if (next.build?.down) {
       next.build = { ...next.build, down: Object.fromEntries(Object.entries(next.build.down).filter(([n]) => !drop.has(n))) }
       if (!Object.keys(next.build.down!).length) delete next.build.down

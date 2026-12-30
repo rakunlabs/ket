@@ -14,3 +14,6 @@ export const norm3 = (a: V3): V3 => mul3(a, 1 / (len3(a) || 1))
 
 /** v rounded to d decimals (default 3), without a negative zero. */
 export const round = (v: number, d = 3) => Math.round(v * 10 ** d) / 10 ** d || 0
+
+/** The point of a line (through origin along the unit axis) nearest to p. */
+export const onLine = (p: [number, number, number], origin: [number, number, number], axis: [number, number, number]): [number, number, number] => add3(origin, mul3(axis, dot3(sub3(p, origin), axis)))

@@ -342,6 +342,18 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
 - **Try it**: pull and push the design with the mouse as a real object: it
   stands or tips, wheels roll, gears and linkages turn with the part you
   move (`try_it` for agents: forces in newtons). Rigid parts, an estimate.
+  **Turn** turns gears, knobs and hinges about their axis with a torque you
+  set. Screws (`set_screws`) go in by their pitch, seat, clamp, come loose
+  again and yield when overtightened. Screws that only have a Play animation
+  (a rotate joint with `lead`) turn by hand too, one by one, as far as the
+  animation takes them.
+- **Control panel**: a design can have motors, servos and pistons
+  (`set_actuators`, with torque and speed from a datasheet), sensors
+  (`set_sensors`) and its own panel of switches, sliders, buttons and
+  joysticks (`set_controls`). Press Try it and run the machine: a motor too
+  weak for its load slows down and stalls, and an emergency stop cuts the
+  power. Agents test it with `run_controls`; it also works in the exported
+  page and the public link.
 - **Drawings**: hidden-line views with dimensions as SVG, PDF or DXF.
 - **Electrical rules**: pin intent from datasheets (`set_pin_rules`) and
   `run_erc` for driver conflicts, no-connects and required pins.

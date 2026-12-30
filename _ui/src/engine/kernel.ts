@@ -20,6 +20,7 @@ import { boardDrills } from './pcb/drills'
 import { distSegSeg } from './pcb/geometry'
 import { type GearState, GearError, describeGear, gearLocalShape, gearOptions, gearStates, localKey, placeGear } from './gears'
 import { type MotionPlan, motionPlan } from './motion'
+import { rigPlan } from './rig'
 import { type Mechanisms, mechanismReport, mechanismStates } from './mechanisms'
 import { autorouteBoard } from './pcb/autoroute'
 import { type ResolvedBoard, resolveBoard } from './pcb/board'
@@ -41,13 +42,13 @@ import { runCheck } from './kernel/checks'
 import { type ElementRef, between, distanceOf, elementFacts, elementsBetween, measure, overlapOf } from './kernel/measure'
 import { polyDrawing, profileDrawing, resolveDecal, sketchDrawing } from './kernel/drawings'
 import { makeFeature, makeMeshFeature } from './kernel/features'
-import { type TrialSpec, type TrySpec, repeatMotion, simulateMotion, sweepMotion, tryDesign } from './kernel/motion-run'
+import { type RigSpec, type TrialSpec, type TrySpec, operateDesign, repeatMotion, simulateMotion, sweepMotion, tryDesign } from './kernel/motion-run'
 import { type Placed, placeBricks } from './bricks'
 import { brickBox, brickDisplay } from './kernel/bricks'
 import { codeColor } from './brick-colors'
 import { meshShape } from './kernel/part-models'
 import { place, vec } from './kernel/placement'
-import { linkKey, linkModel, listConnectors, mateInfos, matePoseOf, solveBuiltLinks } from './kernel/assembly'
+import { linkKey, linkModel, listConnectors, mateInfos, matePoseOf, screwFrame, solveBuiltLinks } from './kernel/assembly'
 import type { Pose } from './mates'
 import type { DimensionContext } from './dimensions'
 import { type FastenerPart, type HoleAxisInfo, fastenerParts, holeAxes, listHoles } from './kernel/holes'
@@ -774,7 +775,9 @@ export class Kernel {
   }
 
   motion(doc: Doc): MotionPlan {
-    return motionPlan(doc, this.params, mateInfos(this), linkModel(this))
+    const plan = motionPlan(doc, this.params, mateInfos(this), linkModel(this))
+    if (doc.rig) plan.rig = rigPlan(doc, this.params, plan, (name) => screwFrame(this, name))
+    return plan
   }
 
   /** Headless physics: loose bodies' centers over time. */
@@ -1568,6 +1571,11 @@ export class Kernel {
   /** Pushes and pulls the design as a physical object (try_it). */
   tryIt(doc: Doc, spec: TrySpec): Promise<Record<string, unknown>> {
     return tryDesign(this, doc, spec)
+  }
+
+  /** Operates the control panel headless (run_controls). */
+  runRig(doc: Doc, spec: RigSpec): Promise<Record<string, unknown>> {
+    return operateDesign(this, doc, spec)
   }
 
   /** Bodies laid on a printer's bed (plan_print). */
