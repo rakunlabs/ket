@@ -261,6 +261,15 @@ describe('game export (glTF)', () => {
     expect(widest).toBeLessThan(2)
   }, 120_000)
 
+  it('meshes a building-sized round body as fine as its size needs', async () => {
+    const doc = run(emptyDoc(), 'revolve', { name: 'tower', plane: 'XZ', axis: 'Z', profile: { kind: 'polygon', points: [[0, 0], [2300, 0], [1500, 9000], [0, 9000]] } })
+    const full = await q(doc, new Kernel(), 'export_game', { collision: 'none' })
+    expect(full.bodies[0].triangles[0]).toBeLessThan(20_000)
+    const r = await q(doc, new Kernel(), 'export_game', { max_triangles: 600, collision: 'hull' })
+    expect(r.bodies[0].triangles[0]).toBeLessThanOrEqual(600)
+    expect(Math.abs(r.bodies[0].volume_change_pct)).toBeLessThan(3)
+  }, 60_000)
+
   it('says when a feature has the name of a PCB body, and keeps old projects replayable', () => {
     // Without a PCB the names are free (old projects replay as they were).
     let doc = run(emptyDoc(), 'box', { name: 'board', size: [10, 10, 1] })

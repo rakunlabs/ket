@@ -47,8 +47,8 @@ export function importUrls(doc: Doc): Set<string> {
 export const isDrawingUrl = (url: string) => url.split('#').some((part) => /\.(svg|dxf)$/i.test(part))
 
 /** The triangles of a B-rep solid as a mesh body (fine tessellation: booleans with meshes, mesh checks). */
-export function brepToMesh(s: Shape3D, what: string): MeshBody {
-  const m = s.mesh({ tolerance: 0.01, angularTolerance: 0.1 })
+export function brepToMesh(s: Shape3D, what: string, tolerance = 0.01): MeshBody {
+  const m = s.mesh({ tolerance, angularTolerance: 0.1 })
   return meshFromTriangles(m.vertices, m.triangles, what)
 }
 

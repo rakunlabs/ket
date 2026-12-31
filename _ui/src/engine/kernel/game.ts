@@ -12,7 +12,7 @@ import { quatOf } from '../motion'
 import { vec } from './placement'
 import type { Kernel } from '../kernel'
 import { boxColliders, boxMesh } from '../colliders'
-import { brepToMesh as brepMesh } from './shapes'
+import { bboxOf, brepToMesh } from './shapes'
 import { MeshBody, hullOf } from '../mesh-body'
 import { withinBudget } from './simplify'
 import type { BodyMotion, MotionPlan } from '../motion'
@@ -22,7 +22,7 @@ import { Bvh, bake } from '../bake'
 import { unwrap } from '../uv-atlas'
 import { finderOf } from './selectors'
 import type { V3 } from './types'
-import type { EdgeFinder } from 'replicad'
+import type { EdgeFinder, Shape3D } from 'replicad'
 
 export interface GameExportOptions {
   names: string[]
@@ -186,6 +186,12 @@ const MAX_BOX_LINES = 24
 /** Triangles of the copy box colliders are fitted to. */
 const BOX_TEST_TRIANGLES = 5000
 
+/** Triangles of a B-rep body, as fine as its size needs: 0.01 mm on a building is millions of triangles. */
+function gameMesh(s: Shape3D, name: string): MeshBody {
+  const [lo, hi] = bboxOf(s)
+  return brepToMesh(s, name, Math.max(0.01, 1e-4 * Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])))
+}
+
 export async function exportGame(k: Kernel, plan: MotionPlan | undefined, opts: GameExportOptions): Promise<GameExportResult> {
   const warnings: string[] = []
   const doc = k.doc
@@ -293,20 +299,21 @@ export async function exportGame(k: Kernel, plan: MotionPlan | undefined, opts: 
     if (passthrough.has(name)) continue
     let bevelNote: string | undefined
     const src = (() => {
-      if (!opts.bevel || k.isMeshBody(name)) {
+      if (k.isMeshBody(name)) {
         if (opts.bevel) bevelNote = 'skipped: a triangle mesh has no B-rep edges'
         return k.meshOf(name)
       }
       // Fillet the edges that are not already round; halve the radius until OpenCascade takes it.
       const s0 = k.shape(name)
       try {
+        if (!opts.bevel) return gameMesh(s0, name)
         const sharp = s0.edges.filter((e) => e.geomType === 'LINE' || e.geomType === 'CIRCLE' || e.geomType === 'BSPLINE_CURVE' || e.geomType === 'ELLIPSE')
         for (let r = opts.bevel; r >= opts.bevel / 8; r /= 2) {
           try {
             const out = s0.clone().fillet(r, finderOf<EdgeFinder>(sharp))
             let m: MeshBody
             try {
-              m = brepMesh(out, name)
+              m = gameMesh(out, name)
             } finally {
               out.delete()
             }
@@ -316,11 +323,11 @@ export async function exportGame(k: Kernel, plan: MotionPlan | undefined, opts: 
             // smaller
           }
         }
+        bevelNote = 'skipped: OpenCascade could not round its edges at any size down to 1/8'
+        return gameMesh(s0, name)
       } finally {
         s0.delete()
       }
-      bevelNote = 'skipped: OpenCascade could not round its edges at any size down to 1/8'
-      return k.meshOf(name)
     })()
     try {
       const [lo, hi] = src.bbox()
