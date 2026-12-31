@@ -3,7 +3,7 @@
 // timing is a pure function of time, so the live view, the review sheet and
 // a recorded video show the same frame for the same t.
 
-import type { Callout, Doc, Presentation, TourStep, TourView } from './doc'
+import type { Callout, Doc, Expr, Presentation, TourStep, TourView } from './doc'
 import { evaluate, num } from './expr'
 
 /** Seconds a camera move between steps takes. */
@@ -178,6 +178,16 @@ export function tourFrame(steps: TourStep[], t: number): TourFrame | undefined {
   }
 }
 
+/** The driven parameter at time t when the step there runs it over a range (drive), else undefined. While the camera moves in, it waits at the start. */
+export function tourDrive(steps: TourStep[], t: number, value: (e: Expr) => number): number | undefined {
+  const at = tourAt(steps, t)
+  const range = at && steps[at.index].drive
+  if (!at || !range) return undefined
+  const hold = at.slot.end - at.slot.arrive
+  const [a, b] = [value(range[0]), value(range[1])]
+  return a + (b - a) * Math.max(0, Math.min(1, at.since / (hold || 1)))
+}
+
 /** Problems in a presentation against the built bodies: unknown names, steps that need an exploded view, captions too short to read. */
 export function presentationProblems(doc: Doc, bodies: string[], params: Map<string, number>): string[] {
   const out: string[] = []
@@ -206,6 +216,13 @@ export function presentationProblems(doc: Doc, bodies: string[], params: Map<str
     for (const n of s.callouts ?? []) if (!callouts.has(n)) out.push(`${where}: no callout "${n}"; callouts are ${[...callouts].join(', ') || '(none; add them with set_callouts)'}`)
     for (const n of s.traces ?? []) if (!traces.has(n)) out.push(`${where}: no trace "${n}"; traces are ${[...traces].join(', ') || '(none; add them with set_traces)'}`)
     if (s.explode && !doc.explode?.steps.length) out.push(`${where}: explode needs an exploded view; define one with set_explode`)
+    if (s.drive) {
+      try {
+        s.drive.forEach((e, k) => num(e, params, `${where}.drive[${k}]`))
+      } catch (e) {
+        out.push((e as Error).message)
+      }
+    }
     const need = readTime(s.caption)
     if (need > (s.hold ?? TOUR_HOLD)) out.push(`${where}: the caption needs about ${need.toFixed(1)} s to read but the step holds ${s.hold ?? TOUR_HOLD} s; raise hold or shorten it`)
     if (s.section) {

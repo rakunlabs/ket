@@ -13,6 +13,7 @@ import { type GearState, GearError, gearStates } from './gears'
 import { type LinkModel, linkMotion } from './linkage'
 import { type MateInfo, type MateKind, JOINT_DOF, jointLimits, limitProblems } from './mates'
 import { beltStates, camStates, genevaAngle, genevaStates } from './mechanisms'
+import { type OrigamiState, easeInOut, facetMotion, facetOf } from './origami'
 import type { RigPlan } from './rig'
 import { type SoftPlan, softPlan } from './soft'
 import { dot3 as dot, sub3 as sub } from './vec3'
@@ -29,6 +30,8 @@ export type Curve =
   | { kind: 'table'; period: number; values: number[]; rate: number; at: number }
   | { kind: 'geneva'; slots: number; k: number; rate: number; at: number }
   | { kind: 'expr'; expr: string; param: string; vars: Record<string, number>; rate: number; at: number; defs?: Parameter[] }
+  /** 0 up to from, value from to on, at rest at both ends (an origami fold). */
+  | { kind: 'ease'; from: number; to: number; value: number; rate: number; at: number }
   /** Values at from, from + step, ... (linear between); with period it repeats, adding drift each period (a link that turns all the way round), else it holds its end values. */
   | { kind: 'samples'; from: number; step: number; values: number[]; period?: number; drift?: number; rate: number; at: number }
 
@@ -45,7 +48,7 @@ export interface BodyMotion {
   /** Then moves with this motion too (a mated body riding on the body it is mated to, or the slide of a cylindrical mate), applied after the own motion and orbit. */
   then?: BodyMotion
   /** Where it came from. */
-  from: 'gear' | 'joint' | 'cam' | 'geneva' | 'belt' | 'mate'
+  from: 'gear' | 'joint' | 'cam' | 'geneva' | 'belt' | 'mate' | 'fold'
 }
 
 /** A mate as get_mates and get_motion report it. */
@@ -114,6 +117,8 @@ function curveValue(c: Curve, x: number): number {
     }
     case 'geneva':
       return genevaAngle(c.slots, c.k, x)
+    case 'ease':
+      return c.value * easeInOut((x - c.from) / (c.to - c.from))
     case 'samples': {
       let u = x - c.from
       let add = 0
@@ -158,6 +163,7 @@ function driveParam(doc: Doc): string | undefined {
     if (f.type === 'gear' && !f.mesh && !f.coaxial && isName(f.rotation)) return (f.rotation as string).trim()
     if (f.type === 'cam' && isName(f.rotation)) return (f.rotation as string).trim()
     if (f.type === 'geneva' && f.part === 'drive' && isName(f.angle)) return (f.angle as string).trim()
+    if (f.type === 'origami' && isName(f.at)) return (f.at as string).trim()
   }
   for (const f of doc.features) {
     if (!('mate' in f) || !f.mate || f.mate.solve) continue
@@ -368,6 +374,34 @@ export function motionPlan(doc: Doc, params: Map<string, number>, mates: MateInf
     const b = cams1?.get(name)
     const rate = b && !(b instanceof Error) ? b.rotation - c.rotation : 0
     if (visible.has(name) && Math.abs(rate) > 1e-12) byBody.set(name, { body: name, kind: 'rotate', axis: c.axis, origin: c.center, rate, from: 'cam' })
+  }
+
+  // Folded paper: every facet follows the folds with the progress of its sheet.
+  if (param && bumped) {
+    const solved = new Map<string, OrigamiState>()
+    const bent = new Set<string>()
+    for (const f of doc.features) {
+      if (f.type !== 'origami_facet' || !visible.has(f.name)) continue
+      try {
+        const { state, paper, index } = facetOf(doc, f, params, solved)
+        const rate = num(paper.at, bumped, `${paper.name}.at`, 0) - state.at
+        if (Math.abs(rate) < 1e-12) continue
+        const half = resolveParameters(effectiveParameters(doc).map((p) => (p.name === param ? { ...p, expr: plan.base + 0.5 } : p)))
+        if (Math.abs(num(paper.at, half, `${paper.name}.at`, 0) - state.at - rate / 2) > 1e-6 && !bent.has(paper.name)) {
+          bent.add(paper.name)
+          problems.push(`"${paper.name}": at is not linear in ${param}, so Play folds at another pace than the build; make at the parameter itself, or a multiple of it`)
+        }
+        const mv = facetMotion(state, index, f.name, rate)
+        if (mv) byBody.set(f.name, mv)
+        if (!plan.range) {
+          const ends = [0, state.total].map((v) => r6(plan.base + (v - state.at) / rate)).sort((a, b) => a - b)
+          plan.range = [ends[0], ends[1]]
+          if (!m.drive?.mode) plan.mode = 'bounce'
+        }
+      } catch (e) {
+        if (!problems.includes((e as Error).message)) problems.push((e as Error).message)
+      }
+    }
   }
 
   // Joints.

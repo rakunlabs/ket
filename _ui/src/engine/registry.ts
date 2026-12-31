@@ -297,7 +297,7 @@ export interface Offer {
 
 /** The 3D view as data for the offline viewer: what the viewport draws, and the viewer's script. */
 export interface ViewerScene {
-  bodies: { name: string; color: string; opacity: number; metalness: number; roughness: number; vertices: Float32Array; triangles: Uint32Array; explode?: [number, number, number]; faceGroups?: Uint32Array }[]
+  bodies: { name: string; color: string; opacity: number; metalness: number; roughness: number; vertices: Float32Array; triangles: Uint32Array; explode?: [number, number, number]; faceGroups?: Uint32Array; colors?: Float32Array }[]
   /** The bundled viewer runtime (three.js included), inlined into the page. */
   runtime: string
 }

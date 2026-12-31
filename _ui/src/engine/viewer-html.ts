@@ -18,6 +18,8 @@ export interface ViewerMotion {
   poses: Record<string, number[]>
   /** Callout texts per frame (live values), in callout order. */
   labels: string[][]
+  /** Per tour step that drives the parameter over a range: its frames over the hold. */
+  steps?: (Pick<ViewerMotion, 'values' | 'poses' | 'labels'> | null)[]
 }
 
 /** What the page needs to run Try it: the motion plan with its rig, weights and the faces of each mesh. */

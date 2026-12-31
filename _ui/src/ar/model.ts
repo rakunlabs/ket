@@ -3,7 +3,7 @@
 
 import * as THREE from 'three'
 
-import { type PackedBody, unpackIndices, unpackPositions } from '../engine/mesh-pack'
+import { type PackedBody, unpackColors, unpackIndices, unpackPositions } from '../engine/mesh-pack'
 import { boxOf, footOffset } from './page-data'
 
 export function buildModel(bodies: PackedBody[], meshes: ArrayBuffer): { model: THREE.Group; groups: Map<string, THREE.Group> } {
@@ -17,8 +17,10 @@ export function buildModel(bodies: PackedBody[], meshes: ArrayBuffer): { model: 
     geo.setAttribute('position', new THREE.BufferAttribute(unpackPositions(meshes, b), 3))
     geo.setIndex(new THREE.BufferAttribute(unpackIndices(meshes, b), 1))
     geo.computeVertexNormals()
+    const rgb = unpackColors(meshes, b)
+    if (rgb) geo.setAttribute('color', new THREE.BufferAttribute(rgb, 3))
     const see = b.opacity < 1
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: b.color, metalness: b.metalness, roughness: b.roughness, transparent: see, opacity: b.opacity, depthWrite: !see }))
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: rgb ? 0xffffff : b.color, vertexColors: !!rgb, metalness: b.metalness, roughness: b.roughness, transparent: see, opacity: b.opacity, depthWrite: !see }))
     // Moving bodies leave the box they were built in.
     mesh.frustumCulled = false
     const group = new THREE.Group()

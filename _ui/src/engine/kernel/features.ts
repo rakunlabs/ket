@@ -17,6 +17,7 @@ import { makeBrick, makeBrickInterface } from './bricks'
 import { makeShaftFeature } from './shaft'
 import { makeSheetMetal } from './sheetmetal'
 import { makeMatedBody, makeStdPart } from './assembly'
+import { makeOrigami, makeOrigamiFacet } from './origami'
 import { place, vec } from './placement'
 import { AXES, finderOf, selectElements } from './selectors'
 import { type Body, bboxOf, boxesApart, cross3, isMesh, kernelMessage, norm3, round, safeDistance, sub3, volumeOf } from './shapes'
@@ -106,6 +107,10 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       return makeSnapFit(k, f, warnings)
     case 'sheet_metal':
       return makeSheetMetal(k, f, warnings)
+    case 'origami':
+      return makeOrigami(k, f, warnings)
+    case 'origami_facet':
+      return makeOrigamiFacet(k, f)
     case 'gear':
       return k.gearShape(f, warnings)
     case 'cam':

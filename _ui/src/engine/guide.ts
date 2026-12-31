@@ -191,6 +191,12 @@ it changes, so every dimension can be an expression over parameters.
   planets (they orbit), ring and carrier; cam (lift as an expression of t,
   follower joint kind "cam"), geneva (drive + wheel), belt (pulleys turn
   together). get_mechanisms for sizes and warnings.
+- Folded paper (origami, a paper plane, a letter, a carton): origami folds
+  a sheet step by step (line + flap, bring a corner to a point, unfold,
+  turn). Add a few folds at a time and read the corners from get_origami;
+  points are where the paper lies at that step. tour: true writes a tour
+  that folds it. No squash, petal, reverse or sink folds: say so when a
+  model (a crane) needs them.
 - sweep_motion steps the motion and reports the first parameter value
   where moving parts collide; run it before calling a mechanism done.
 
@@ -270,6 +276,9 @@ it changes, so every dimension can be an expression over parameters.
   play, one idea and one short caption each. Start wide on the whole
   machine, then open the part doing the work. The viewport plays it (T)
   and hands control over on any input. Tours start only on user request.
+- A tour step with drive: [from, to] runs the driven parameter over that
+  range while it holds (one fold, one stroke, a door opening); play runs
+  the motion freely. Start each step where the one before ended.
 - review_sheet before calling it done: one tile per tour step, or
   of: "motion" for the mechanism at evenly spaced values. Read every tile
   (nothing passes through anything, captions readable, labels beside what

@@ -8,6 +8,7 @@
   import { Player } from '../lib/player.svelte'
   import { Trial } from '../lib/try.svelte'
   import { Tour } from '../lib/tour.svelte'
+  import { drivenPose } from '../engine/physics'
   // The offline viewer's script, bundled by Vite into one file with three.js (export_viewer inlines it).
   import viewerRuntimeUrl from '../viewer/runtime.ts?worker&url'
   import viewerRigUrl from '../viewer/runtime-rig.ts?worker&url'
@@ -417,7 +418,7 @@
       return
     }
     const only = tour.playing ? tour.callouts : undefined
-    const live = player.param && (player.playing || player.paused) ? new Map([...params, [player.param, player.value]]) : params
+    const live = player.param && (player.playing || player.paused) ? new Map([...params, [player.param, player.value]]) : tour.value !== undefined && tourPlan?.param ? new Map([...params, [tourPlan.param, tour.value]]) : params
     const next: typeof calloutsNow = []
     for (const c of list) {
       if (only && !only.includes(c.name)) continue
@@ -491,9 +492,25 @@
     () => scene,
     () => presentation?.tour ?? [],
     (s) => num(s.at, params, 'section.at', 0),
+    (e) => num(e, params, 'drive', 0),
+    (v) => scene?.setPoses(v === undefined || !tourPlan ? undefined : new Map(tourPlan.moves.map((m) => [m.body, drivenPose(m, v - tourPlan!.base)]))),
   )
+  /** What the tour's steps with drive move. */
+  let tourPlan = $state.raw<import('../engine/motion').MotionPlan>()
+  $effect(() => {
+    void session.meshes
+    const wanted = tour.playing && !!presentation?.tour?.some((s) => s.drive)
+    if (wanted) untrack(() => void loadTourPlan())
+  })
+  async function loadTourPlan() {
+    try {
+      tourPlan = (await session.run('get_motion', {})) as import('../engine/motion').MotionPlan
+    } catch {
+      tourPlan = undefined
+    }
+  }
   const chartsShown = $derived(tour.playing ? chartData.filter((c) => tour.charts?.includes(c.name)) : showCharts ? chartData : [])
-  const chartCursor = $derived(player.param && (player.playing || player.paused) ? player.value : params.get(chartData[0]?.param ?? ''))
+  const chartCursor = $derived(player.param && (player.playing || player.paused) ? player.value : tour.value ?? params.get(chartData[0]?.param ?? ''))
   // ── Dimensions: lines with values on the model, click one to change it ──
   /** How lengths are shown (set_display_units): mm or inch, decimals. The document is always mm. */
   const display = $derived(session.doc.meta.display)
@@ -790,14 +807,15 @@
     if (next?.a.x !== pairAt?.a.x || next?.a.y !== pairAt?.a.y || next?.b.x !== pairAt?.b.x || next?.b.y !== pairAt?.b.y) pairAt = next
   }
 
-  function startTour() {
+  async function startTour() {
     if (!hasTour) return
     drawing = false
     trial.stop()
     ruler = false
     clearRuler()
     if (inspecting) toggleInspect()
-    tour.start()
+    if (presentation?.tour?.some((s) => s.drive)) await loadTourPlan()
+    void tour.start()
   }
   /** Any input hands control to the user; the view goes back to what they had. */
   function stopTour() {
@@ -841,7 +859,7 @@
       stopTour()
       if (e.key === 'Escape' || e.key === 't') return
     }
-    if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return startTour()
+    if (e.key === 't' && !e.ctrlKey && !e.metaKey && hasTour) return void startTour()
     if (e.key === 'c' && !e.ctrlKey && !e.metaKey && hasCallouts) return void (showCallouts = !showCallouts)
     if (drawing && drawTool?.key(e)) return
     if (e.key === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey && access.canEdit) return toggleDrawing()

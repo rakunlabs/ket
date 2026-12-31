@@ -468,6 +468,24 @@ export type Feature =
       mate?: Mate
     } & Transform)
   | (FeatureBase & {
+      /** A sheet of paper and its folds (origami.ts). Its own body is the flat sheet (hidden); the folded paper is its origami_facet features. */
+      type: 'origami'
+      paper: { w: Expr; h: Expr } | { points: Vec2E[] }
+      thickness?: Expr
+      /** Color of the back (#rrggbb); color is the front. */
+      back?: string
+      folds: OrigamiFold[]
+      /** Progress: 0 flat, 1 after the first step, ... */
+      at?: Expr
+    })
+  | (FeatureBase & {
+      /** One rigid piece of a folded sheet, between creases. */
+      type: 'origami_facet'
+      of: string
+      /** 1-based. */
+      facet: number
+    })
+  | (FeatureBase & {
       /** A part of the official LDraw library (a LEGO-compatible brick, beam, pin, axle, wheel...), placed free or attached to another brick's connector. */
       type: 'brick'
       /** LDraw part number, e.g. "3001" (Brick 2 x 4), "32524" (Technic Beam 7). */
@@ -523,6 +541,23 @@ export interface SheetFlange {
  * the leg length, gap is the tip's clearance to the sheet (default T/10).
  */
 export type SheetHem = 'closed' | 'open' | 'teardrop' | { kind: 'closed' | 'open' | 'teardrop'; gap?: Expr; radius?: Expr }
+
+/** One step of an origami: exactly one of line, bring, unfold or turn. Points are where the paper lies at that step, seen from above. */
+export interface OrigamiFold {
+  caption?: string
+  line?: [Vec2E, Vec2E]
+  /** With line: a point on the paper that moves. */
+  flap?: Vec2E
+  /** Fold the first point onto the second. */
+  bring?: [Vec2E, Vec2E]
+  /** Open the fold of this step (1-based) again, to angle. */
+  unfold?: number
+  turn?: { axis: 'X' | 'Y' | 'Z'; angle?: Expr }
+  angle?: Expr
+  direction?: 'valley' | 'mountain'
+  layers?: 'all' | 'top' | 'bottom'
+  with_previous?: boolean
+}
 
 /** A beam check: Euler–Bernoulli bending of a straight member (strength.ts). */
 export type BeamCheckSpec = import('./strength').BeamSpec
@@ -896,6 +931,8 @@ export interface TourStep {
   charts?: string[]
   /** Run the motion (Play) during the step. */
   play?: boolean
+  /** Instead of play: the driven parameter runs from..to while the step holds. */
+  drive?: [Expr, Expr]
   /** Seconds the step holds after the camera arrives (default 3). */
   hold?: number
   /** Orbit the camera this many degrees about the vertical during the step. */
@@ -1496,6 +1533,7 @@ export function refsOf(f: Feature): string[] {
   }
   if (f.type === 'geneva' && f.part === 'wheel') return [f.drive]
   if (f.type === 'solids') return [f.source]
+  if (f.type === 'origami_facet') return [f.of]
   if (f.type === 'instance') return f.mate ? [f.of, f.mate.to, ...(f.mate.close ? [f.mate.close.to] : [])] : [f.of]
   if (f.type === 'snap_fit' && f.part === 'window' && f.hook) return [f.hook]
   if (f.type === 'brick' && f.attach) return [f.attach.to]
@@ -1510,7 +1548,7 @@ export function dependsOn(f: Feature, doc?: Doc): string[] {
   const own =
     f.type === 'solids'
       ? [...inputsOf(f), f.source]
-      : f.type === 'instance'
+      : f.type === 'instance' || f.type === 'origami_facet'
         ? [f.of]
         : f.type === 'snap_fit' && f.part === 'window' && f.hook
           ? [f.hook]

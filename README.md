@@ -264,6 +264,12 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
   `simulate` with `trials` repeats a run with slightly different starts and
   counts how often each goal is reached.
   A rotating joint with `lead: 5` advances 5 mm along its axis per turn in Play.
+- **Origami**: `origami` folds a sheet of paper step by step (a line, a
+  corner onto a point, unfold, turn), with layer thickness, two-sided paper
+  and refusal of folds that would tear it. One parameter folds and unfolds
+  it in Play, `tour: true` writes a tour that folds it, and `get_origami`
+  gives the crease pattern at 1:1. Straight folds only: no squash, petal,
+  reverse or sink folds. Example: [`paper-plane.ket`](docs/examples/paper-plane.ket).
 - **Soft bodies**: a physics body with `soft: { material, pin }` (TPU,
   rubber, silicone, foam) squashes and springs back in Play, simulated by
   the NeDO neural solver ([nedo-web-sim](https://github.com/scottstts/NeDO-Web-Sim),

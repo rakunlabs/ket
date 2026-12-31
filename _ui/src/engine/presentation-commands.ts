@@ -11,7 +11,7 @@ import { chartImage } from './chart-draw'
 import { type ChartData, sampleCharts } from './charts'
 import type { MotionPlan } from './motion'
 import { drivenPose, rotate } from './physics'
-import { playValue, presentationProblems, readTime, resolveCallouts, sectionFlipFor, TOUR_HOLD, TOUR_VIEWS, tourFrame, tourSlots } from './presentation'
+import { playValue, presentationProblems, readTime, resolveCallouts, sectionFlipFor, TOUR_HOLD, TOUR_VIEWS, tourDrive, tourFrame, tourSlots } from './presentation'
 import { pathExtent, resolveTraces } from './traces'
 import { type Ctx, type RenderOptions, define } from './registry'
 import { expr, featureRef, ident, vec3 } from './schema'
@@ -199,6 +199,7 @@ const tourStep = z.object({
   traces: z.array(z.string()).optional().describe('Traces shown in this step (default all; [] none)'),
   charts: z.array(z.string()).optional().describe('Charts shown in this step, bottom right, with a cursor at the current value (default none)'),
   play: z.boolean().optional().describe('Run the motion during the step (the driven parameter advances)'),
+  drive: z.tuple([expr, expr]).optional().describe('Instead of play: run the driven parameter from..to while the step holds, e.g. [2, 3] for the third fold of an origami, [0, 90] for a door opening. Give each step the end of the one before as its start, so the motion goes on from step to step'),
   hold: z.number().min(0.5).max(30).optional().describe(`Seconds after the camera arrives (default ${TOUR_HOLD})`),
   orbit: z.number().min(-360).max(360).optional().describe('Turn the camera this many degrees about the vertical while the step holds'),
 })
@@ -226,6 +227,7 @@ define({
     const known = new Set([...next.features.map((f) => f.name), 'board', ...(next.pcb?.components ?? []).map((c) => `part_${c.ref}`)])
     const callouts = new Set((next.presentation?.callouts ?? []).map((c) => c.name))
     a.steps.forEach((s, i) => {
+      if (s.drive && s.play) throw new Error(`step ${i + 1}: give play (run the motion freely) or drive (run it over a range), not both`)
       for (const n of [...(s.focus ?? []), ...(s.isolate ?? [])]) if (!known.has(n)) throw new Error(`step ${i + 1}: no body "${n}"; bodies are ${[...known].slice(0, 40).join(', ')}`)
       for (const n of s.callouts ?? []) if (!callouts.has(n)) throw new Error(`step ${i + 1}: no callout "${n}"; callouts are ${[...callouts].join(', ') || '(none; add them with set_callouts first)'}`)
       for (const n of s.charts ?? []) if (!(next.presentation?.charts ?? []).some((c) => c.name === n)) throw new Error(`step ${i + 1}: no chart "${n}"; charts are ${(next.presentation?.charts ?? []).map((c) => c.name).join(', ') || '(none; add them with set_charts first)'}`)
@@ -261,6 +263,7 @@ define({
     const steps = p?.tour ?? []
     const { slots, duration } = tourSlots(steps)
     const problems = presentationProblems(ctx.doc, build.bodies, params)
+    if (steps.some((s) => s.drive) && !(await ctx.kernel.motion()).param) problems.push('a tour step has drive, but nothing is driven: set_motion drive names the parameter')
     let traces: unknown[] | undefined
     if (p?.traces?.length) {
       let plan: MotionPlan | undefined
@@ -368,7 +371,7 @@ async function tourOptions(ctx: Ctx, t: number, size: [number, number], plan: Mo
   const s = f.state
   // The motion runs from the moment the playing step's camera arrives.
   const playing = !!s.play && plan?.param && f.since > 0
-  const value = playing ? playValue(plan!, f.since) : undefined
+  const value = playing ? playValue(plan!, f.since) : plan?.param ? tourDrive(steps, t, (e) => num(e, params, 'drive')) : undefined
   const live = value !== undefined ? new Map([...params, [plan!.param!, value]]) : params
   const show = s.callouts
   const callouts = resolveCallouts(ctx.doc.presentation, live).filter((c) => !show || show.includes(c.name))
@@ -551,6 +554,15 @@ async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number
   }
   // The motion, sampled: the page plays it without Ket's kinematics.
   const motion = plan?.param && plan.moves.length ? sampleMotion(plan, build.bodies, a.motion_seconds ?? 6) : undefined
+  const labelsAt = (v: number) => resolveCallouts(p, new Map([...params, [plan!.param!, v]])).map((c) => c.text)
+  // Steps that drive the parameter over a range get frames of their own.
+  const clips = motion && tour.map((s) => {
+    if (!s.drive) return null
+    const [from, to] = s.drive.map((e) => num(e, params, 'drive'))
+    const n = Math.max(2, Math.round((s.hold ?? TOUR_HOLD) * 30) + 1)
+    const values = Array.from({ length: n }, (_, i) => from + ((to - from) * i) / (n - 1))
+    return { values, poses: framePoses(plan!, build.bodies, values), labels: values.map(labelsAt) }
+  })
   // The rig runs in the page with the same physics as Try it.
   let rig: ViewerRig | undefined
   if (plan?.rig) {
@@ -582,7 +594,8 @@ async function viewerPage(ctx: Ctx, a: { title?: string; motion_seconds?: number
           JSON.stringify({
             ...motion,
             // Callout values per frame, so live numbers play too.
-            labels: motion.values.map((v) => resolveCallouts(p, new Map([...params, [plan!.param!, v]])).map((c) => c.text)),
+            labels: motion.values.map(labelsAt),
+            steps: clips,
           }),
         ),
       )),
@@ -630,15 +643,16 @@ define({
 export function sampleMotion(plan: MotionPlan, bodies: string[], seconds: number): { fps: number; values: number[]; poses: Record<string, number[]> } {
   const fps = 30
   const n = Math.max(2, Math.round(seconds * fps))
-  const values: number[] = []
+  const values = Array.from({ length: n }, (_, i) => playValue(plan, i / fps))
+  return { fps, values: values.map((v) => Math.round(v * 1000) / 1000), poses: framePoses(plan, bodies, values) }
+}
+
+/** Per moving body its pose at each value: translation + quaternion, rounded, flattened. */
+function framePoses(plan: MotionPlan, bodies: string[], values: number[]): Record<string, number[]> {
   const poses: Record<string, number[]> = {}
-  const r = (v: number) => Math.round(v * 1000) / 1000
-  for (let i = 0; i < n; i++) {
-    const v = playValue(plan, i / fps)
-    values.push(r(v))
-    for (const [body, p] of Object.entries(withParts(posesAt(plan, v), bodies))) (poses[body] ??= []).push(...p.t.map(r), ...p.q.map((x) => Math.round(x * 1e6) / 1e6))
-  }
-  return { fps, values, poses }
+  for (const v of values)
+    for (const [body, p] of Object.entries(withParts(posesAt(plan, v), bodies))) (poses[body] ??= []).push(...p.t.map((x) => Math.round(x * 1000) / 1000), ...p.q.map((x) => Math.round(x * 1e6) / 1e6))
+  return poses
 }
 
 define({

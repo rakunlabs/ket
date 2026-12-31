@@ -21,6 +21,7 @@ import { distSegSeg } from './pcb/geometry'
 import { type GearState, GearError, describeGear, gearLocalShape, gearOptions, gearStates, localKey, placeGear } from './gears'
 import { type MotionPlan, motionPlan } from './motion'
 import { rigPlan } from './rig'
+import { type OrigamiState, facetOf, facetPose, paperColors } from './origami'
 import { type Mechanisms, mechanismReport, mechanismStates } from './mechanisms'
 import { autorouteBoard } from './pcb/autoroute'
 import { type ResolvedBoard, resolveBoard } from './pcb/board'
@@ -415,6 +416,7 @@ export class Kernel {
     this.gears = doc.features.some((f) => f.type === 'gear') ? gearStates(doc, this.params) : new Map()
     this.mechanisms = mechanismStates(doc, this.params)
     this.bricks = doc.features.some((f) => f.type === 'brick' || f.type === 'brick_interface') ? placeBricks(doc, this.params) : new Map()
+    this.origami.clear()
 
     const keys = new Map<string, string>()
     const seen = new Set<string>()
@@ -805,6 +807,9 @@ export class Kernel {
 
   /** Cams, geneva drives and belts of the last build. */
   mechanisms: Mechanisms = { cams: new Map(), genevas: new Map(), belts: new Map() }
+
+  /** Folded sheets solved in the last build (only those that had to be). */
+  origami = new Map<string, OrigamiState>()
 
   /** Brick placements of the last build (bricks and brick_interface connectors). */
   bricks = new Map<string, Placed | Error>()
@@ -1392,8 +1397,10 @@ export class Kernel {
         }
       }
       const f = this.doc?.features.find((x) => x.name === name)
+      const sheet = f?.type === 'origami_facet' && this.doc ? facetOf(this.doc, f, this.params, this.origami) : undefined
+      if (sheet?.paper.back && !m.colors) m.colors = paperColors(m.normals, facetPose(sheet.state, sheet.index), sheet.paper.back)
       const brickColor = f?.type === 'brick' ? (codeColor(f.ldraw_color)?.hex ?? '#969696') : undefined
-      const color = f?.color ?? brickColor ?? (name === BOARD && this.doc?.pcb ? boardStyle(this.doc.pcb).maskColor : name.startsWith(PART_PREFIX) ? '#30343b' : m.colors ? this.filamentOf(name) : undefined)
+      const color = f?.color ?? sheet?.paper.color ?? brickColor ?? (name === BOARD && this.doc?.pcb ? boardStyle(this.doc.pcb).maskColor : name.startsWith(PART_PREFIX) ? '#30343b' : m.colors ? this.filamentOf(name) : undefined)
       const material = f?.material ? this.doc?.materials?.find((x) => x.name === f.material) : undefined
       const decals = this.resolvedDecals(name)
       const explode = this.doc ? explodeOffset(this.doc, this.params, name) : undefined

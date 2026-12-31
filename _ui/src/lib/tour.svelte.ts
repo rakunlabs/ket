@@ -4,8 +4,8 @@
 // It starts with a glide from wherever the user's camera is, after the
 // shaders it needs are compiled, so starting does not jump or stall.
 
-import type { TourStep, TourView } from '../engine/doc'
-import { sectionFlipFor, tourAt, viewDir } from '../engine/presentation'
+import type { Expr, TourStep, TourView } from '../engine/doc'
+import { sectionFlipFor, tourAt, tourDrive, viewDir } from '../engine/presentation'
 import type { Scene3D, Shading } from './scene'
 
 type Shot = ReturnType<Scene3D['shotOf']>
@@ -24,6 +24,8 @@ export class Tour {
   /** The step wants the motion running. */
   wantsPlay = $state(false)
   shading = $state<Shading>('realistic')
+  /** The driven parameter, while the step runs it over a range. */
+  value = $state<number>()
 
   private t = 0
   private raf = 0
@@ -36,6 +38,9 @@ export class Tour {
     private scene: () => Scene3D | undefined,
     private steps: () => TourStep[],
     private sectionAt: (s: NonNullable<TourStep['section']>) => number,
+    private valueOf: (e: Expr) => number,
+    /** Poses the bodies at a value of the driven parameter (undefined: as built). */
+    private pose: (v: number | undefined) => void,
   ) {}
 
   async start(from = 0) {
@@ -73,6 +78,7 @@ export class Tour {
     this.traces = undefined
     this.charts = undefined
     this.wantsPlay = false
+    this.value = undefined
   }
 
   /** Shows the state of the tour at time t. */
@@ -90,6 +96,10 @@ export class Tour {
     this.traces = cur.traces
     this.charts = cur.charts
     this.wantsPlay = !!cur.play && at.k >= 1 && this.intro >= INTRO
+    const value = tourDrive(steps, t, this.valueOf)
+    // Before the camera: it frames the bodies where they are now.
+    if (value !== undefined || this.value !== undefined) this.pose(value)
+    this.value = value
     this.shading = cur.shading ?? 'realistic'
     sc.setShading(this.shading)
     // Isolate fades by itself (the scene eases ghosts); switch at the start of the move so it fades along.

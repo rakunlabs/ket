@@ -1597,6 +1597,7 @@ export class Scene3D {
         vertices: m.vertices,
         triangles: m.triangles,
         faceGroups: m.faceGroups,
+        ...(m.colors ? { colors: m.colors } : {}),
         ...(m.explode ? { explode: m.explode as [number, number, number] } : {}),
       }))
   }

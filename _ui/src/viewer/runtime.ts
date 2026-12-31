@@ -12,7 +12,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { TourStep } from '../engine/doc'
 import { type ResolvedCallout, sectionFlipFor, tourAt, tourFrame } from '../engine/presentation'
 import type { ResolvedTrace } from '../engine/traces'
-import { gunzipBase64, type PackedBody, unpackIndices, unpackPositions } from '../engine/mesh-pack'
+import { gunzipBase64, type PackedBody, unpackColors, unpackIndices, unpackPositions } from '../engine/mesh-pack'
 import type { ViewerMotion, ViewerRig } from '../engine/viewer-html'
 import type { RigPage } from './rig'
 import { addSectionCaps, backdrop, placeCap, type QualityTier, setTraceResolution, Studio, traceObject } from '../lib/studio'
@@ -77,9 +77,12 @@ for (const b of data.bodies) {
   geo.setIndex(new THREE.BufferAttribute(unpackIndices(meshBuf, b), 1))
   // CAD meshes split vertices at sharp edges, so per-vertex normals keep edges crisp and curves smooth.
   geo.computeVertexNormals()
+  const rgb = unpackColors(meshBuf, b)
+  if (rgb) geo.setAttribute('color', new THREE.BufferAttribute(rgb, 3))
+  const color = rgb ? '#ffffff' : b.color
   const see = b.opacity < 1
   // Transparent from the start (opacity 1 when solid): a ghost fade then changes only uniforms.
-  const mat = new THREE.MeshStandardMaterial({ color: b.color, metalness: b.metalness, roughness: b.roughness, transparent: see, opacity: b.opacity, depthWrite: !see, side: THREE.FrontSide, clippingPlanes: [plane] })
+  const mat = new THREE.MeshStandardMaterial({ color, vertexColors: !!rgb, metalness: b.metalness, roughness: b.roughness, transparent: see, opacity: b.opacity, depthWrite: !see, side: THREE.FrontSide, clippingPlanes: [plane] })
   const mesh = new THREE.Mesh(geo, mat)
   mesh.castShadow = mesh.receiveShadow = !see
   mesh.userData.body = true
@@ -88,7 +91,7 @@ for (const b of data.bodies) {
   group.userData.name = b.name
   group.add(mesh)
   model.add(group)
-  bodies.set(b.name, { group, mesh, explode: b.explode ? new THREE.Vector3(...b.explode) : undefined, base: { color: new THREE.Color(b.color), opacity: b.opacity }, ghost: 0, ghostTarget: 0 })
+  bodies.set(b.name, { group, mesh, explode: b.explode ? new THREE.Vector3(...b.explode) : undefined, base: { color: new THREE.Color(color), opacity: b.opacity }, ghost: 0, ghostTarget: 0 })
 }
 const studio = new Studio(renderer, scene, camera)
 studio.enable(true)
@@ -119,9 +122,11 @@ for (const t of data.traces) {
 // ── Pose: explode offset + motion frame ─────────────────────────────────
 let explodeT = 0
 let motionFrame = -1
+/** The frames of the tour step on screen when it drives the motion over a range, else the whole motion. */
+let clip: Pick<ViewerMotion, 'poses' | 'labels'> | undefined
 let tryPoses: ReturnType<RigPage['poses']> | undefined
 function placeBodies() {
-  const m = data.motion
+  const m = clip ?? data.motion
   for (const [name, b] of bodies) {
     const off = b.explode ? b.explode.clone().multiplyScalar(explodeT) : new THREE.Vector3()
     const p = m && motionFrame >= 0 ? m.poses[name] : undefined
@@ -232,7 +237,7 @@ function drawCallouts() {
   const h = canvas.clientHeight
   let lines = ''
   let html = ''
-  const texts = data.motion && motionFrame >= 0 ? data.motion.labels[motionFrame] : undefined
+  const texts = motionFrame >= 0 ? (clip ?? data.motion)?.labels[motionFrame] : undefined
   data.callouts.forEach((c, i) => {
     if (shownCallouts && !shownCallouts.includes(c.name)) return
     const b = bodies.get(c.body)
@@ -265,6 +270,7 @@ let playing = false
 let motionT = 0
 function setPlaying(on: boolean) {
   playing = on
+  clip = undefined
   if (!on) {
     motionFrame = -1
     motionT = 0
@@ -389,6 +395,13 @@ function applyTour(t: number) {
   // The motion runs while a playing step holds.
   const wants = !!cur.play && at.k >= 1
   if (wants !== playing) setPlaying(wants)
+  const frames = data.motion?.steps?.[at.index] ?? undefined
+  if (frames) {
+    const u = Math.max(0, Math.min(1, at.since / (at.slot.end - at.slot.arrive)))
+    clip = frames
+    motionFrame = Math.round(u * (frames.values.length - 1))
+    placeBodies()
+  } else if (clip) setPlaying(false)
   camGoal = shot(f.dir, s.focus)
   if (f.caption !== lastCaption) {
     lastCaption = f.caption
