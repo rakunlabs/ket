@@ -10,7 +10,7 @@ import { fontMetrics } from '../fonts'
 import { mechanismShape } from '../mechanisms'
 import { MeshBody, manifoldLib, paintAll } from '../mesh-body'
 import type { Kernel } from '../kernel'
-import { PLANE_AXES, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
+import { PLANE_AXES, curveWire, onFrame, onPlane, pathWire, profileDrawing, sketchDrawing } from './drawings'
 import { makeDraft, makeInsertBoss, makeSnapFit, makeThread } from './mechanical'
 import { makeFasteners, makeHole } from './holes'
 import { makeBrick, makeBrickInterface } from './bricks'
@@ -180,14 +180,16 @@ export function makeFeature(k: Kernel, f: Feature, warnings: string[]): Body {
       if (pts.length < 2) throw new Error('path needs at least 2 points')
       const bend = n(f.bend, 'bend', 0)
       if (bend < 0) throw new Error('bend must be ≥ 0')
-      const spine = pathWire(pts, bend, f.name)
+      if (f.smooth && bend) throw new Error('use either smooth (a curve through the points) or bend (straight runs with rounded corners), not both')
+      const curve = f.smooth ? curveWire(pts, f.name) : undefined
+      const spine = curve?.wire ?? pathWire(pts, bend, f.name)
       let drawing: R.Drawing
       if (f.sketch) {
         if (f.profile) throw new Error('use either sketch or profile, not both')
         drawing = sketchDrawing(k.sketch(f.sketch), f.name)
       } else if (f.profile) drawing = profileDrawing(f.profile, p, f.name, k.drawingFiles)
       else throw new Error('needs a profile (rect, circle, slot, polygon) or a sketch for the cross-section')
-      const t = norm3(sub3(pts[1], pts[0]))
+      const t = curve?.start ?? norm3(sub3(pts[1], pts[0]))
       const up: V3 = Math.abs(t[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1]
       const xDir = norm3(cross3(up, t))
       const sk = drawing.sketchOnPlane(new R.Plane(pts[0], xDir, t))

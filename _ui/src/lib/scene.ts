@@ -1246,7 +1246,7 @@ export class Scene3D {
   }
 
   /** The view as on screen with a mark drawn in red, as a JPEG data URL. */
-  markPicture(outline: { x: number; y: number }[], max = 1280): string {
+  markPicture(outline: { x: number; y: number }[], max = 1280, strokes?: { points: { x: number; y: number }[]; closed: boolean }[]): string {
     const w = this.canvas.clientWidth || 1
     const h = this.canvas.clientHeight || 1
     const k = Math.min(max / Math.max(w, h), this.canvas.width / w)
@@ -1260,6 +1260,14 @@ export class Scene3D {
     g.strokeStyle = '#e11d1d'
     g.lineWidth = 3 * k
     g.beginPath()
+    if (strokes) {
+      for (const s of strokes) {
+        s.points.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)))
+        if (s.closed) g.closePath()
+      }
+      g.stroke()
+      return c.toDataURL('image/jpeg', 0.88)
+    }
     if (outline.length < 3) g.arc(outline[0].x * k, outline[0].y * k, 16 * k, 0, Math.PI * 2)
     else outline.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)))
     g.closePath()

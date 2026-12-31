@@ -22,9 +22,11 @@ export interface MarkHit {
 
 export interface Mark {
   id: number
-  kind: 'point' | 'area'
+  kind: 'point' | 'area' | 'drawing'
   text: string
   hits: MarkHit[]
+  /** drawing: what the pen drew, model mm. */
+  strokes?: { points: V3[]; closed: boolean; on: string }[]
   /** Where the camera looks (unit vector). */
   direction: V3
   revision: number
@@ -44,9 +46,10 @@ function hitText(h: MarkHit): string {
 
 /** What a model needs to act on a mark without guessing the place from the picture. */
 export function markText(m: Mark): string {
-  const head = m.kind === 'area' ? 'The user circled an area' : 'The user pointed at a place'
+  const head = m.kind === 'drawing' ? 'The user drew by hand' : m.kind === 'area' ? 'The user circled an area' : 'The user pointed at a place'
   const places = m.hits.length ? m.hits.map((h) => `- ${hitText(h)}`).join('\n') : '- no body there: empty space beside the model'
-  return `[${head} in the 3D view at revision ${m.revision}, looking along ${at(m.direction)}${m.image ? '; the picture shows it in red' : ''}. Face and edge numbers are of that revision (list_faces, measure_element); points are model mm.]\n${places}`
+  const drawn = (m.strokes ?? []).map((s, i) => `\n- stroke ${i + 1}, ${s.closed ? 'a closed outline' : 'an open line, start to end'}, ${s.on}: ${s.points.map(at).join(' ')}`).join('')
+  return `[${head} in the 3D view at revision ${m.revision}, looking along ${at(m.direction)}${m.image ? '; the picture shows it in red' : ''}. Face and edge numbers are of that revision (list_faces, measure_element); points are model mm.${drawn ? ' A stroke shows shape and place, drawn freehand on a plane: take clean sizes near it (round numbers, symmetry, faces it meets), and sweep smooth: true for a curved bar.' : ''}]\n${places}${drawn}`
 }
 
 define({
@@ -54,7 +57,7 @@ define({
   group: 'query',
   kind: 'query',
   description:
-    'Places the user marked in the 3D view for you (Change tool: a clicked point or a circled area) with what they want there: the words, the bodies, faces and edges under the mark with their sizes and the feature that made them, model coordinates, and the picture with the mark in red. Call it when the user says "here", "this", "the part I marked". Newest first; marks live in the open tab, not in the design.',
+    'Places the user marked in the 3D view for you (Change tool: a clicked point or a circled area; pen: strokes drawn on the model, with their 3D points) with what they want there: the words, the bodies, faces and edges under the mark with their sizes and the feature that made them, model coordinates, and the picture with the mark in red. Call it when the user says "here", "this", "the part I marked". Newest first; marks live in the open tab, not in the design.',
   args: z.object({
     limit: z.number().int().min(1).max(5).default(1).describe('How many, newest first (default 1)'),
     images: z.boolean().default(true).describe('Include the pictures'),
@@ -62,7 +65,7 @@ define({
   run(ctx, a) {
     if (!ctx.marks) throw new Error('get_marks needs an open Ket project tab')
     const marks = [...ctx.marks].reverse().slice(0, a.limit)
-    if (!marks.length) return { marks: [], hint: 'Nothing is marked. The user marks a place with Change (A) in the 3D view.' }
+    if (!marks.length) return { marks: [], hint: 'Nothing is marked. The user marks a place with Change (A), or draws with the pen (P), in the 3D view.' }
     const pictures = a.images ? marks.flatMap((m) => (m.image ? [m.image] : [])) : []
     return {
       marks: marks.map((m) => ({ id: m.id, wants: m.text, at: m.at, ...(ctx.revision !== undefined && ctx.revision !== m.revision ? { stale: `marked at revision ${m.revision}, now ${ctx.revision}: face and edge numbers may have moved, use the points` } : {}), place: markText(m) })),

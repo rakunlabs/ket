@@ -413,6 +413,7 @@ define({
     sketch: z.string().optional().describe('Use a sketch\'s outline as the cross-section (its plane is ignored)'),
     path: z.array(vec3).min(2).describe('Path points [x, y, z] in order'),
     bend: expr.optional().describe('Corner radius of the path; 0 = sharp'),
+    smooth: z.boolean().optional().describe('Run a smooth curve through the points instead of straight runs (a hose, a cable, a curved handle); not with bend. Its bends must stay wider than half the cross-section'),
     ...placement,
     replace,
   }),

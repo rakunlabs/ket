@@ -106,6 +106,8 @@ it changes, so every dimension can be an expression over parameters.
 - When the user marked a place in the 3D view ("here", "this"), get_marks
   gives their words, the faces and edges under the mark with sizes and the
   feature that made them, coordinates and the picture. Change that place, not the whole part.
+  Strokes drawn with the pen come with their 3D points: "a handle like
+  this" is a sweep smooth: true near them, with clean sizes.
 
 ## AI-first diagnose and repair
 - Start with get_document and get_problems. The latter combines history,

@@ -273,6 +273,28 @@ export function pathWire(pts: V3[], bend: number, what: string): R.Wire {
   }
   return R.assembleWire(edges)
 }
+
+/** A smooth curve through the points, and the direction it starts in. */
+export function curveWire(pts: V3[], what: string): { wire: R.Wire; start: V3 } {
+  const gap = pts.slice(1).map((p, i) => len3(sub3(p, pts[i])))
+  gap.forEach((g, i) => {
+    if (g < 1e-6) throw new Error(`${what}.path: points ${i} and ${i + 1} are the same`)
+  })
+  if (pts.length === 2) return { wire: R.assembleWire([R.makeLine(pts[0], pts[1])]), start: norm3(sub3(pts[1], pts[0])) }
+  const slope = gap.map((g, i) => mul3(sub3(pts[i + 1], pts[i]), 1 / g))
+  // The direction at a point leans to the nearer neighbour; the ends go on as the curve beside them bends.
+  const inner = pts.slice(1, -1).map((_, i) => norm3(add3(mul3(slope[i], gap[i + 1]), mul3(slope[i + 1], gap[i]))))
+  const mirrored = (d: V3, chord: V3) => norm3(sub3(mul3(chord, 2 * dot3(d, chord)), d))
+  const dir = [mirrored(inner[0], slope[0]), ...inner, mirrored(inner[inner.length - 1], slope[slope.length - 1])]
+  const edges = gap.map((g, i) => {
+    // Handles as long as those of a circle arc that turns as much.
+    const turn = Math.acos(Math.max(-1, Math.min(1, dot3(dir[i], dir[i + 1]))))
+    const h = turn < 1e-4 ? g / 3 : ((2 / 3) * g * Math.tan(turn / 4)) / Math.sin(turn / 2)
+    return R.makeBezierCurve([pts[i], add3(pts[i], mul3(dir[i], h)), sub3(pts[i + 1], mul3(dir[i + 1], h)), pts[i + 1]])
+  })
+  return { wire: R.assembleWire(edges), start: dir[0] }
+}
+
 export function polyDrawing(poly: { x: number; y: number }[]): R.Drawing {
   let pen = R.draw([poly[0].x, poly[0].y])
   for (const p of poly.slice(1)) pen = pen.lineTo([p.x, p.y])

@@ -248,7 +248,6 @@
   let stroke = $state<{ x: number; y: number }[]>([])
   let markDraft = $state<{ kind: 'point' | 'area'; hits: MarkHit[]; image: string; direction: [number, number, number]; revision: number; at: { x: number; y: number } }>()
   let markWish = $state('')
-  let markId = 0
   function toggleMarking() {
     drawing = false
     trial.stop()
@@ -299,7 +298,7 @@
     const d = markDraft
     const text = markWish.trim()
     if (!d || !text) return
-    const mark: Mark = { id: ++markId, kind: d.kind, text, hits: $state.snapshot(d.hits) as MarkHit[], direction: d.direction, revision: d.revision, at: new Date().toISOString(), image: d.image }
+    const mark: Mark = { id: (session.marks.at(-1)?.id ?? 0) + 1, kind: d.kind, text, hits: $state.snapshot(d.hits) as MarkHit[], direction: d.direction, revision: d.revision, at: new Date().toISOString(), image: d.image }
     session.marks = [...session.marks, mark].slice(-5)
     marking = false
     clearMark()
@@ -1204,7 +1203,7 @@
       </button>
     {/if}
     {#if access.canEdit}
-      <button class={['btn px-2', drawing && 'on']} aria-pressed={drawing} onclick={toggleDrawing} title="Draw by hand: a shape on a face or the ground becomes a body, a boss or a pocket (P)">
+      <button class={['btn px-2', drawing && 'on']} aria-pressed={drawing} onclick={toggleDrawing} title="Draw by hand: a shape on a face or the ground becomes a body, a boss or a pocket; the pen draws freely, for a tube, a body or your agent (P)">
         <PencilRuler size={14} />
         {#if drawing}<span class="text-xs">draw</span>{/if}
       </button>

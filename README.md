@@ -239,6 +239,10 @@ MCP client ─── Go server ──WebSocket──┤   command registry + op 
 - **Draw by hand** (P): a rectangle, circle or polygon on a flat face or the
   ground becomes a body, a boss or a pocket, as ordinary sketch and extrude
   steps.
+  The **pen** draws freely, on a face, the ground or an upright plane: the
+  stroke is cleaned to a few lines and arcs, an open one becomes a tube (a
+  handle, a hook, a cable), a closed one a body, or your lines go to the
+  agent with their 3D points and your words (`get_marks`).
 - **Public link**: Share → Public link publishes the design as a page anyone
   can turn and play without an account (`share_link`).
 - **AR**: scan the QR code in Share → Public link with a phone to see the
