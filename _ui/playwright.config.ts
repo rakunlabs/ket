@@ -12,7 +12,8 @@ export default defineConfig({
   globalSetup: './e2e/global-setup.ts',
   fullyParallel: false,
   workers: 1,
-  timeout: 120_000,
+  // CI draws WebGL on the CPU: a test with many mouse moves takes 90 s there.
+  timeout: process.env.CI ? 240_000 : 120_000,
   expect: { timeout: 30_000 },
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',

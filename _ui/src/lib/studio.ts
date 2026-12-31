@@ -84,6 +84,40 @@ export const QUALITY = {
 export type QualityTier = keyof typeof QUALITY
 
 /**
+ * Picks the tier from the time between frames: over 28 ms (under ~35 fps) a
+ * tier down, under 12 ms a tier up, very slow frames straight to the lowest.
+ * It looks at 60 frames, or at what came in 2 s when frames are slower than
+ * that, and waits 3 s after a switch so the new tier is measured, not the change.
+ */
+export class AutoQuality {
+  private gaps: number[] = []
+  private sum = 0
+  private lastSwitch = -Infinity
+
+  /** Start measuring anew: the view was hidden or paused, so the next gap is no frame time. */
+  reset() {
+    this.gaps = []
+    this.sum = 0
+  }
+
+  /** The tier to switch to after this frame, if any. */
+  next(tier: QualityTier, gapMs: number, now: number): QualityTier | undefined {
+    this.gaps.push(gapMs)
+    this.sum += gapMs
+    if (this.gaps.length < 60 && (this.sum < 2000 || this.gaps.length < 5)) return undefined
+    const median = [...this.gaps].sort((a, b) => a - b)[this.gaps.length >> 1]
+    this.reset()
+    if (now - this.lastSwitch < 3000) return undefined
+    const tiers: QualityTier[] = ['high', 'medium', 'low']
+    const i = tiers.indexOf(tier)
+    const to = median > 100 ? 2 : median > 28 ? Math.min(2, i + 1) : median < 12 ? Math.max(0, i - 1) : i
+    if (to === i) return undefined
+    this.lastSwitch = now
+    return tiers[to]
+  }
+}
+
+/**
  * Post-processing and shadows for one renderer and scene. render() draws a
  * frame with ambient occlusion; fit() puts the shadow floor under a box and
  * fits the sun's shadow camera around it.

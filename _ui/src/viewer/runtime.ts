@@ -15,7 +15,7 @@ import type { ResolvedTrace } from '../engine/traces'
 import { gunzipBase64, type PackedBody, unpackColors, unpackIndices, unpackPositions } from '../engine/mesh-pack'
 import type { ViewerMotion, ViewerRig } from '../engine/viewer-html'
 import type { RigPage } from './rig'
-import { addSectionCaps, backdrop, placeCap, type QualityTier, setTraceResolution, Studio, traceObject } from '../lib/studio'
+import { addSectionCaps, AutoQuality, backdrop, placeCap, setTraceResolution, Studio, traceObject } from '../lib/studio'
 
 interface Data {
   title: string
@@ -430,29 +430,18 @@ if (touring) startTour()
 else takeOver()
 
 // ── Auto quality: a tier down when frames are slow (laptop GPUs) ────────
-const frameTimes: number[] = []
-let lastSwitch = 0
-function adapt(gapMs: number) {
-  frameTimes.push(gapMs)
-  if (frameTimes.length < 60) return
-  const median = [...frameTimes].sort((a, b) => a - b)[30]
-  frameTimes.length = 0
-  const now = performance.now()
-  if (median > 200 || now - lastSwitch < 3000) return
-  const tiers: QualityTier[] = ['high', 'medium', 'low']
-  const i = tiers.indexOf(studio.quality)
-  const next = median > 28 && i < 2 ? i + 1 : median < 12 && i > 0 ? i - 1 : i
-  if (next === i) return
-  lastSwitch = now
-  studio.setQuality(tiers[next])
-}
-
+const auto = new AutoQuality()
 let last = performance.now()
+document.addEventListener('visibilitychange', () => {
+  auto.reset()
+  last = performance.now()
+})
 function loop(now: number) {
   const gap = now - last
   const dt = Math.min(0.1, gap / 1000)
   last = now
-  adapt(gap)
+  const tier = auto.next(studio.quality, gap, now)
+  if (tier) studio.setQuality(tier)
   if (touring) {
     tourT += dt
     applyTour(tourT)

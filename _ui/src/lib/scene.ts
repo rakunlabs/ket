@@ -18,7 +18,7 @@ import type { DrawnModule } from '../engine/plan'
 import { drawDims, dropOverlaps, faceCamera, layoutDims } from './dim-draw'
 import type { PlacedModel } from './models'
 import { computeUV, decalObjects, disposeEnvironment, environment, needsUV, pbrMaterial, REAL_LIGHT } from './materials'
-import { addSectionCaps, backdrop, placeCap, type QualityTier, sectionCaps, setTraceResolution, Studio, traceObject } from './studio'
+import { addSectionCaps, AutoQuality, backdrop, placeCap, type QualityTier, sectionCaps, setTraceResolution, Studio, traceObject } from './studio'
 import { muxWebm, type WebmFrame } from './webm'
 import { drawChartStack } from '../engine/chart-draw'
 import { hex } from './theme.svelte'
@@ -730,14 +730,13 @@ export class Scene3D {
   // ── Quality (realistic view) ───────────────────────────────────────
   /** 'auto' steps down a tier when frames are slow and back up when there is headroom. */
   private qualityPref: QualityTier | 'auto' = 'auto'
-  private frameTimes: number[] = []
-  private lastSwitch = 0
+  private auto = new AutoQuality()
   /** Called when auto changes the tier (the viewport shows it). */
   onQuality: ((tier: QualityTier) => void) | undefined
 
   setQuality(q: QualityTier | 'auto') {
     this.qualityPref = q
-    this.frameTimes = []
+    this.auto.reset()
     if (q !== 'auto') this.studio?.setQuality(q)
     this.onQuality?.(this.quality)
   }
@@ -746,32 +745,18 @@ export class Scene3D {
     return this.studio?.quality ?? 'high'
   }
 
-  /**
-   * Auto quality: the median frame time over the last second. Over 28 ms
-   * (under ~35 fps) a tier down; under 12 ms at a lower tier, a tier up. It
-   * waits 3 s after each switch so the new tier is measured, not the change.
-   */
   private adaptQuality(dtMs: number) {
     if (this.qualityPref !== 'auto' || !this.studio || this.shading !== 'realistic') return
-    const ft = this.frameTimes
-    ft.push(dtMs)
-    if (ft.length < 60) return
-    const sorted = [...ft].sort((a, b) => a - b)
-    const median = sorted[ft.length >> 1]
-    ft.length = 0
-    const now = performance.now()
-    if (now - this.lastSwitch < 3000) return
-    const tiers: QualityTier[] = ['high', 'medium', 'low']
-    const i = tiers.indexOf(this.studio.quality)
-    // A hidden or backgrounded tab reports huge gaps: those are not slow frames.
-    if (median > 200) return
-    let next = i
-    if (median > 28 && i < tiers.length - 1) next = i + 1
-    else if (median < 12 && i > 0) next = i - 1
-    if (next === i) return
-    this.lastSwitch = now
-    this.studio.setQuality(tiers[next])
-    this.onQuality?.(tiers[next])
+    const tier = this.auto.next(this.studio.quality, dtMs, performance.now())
+    if (!tier) return
+    this.studio.setQuality(tier)
+    this.onQuality?.(tier)
+  }
+
+  /** Back from a hidden tab: the time away is not a slow frame. */
+  private onVisibility = () => {
+    this.auto.reset()
+    this.lastFrame = performance.now()
   }
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -815,6 +800,7 @@ export class Scene3D {
     this.scene.add(this.capGroup)
     this.scene.add(this.traceGroup)
 
+    document.addEventListener('visibilitychange', this.onVisibility)
     const loop = () => {
       if (this.disposed) return
       const now = performance.now()
@@ -830,7 +816,7 @@ export class Scene3D {
         this.onFrame?.()
         if (this.studio && this.shading === 'realistic') this.studio.render()
         else this.renderer.render(this.scene, this.camera)
-      } else this.frameTimes.length = 0
+      } else this.auto.reset()
       requestAnimationFrame(loop)
     }
     requestAnimationFrame(loop)
@@ -891,6 +877,7 @@ export class Scene3D {
 
   dispose() {
     this.disposed = true
+    document.removeEventListener('visibilitychange', this.onVisibility)
     this.controls.dispose()
     this.studio?.dispose()
     disposeTree(this.capGroup)
